@@ -21,6 +21,7 @@ are delivered; a rule that stays critical is not sent again, nor one whose figur
 """
 from __future__ import annotations
 
+import math
 from typing import Iterable, Optional
 
 Tone = str  # "good" | "warning" | "critical"
@@ -38,13 +39,24 @@ FOREVER = 8_640_000_000_000_000
 
 # ── dashboard rules ───────────────────────────────────────────────────────────────────────────────────────────────
 
+def is_limit(v: object) -> bool:
+    """A warn or crit limit that counts: a finite number. null (a field cleared), NaN, a string or true sets no limit, as
+    in the hosted app's isLimit (QV-661), so a definition from the JSON editor or the API reads the same on both."""
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def _has(rule: Optional[dict], k: str) -> bool:
-    return bool(rule) and rule.get(k) is not None
+    return isinstance(rule, dict) and is_limit(rule.get(k))
+
+
+def has_limit(rule: Optional[dict]) -> bool:
+    """A rule that sets a warn or crit limit: one tone_of gives a tone for."""
+    return _has(rule, "warn") or _has(rule, "crit")
 
 
 def tone_of(value: float, rule: Optional[dict]) -> Optional[Tone]:
     """How a figure stands against a rule {warn?, crit?, below?}: None when the rule sets no limit."""
-    if not rule or (not _has(rule, "warn") and not _has(rule, "crit")):
+    if not has_limit(rule):
         return None
 
     def over(k: str) -> bool:

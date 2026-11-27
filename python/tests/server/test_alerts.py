@@ -78,12 +78,37 @@ def test_the_cases_cover_every_change_and_mode():
     assert any(c["expected"]["seenAs"] is None for c in F["causeRule"])
 
 
+@pytest.mark.parametrize("value, rule, want", [
+    (5, {"warn": float("nan"), "crit": 10}, "good"),
+    (11, {"warn": float("nan"), "crit": 10}, "critical"),
+    (5, {"crit": float("nan")}, None),
+    (5, {"warn": float("inf")}, None),
+    (-1, {"crit": float("-inf"), "below": True}, None),
+    (float("nan"), {"warn": 5}, "good"),
+])
+def test_tone_with_limits_json_cannot_carry(value, rule, want):
+    """NaN and infinities set no limit, as null does (QV-661); they can't be in alerts-parity.json, which the app reads."""
+    assert alerts.tone_of(value, rule) == want
+
+
+@pytest.mark.parametrize("v, want", [(0, True), (-2.5, True), (10, True), (None, False), (float("nan"), False),
+                                     (float("inf"), False), ("5", False), (True, False), (False, False), ([], False)])
+def test_is_limit(v, want):
+    assert alerts.is_limit(v) is want
+
+
+def test_a_rule_that_is_not_an_object_sets_no_limit():
+    assert alerts.tone_of(5, "warn") is None and alerts.tone_of(5, [5]) is None and not alerts.has_limit(5)
+
+
 @pytest.mark.parametrize("rule, tone, want", [
     ({"warn": 5, "crit": 10}, "critical", {"below": False, "limit": 10}),
     ({"warn": 5, "crit": 10}, "warning", {"below": False, "limit": 5}),
     ({"warn": 5, "crit": 10}, "good", {"below": False, "limit": 5}),
     ({"crit": 10}, "good", {"below": False, "limit": 10}),
     ({"warn": 3, "below": True}, "warning", {"below": True, "limit": 3}),
+    ({"warn": None, "crit": 10}, "good", {"below": False, "limit": 10}),
+    ({"warn": float("nan"), "crit": 10}, "good", {"below": False, "limit": 10}),
 ])
 def test_limit_of(rule, tone, want):
     """The limit alertOf names in a message (measures.ts): crit when critical or with no warn limit, else warn."""

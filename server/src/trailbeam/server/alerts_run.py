@@ -209,8 +209,7 @@ class MemoryAlertStore:
 
 def has_rule(d: dict) -> bool:
     """A dashboard with at least one widget that sets a warn or crit limit."""
-    return any((w.get("rule") or {}).get("warn") is not None or (w.get("rule") or {}).get("crit") is not None
-               for w in (d.get("def") or {}).get("widgets") or [])
+    return any(alerts.has_limit(w.get("rule")) for w in (d.get("def") or {}).get("widgets") or [])
 
 
 _FROM_EVENTS = {"visibility_headroom"}
@@ -238,7 +237,7 @@ def alert_needs(dashboards: Iterable[dict]) -> dict:
             qs = w.get("queries") or []
             m = ms.measure((qs[0] or {}).get("measure") if qs else "")
             rule = w.get("rule")
-            if (not m or not rule or (rule.get("warn") is None and rule.get("crit") is None)
+            if (not m or not alerts.has_limit(rule)
                     or w.get("type") not in ("number", "timeseries")):
                 continue
             rules += 1
@@ -267,7 +266,7 @@ def _is_rule(w: dict) -> bool:
     qs = w.get("queries") or []
     rule = w.get("rule") or {}
     return (w.get("type") in ("number", "timeseries") and ms.measure((qs[0] or {}).get("measure") if qs else "") is not None
-            and (rule.get("warn") is not None or rule.get("crit") is not None))
+            and alerts.has_limit(rule))
 
 
 def rule_keys(dashboards: Iterable[dict]) -> set[str]:

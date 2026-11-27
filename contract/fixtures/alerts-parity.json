@@ -181,6 +181,76 @@
     "below": false
    },
    "expected": "warning"
+  },
+  {
+   "name": "warn null, crit set: null is no limit",
+   "value": 5,
+   "rule": {
+    "warn": null,
+    "crit": 10
+   },
+   "expected": "good"
+  },
+  {
+   "name": "warn null, crit set, over crit",
+   "value": 11,
+   "rule": {
+    "warn": null,
+    "crit": 10
+   },
+   "expected": "critical"
+  },
+  {
+   "name": "crit null, over warn",
+   "value": 7,
+   "rule": {
+    "warn": 5,
+    "crit": null
+   },
+   "expected": "warning"
+  },
+  {
+   "name": "warn null only: no rule",
+   "value": 5,
+   "rule": {
+    "warn": null
+   },
+   "expected": null
+  },
+  {
+   "name": "both null: no rule",
+   "value": 5,
+   "rule": {
+    "warn": null,
+    "crit": null
+   },
+   "expected": null
+  },
+  {
+   "name": "crit null, below: no rule",
+   "value": -1,
+   "rule": {
+    "crit": null,
+    "below": true
+   },
+   "expected": null
+  },
+  {
+   "name": "a string limit is no limit",
+   "value": 7,
+   "rule": {
+    "warn": "5",
+    "crit": 10
+   },
+   "expected": "good"
+  },
+  {
+   "name": "true is no limit",
+   "value": 5,
+   "rule": {
+    "crit": true
+   },
+   "expected": null
   }
  ],
  "diff": [
