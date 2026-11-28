@@ -390,9 +390,17 @@ def _sns_delivery(rec: dict, attrs: dict) -> tuple[Optional[dict], str]:
     return rec, ""
 
 
+# The largest time the store's signed 64-bit columns hold (2262-04-11). OTLP times are unsigned (fixed64), and
+# OTLP/JSON's are strings that may even be negative, so a time outside 1..INT64_MAX is rejected here: stored, it
+# would fail the whole export (QV-904). The same value as events.INT64_MAX, which imports this module's importers.
+INT64_MAX = 2 ** 63 - 1
+
+
 def _span_checks(trace_id: str, span_id: str, start_ns: int, end_ns: int) -> str:
     if not trace_id or not span_id or not start_ns or not end_ns:
         return "span without trace ID, span ID, start time or end time"
+    if not (0 < start_ns <= INT64_MAX and 0 < end_ns <= INT64_MAX):
+        return "span with a start or end time before 1970 or after 2262 (not 1 to 2^63 - 1 nanoseconds)"
     if end_ns < start_ns:
         return "span ends before it starts"
     return ""

@@ -263,7 +263,8 @@ true:
   [`span-contract-amqp.md`](span-contract-amqp.md) section A1);
 - `trailbeam.kind` is unknown, `sqs.settle` comes with a `messaging.operation.name` that is not a delete
   or visibility-change action, or (3.3) `sqs.purge` comes with one that is not `PurgeQueue`;
-- the trace ID, span ID, start time or end time is missing, or the span ends before it starts;
+- the trace ID, span ID, start time or end time is missing, a time is above 2^63 − 1 nanoseconds (after 2262),
+  or the span ends before it starts;
 - a required field for its kind is missing or has the wrong type:
 
   | Kind | Required attributes |
