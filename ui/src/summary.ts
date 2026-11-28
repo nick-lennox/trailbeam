@@ -107,14 +107,21 @@ function kinesisAnswer(t: Timeline): string {
   if (t.state === "not_delivered") return `Put on stream ${stream}${shard} and not delivered to a function yet.`;
   // Each function reading the stream has its own checkpoint and attempts (QV-869). The record's state is that of
   // kinesis.function, so the sentence is about its attempts; the others' are named after it (QV-892).
+  // With kinesis.functions, the deciding lane is the one kinesis.function and kinesis.stream_arn name, null included: a
+  // lane whose spans have no faas.name is keyed (arn, None) by the server. Only an older server, without
+  // kinesis.functions, leaves the function out to mean every outcome (QV-902).
   const lanes = k?.functions ?? [];
+  const byLane = lanes.length > 0;
   const deciding = k?.function ?? null;
-  const lane = deciding === null ? undefined
+  const lane = !byLane ? undefined
     : lanes.find((f) => f.function === deciding && (!k?.stream_arn || f.stream_arn === k.stream_arn)) ?? lanes.find((f) => f.function === deciding);
-  const consumers = consumersOf(t);
+  // A lane with no function name is called by its consumers' service names, as its steps are
+  const consumers = lane && deciding === null
+    ? [...new Set(t.events.flatMap((e) => (e.type === "received" && e.function == null && (!lane.stream_arn || !e.stream_arn || e.stream_arn === lane.stream_arn) && e.consumer.service_name ? [e.consumer.service_name] : [])))]
+    : consumersOf(t);
   const fn = deciding ?? (consumers.length ? names(consumers) : "the function");
   const n = lane?.attempts ?? t.deliveries;
-  const outs = t.events.filter((e) => e.type === "lambda_outcome" && (deciding === null || e.function === undefined || e.function === deciding));
+  const outs = t.events.filter((e) => e.type === "lambda_outcome" && ((deciding === null && !byLane) || e.function == null || e.function === deciding));
   const last = outs[outs.length - 1];
   const others = lanes.filter((f) => f !== lane);
   const fnNames = [...new Set(lanes.map((f) => f.function ?? "an unnamed function"))];

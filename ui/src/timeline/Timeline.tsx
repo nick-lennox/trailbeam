@@ -106,17 +106,17 @@ function snsTitle(e: TimelineEvent): string | null {
 function kinesisTitle(e: TimelineEvent, kin: KinesisView): string | null {
   const a = kin.attempts.get(e.id);
   // With two or more functions on the stream, an outcome names its function too: their attempts interleave (QV-892)
-  const whose = kin.many && a?.fn ? `${a.fn}'s handler` : "Handler";
+  const whose = kin.many && a?.name ? `${a.name}'s handler` : "Handler";
   switch (e.type) {
     case "sent": return `Put on stream ${e.queue}`;
-    case "received": return `Delivered to ${a?.fn ?? "the function"}, attempt ${a?.n ?? e.delivery}`;
+    case "received": return `Delivered to ${a?.name ?? "the function"}, attempt ${a?.n ?? e.delivery}`;
     case "lambda_outcome":
       if (e.outcome === "success") return `${whose} succeeded`;
       if (e.outcome === "failed_reported") return `${whose} reported this record failed`;
       if (e.outcome === "failed_invalid_response") return `${whose}'s batchItemFailures was invalid, so the batch failed`;
       return `${whose} failed${e.error_type ? `: ${e.error_type}` : ""}`;
     case "lambda_invocation_ended_without_outcome":
-      return kin.many && a?.fn ? `${a.fn}'s attempt ${a.n} ended with no outcome` : "Attempt ended with no outcome";
+      return kin.many && a?.name ? `${a.name}'s attempt ${a.n} ended with no outcome` : "Attempt ended with no outcome";
     default: return null;
   }
 }
@@ -196,7 +196,7 @@ function shortLabel(e: TimelineEvent, amqp = false, sns = false, kin?: KinesisVi
   }
   if (kin && (e.type === "received" || e.type === "lambda_outcome")) {
     const a = kin.attempts.get(e.id);
-    const which = a ? `${kin.many && a.fn ? `${a.fn}'s ` : ""}attempt ${a.n}` : null;
+    const which = a ? `${kin.many && a.name ? `${a.name}'s ` : ""}attempt ${a.n}` : null;
     if (e.type === "received") return which ?? `attempt ${e.delivery}`;
     return which ? `outcome of ${which}` : "handler outcome";
   }
@@ -704,7 +704,7 @@ function snsNote(e: TimelineEvent, sns: SnsView | undefined): string | null {
   whose state is the record's (`kinesis.function`) when the record holds back its shard: the step that carries the
   blocked-shard note. `many`: two or more functions' attempts are shown.
 */
-type KinesisAttempt = { fn: string | null; arn: string | null; n: number };
+type KinesisAttempt = { fn: string | null; arn: string | null; n: number; name: string | null };
 type KinesisView = { blocked: string | null; note: string; attempts: Map<string, KinesisAttempt>; many: boolean };
 
 /** Whose attempts a delivery is, as the server counts them (kinesis.py _lane): its stream ARN and function. */
@@ -719,7 +719,8 @@ export function kinesisViewOf(t: Timeline): KinesisView | undefined {
   for (const e of t.events) {
     if (e.type !== "received") continue;
     const lane = laneOf(e.stream_arn, e.function);
-    const a = { fn: e.function ?? null, arn: e.stream_arn ?? null, n: (counts.get(lane) ?? 0) + 1 };
+    // `name` is what the steps call the function: its faas.name, else (no faas.name, QV-902) the consumer's service name
+    const a = { fn: e.function ?? null, arn: e.stream_arn ?? null, n: (counts.get(lane) ?? 0) + 1, name: e.function ?? e.consumer.service_name ?? null };
     counts.set(lane, a.n);
     attempts.set(e.id, a);
     byDelivery.set(e.delivery, a);
@@ -731,13 +732,14 @@ export function kinesisViewOf(t: Timeline): KinesisView | undefined {
       if (a) attempts.set(e.id, a);
     }
   }
-  // The deciding function's outcomes (on the record's stream ARN, when the spans name two); with no function named
-  // (an older server), every outcome, as before
+  // The deciding function's outcomes (on the record's stream ARN, when the spans name two). A null kinesis.function is
+  // a lane with no faas.name when kinesis.functions is there (QV-902); only without it (an older server), every outcome
   const deciding = k?.function ?? null;
+  const byLane = (k?.functions?.length ?? 0) > 0;
   const decides = (e: TimelineEvent & { type: "lambda_outcome" }) => {
-    if (deciding === null) return true;
+    if (deciding === null && !byLane) return true;
     const a = attempts.get(e.id);
-    return (e.function ?? a?.fn) === deciding && (!k?.stream_arn || !a?.arn || a.arn === k.stream_arn);
+    return (e.function ?? a?.fn ?? null) === deciding && (!k?.stream_arn || !a?.arn || a.arn === k.stream_arn);
   };
   const outs = t.events.filter((e) => e.type === "lambda_outcome" && decides(e));
   const fns = new Set([...attempts.values()].map((a) => a.fn));
@@ -1082,7 +1084,7 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
       <ol className="px-3 pt-5 pb-2 md:px-6" aria-label="Steps, in proven order">
         {items}
       </ol>
-      <ErrorCauses causes={errorCauses(t)} via={sns ? "sns" : kin ? "kinesis" : "sqs"} attemptOf={kin ? (id) => { const a = kin.attempts.get(id); return a && (kin.many && a.fn ? `${a.fn} ${a.n}` : String(a.n)); } : undefined} />
+      <ErrorCauses causes={errorCauses(t)} via={sns ? "sns" : kin ? "kinesis" : "sqs"} attemptOf={kin ? (id) => { const a = kin.attempts.get(id); return a && (kin.many && a.name ? `${a.name} ${a.n}` : String(a.n)); } : undefined} />
     </article>
   );
 }
