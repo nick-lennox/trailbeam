@@ -11,7 +11,7 @@
   Pure: the page builds the model on the server and hands it, as plain data, to the client view (MessageLanes.tsx).
 */
 import type { Timeline, TimelineEvent } from "../timeline/types.ts";
-import { isRabbitMq, isSnsDelivery } from "../systems.ts";
+import { isKinesisRecord, isRabbitMq, isSnsDelivery } from "../systems.ts";
 import { consumersOf } from "../summary.ts";
 import { clock } from "../timeline/words.ts";
 import { stillInDlq } from "../model/dlq.ts";
@@ -93,7 +93,9 @@ const whoOf = (e: TimelineEvent): string | null =>
 const observedEnd = (e: TimelineEvent): string | null => (!e.inferred && "end" in e && typeof e.end === "string" ? e.end : e.time ?? null);
 
 /** How an event ends the receive it belongs to, or undefined when it does not. */
-function endsReceive(e: TimelineEvent, sns: boolean): LaneResult | undefined {
+function endsReceive(e: TimelineEvent, sns: boolean, kin = false): LaneResult | undefined {
+  // a Kinesis record (K5): done once Lambda checkpointed past it; delivered again after an earlier record failed
+  if (kin && e.type === "lambda_outcome" && e.outcome === "success") return e.retry === "after_earlier_failure" ? "returned" : "deleted";
   switch (e.type) {
     case "deleted": return e.result === "ok" && e.status === "final" ? "deleted" : undefined;
     case "acked": return e.result === "ok" && e.status === "final" ? "deleted" : undefined;
@@ -122,7 +124,9 @@ function isSend(e: TimelineEvent): boolean {
  * the list below them agree.
  */
 export function messageLanes(t: Timeline, title: (e: TimelineEvent) => string): MessageLanesModel | null {
-  const sns = isSnsDelivery(t);
+  const kin = isKinesisRecord(t);
+  // a Kinesis record is on no queue either: its receives are Lambda's attempts
+  const sns = isSnsDelivery(t) || kin;
   const amqp = isRabbitMq(t);
   const timed = t.events.map(timeOf).filter((x): x is string => !!x);
   if (!t.events.length || !timed.length) return null;
@@ -149,7 +153,7 @@ export function messageLanes(t: Timeline, title: (e: TimelineEvent) => string): 
 
     if (!sendSeen && isSend(e)) {
       sendSeen = true;
-      step("sent", e.type === "sent" ? (amqp ? "Published" : "Sent") : e.type === "published" ? "Published" : "Put on EventBridge");
+      step("sent", e.type === "sent" ? (amqp ? "Published" : kin ? "Put" : "Sent") : e.type === "published" ? "Published" : "Put on EventBridge");
     } else if (e.type === "received") {
       const n = e.receive_count ?? e.delivery;
       const fromDlq = afterDlq || !!e.dlq_source_arn || !!e.dead_letter;
@@ -166,7 +170,7 @@ export function messageLanes(t: Timeline, title: (e: TimelineEvent) => string): 
       if (!target) { pending.push(ev); continue; }
       target.events.push(ev);
       if (target.kind !== "receive") continue;
-      const r = endsReceive(e, sns);
+      const r = endsReceive(e, sns, kin);
       // the first outcome decides, except that a failure outranks the return to the queue it led to
       if (r && (!decided.has(target) || (r === "failed" && target.result === "returned"))) {
         const end = r === "returned" ? undefined : observedEnd(e);
@@ -206,7 +210,7 @@ export function messageLanes(t: Timeline, title: (e: TimelineEvent) => string): 
   const sent = t.events.find(isSend);
   const lanes: Lane[] = [
     (sent && whoOf(sent)) ? { role: amqp ? "Publisher" : "Producer", name: whoOf(sent)! } : { role: amqp ? "Publisher" : "Producer", name: "Not recorded", words: true },
-    { role: sns ? "Topic" : "Queue", name: sns ? t.current_queue : t.source_queue },
+    { role: kin ? "Stream" : sns ? "Topic" : "Queue", name: sns ? t.current_queue : t.source_queue },
     consumersOf(t).length ? { role: sns ? "Function" : "Consumer", name: consumersOf(t).join(", ") } : { role: sns ? "Function" : "Consumer", name: "None yet", words: true },
     ...(dlqEvent?.type === "moved_to_dead_letter_queue" ? [{ role: "Dead-letter queue", name: dlqEvent.to_queue }] : []),
   ];
@@ -246,13 +250,15 @@ function finishedAt(t: Timeline, steps: LaneStep[]): number | null {
  * timeline; one it cannot read says so.
  */
 export function messageDetails(t: Timeline, lanes: MessageLanesModel | null, tenant?: string | null): DetailRow[] {
-  const sns = isSnsDelivery(t);
+  const kin = isKinesisRecord(t);
+  const sns = isSnsDelivery(t) || kin;
   const amqp = isRabbitMq(t);
   const sent = t.events.find(isSend);
   const firstReceive = t.events.find((e) => e.type === "received");
   const rows: DetailRow[] = [
-    { label: sns ? "Topic" : "Queue", value: sns ? t.current_queue : t.source_queue, mono: true },
+    { label: kin ? "Stream" : sns ? "Topic" : "Queue", value: sns ? t.current_queue : t.source_queue, mono: true },
   ];
+  if (kin && t.kinesis?.shard_id) rows.push({ label: "Shard", value: t.kinesis.shard_id, mono: true });
   if (tenant) rows.push({ label: "Tenant", value: tenant, mono: true });
   const producer = sent && whoOf(sent);
   rows.push(producer ? { label: amqp ? "Publisher" : "Producer", value: producer, mono: true } : { label: amqp ? "Publisher" : "Producer", value: "Not recorded", mono: false });
@@ -267,6 +273,7 @@ export function messageDetails(t: Timeline, lanes: MessageLanesModel | null, ten
   rows.push(done !== null && sent && lanes
     ? { label: "End to end", value: fmtMs(Math.round(done - lanes.steps[0].start)), mono: true }
     : { label: "End to end", value: "Not finished", mono: false });
-  rows.push(sent?.time ? { label: "Sent", value: clock(sent.time), mono: true } : { label: "Sent", value: "Not recorded", mono: false });
+  const sentLabel = kin ? "Put" : "Sent";
+  rows.push(sent?.time ? { label: sentLabel, value: clock(sent.time), mono: true } : { label: sentLabel, value: "Not recorded", mono: false });
   return rows;
 }

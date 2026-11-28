@@ -1,0 +1,966 @@
+{
+ "note": "GET /api/messages/{id} for Kinesis Data Streams records delivered to a Lambda function (span-contract-kinesis.md K7), made by Trailbeam itself (ui/test/make-fixtures.py) from python/tests/server/spans.py: on one shard of orders-stream, a record Lambda checkpointed past (processed), the record that failed at the checkpoint twice in a row (blocking_shard), the record after it that Lambda delivers again (will_be_retried), and a record put and not delivered yet (not_delivered).",
+ "timelines": [
+  {
+   "message_id": "~aws.kinesis~orders-stream:shardId-000000000000:49660000000000000000000000000000000000000000000000000001",
+   "state": "processed",
+   "source_queue": "orders-stream",
+   "current_queue": "orders-stream",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "send_observed": true,
+   "deliveries": 1,
+   "successful_deliveries": 1,
+   "first_seen": "2025-11-14T00:27:21.000000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2025-11-14T00:27:23.500000Z",
+   "concurrent_groups": 1,
+   "groups": [
+    {
+     "group": 0,
+     "concurrent": true,
+     "label": "concurrent, order unknown",
+     "observed_events": 2,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": null,
+     "end": "2025-11-14T00:27:23.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:27:23.500000Z",
+     "end": "2025-11-14T00:27:23.500000Z"
+    }
+   ],
+   "events": [
+    {
+     "id": "e1",
+     "type": "sent",
+     "inferred": false,
+     "time": "2025-11-14T00:27:21.000000Z",
+     "time_unix_nano": "1763080041000000000",
+     "start": "2025-11-14T00:27:20.000000Z",
+     "start_unix_nano": "1763080040000000000",
+     "end": "2025-11-14T00:27:21.000000Z",
+     "end_unix_nano": "1763080041000000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-api",
+      "client_id": "orders-producer-1",
+      "source": "client",
+      "pid": 4242,
+      "thread_name": "MainThread"
+     },
+     "span": {
+      "trace_id": "0570c030dd1aebdddf260d919298c559",
+      "span_id": "0000000000000024"
+     },
+     "process_order": {
+      "scope": "33333333-3333-4333-8333-333333333333",
+      "issued": 1,
+      "returned": 2
+     },
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000001",
+     "after": []
+    },
+    {
+     "id": "e2",
+     "type": "received",
+     "inferred": false,
+     "time": "2025-11-14T00:27:23.000000Z",
+     "time_unix_nano": "1763080043000000000",
+     "start": null,
+     "start_unix_nano": null,
+     "end": "2025-11-14T00:27:23.000000Z",
+     "end_unix_nano": "1763080043000000000",
+     "start_observed": false,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-1"
+     },
+     "span": {
+      "trace_id": "1a1ef2ca2232869181346200ad2d04b1",
+      "span_id": "0000000000000028"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": null,
+      "returned": 10
+     },
+     "delivery": 1,
+     "receive_count": null,
+     "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000001",
+     "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
+     "arrival_timestamp_ms": 1763080042000,
+     "after": []
+    },
+    {
+     "id": "e3",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:27:23.500000Z",
+     "time_unix_nano": "1763080043500000000",
+     "start": "2025-11-14T00:27:23.500000Z",
+     "start_unix_nano": "1763080043500000000",
+     "end": "2025-11-14T00:27:23.500000Z",
+     "end_unix_nano": "1763080043500000000",
+     "start_observed": true,
+     "group": 1,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-1"
+     },
+     "span": {
+      "trace_id": "b7a744e23877510710fcdda6dde8df0f",
+      "span_id": "000000000000002b"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": 11,
+      "returned": 11
+     },
+     "outcome": "success",
+     "delivery": 1,
+     "retry": "none",
+     "will_be_retried": false,
+     "after": [
+      {
+       "event": "e1",
+       "type": "sent",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The put ended (2025-11-14T00:27:21.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks."
+      },
+      {
+       "event": "e2",
+       "type": "received",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "Attempt 1 ended (2025-11-14T00:27:23.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks. Same process: attempt 1 returned before this call was issued."
+      }
+     ]
+    }
+   ],
+   "order": {
+    "edges": [
+     {
+      "from": "e1",
+      "to": "e3",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e2",
+      "to": "e3",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     }
+    ],
+    "edges_by_source": {
+     "clock": 2,
+     "process_order": 1,
+     "receive_count": 0,
+     "sqs_timestamps": 0
+    },
+    "conflicts": []
+   },
+   "notices": [],
+   "kinesis": {
+    "stream": "orders-stream",
+    "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+    "shard_id": "shardId-000000000000",
+    "sequence_number": "49660000000000000000000000000000000000000000000000000001",
+    "shard_blocked": false,
+    "failed_in_a_row": 0
+   }
+  },
+  {
+   "message_id": "~aws.kinesis~orders-stream:shardId-000000000000:49660000000000000000000000000000000000000000000000000002",
+   "state": "blocking_shard",
+   "source_queue": "orders-stream",
+   "current_queue": "orders-stream",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "send_observed": true,
+   "deliveries": 2,
+   "successful_deliveries": 0,
+   "first_seen": "2025-11-14T00:27:22.000000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2025-11-14T00:28:23.500000Z",
+   "concurrent_groups": 1,
+   "groups": [
+    {
+     "group": 0,
+     "concurrent": true,
+     "label": "concurrent, order unknown",
+     "observed_events": 4,
+     "inferred_events": 0,
+     "ordered_inside": 2,
+     "start": null,
+     "end": "2025-11-14T00:28:23.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:28:23.500000Z",
+     "end": "2025-11-14T00:28:23.500000Z"
+    }
+   ],
+   "events": [
+    {
+     "id": "e1",
+     "type": "sent",
+     "inferred": false,
+     "time": "2025-11-14T00:27:22.000000Z",
+     "time_unix_nano": "1763080042000000000",
+     "start": "2025-11-14T00:27:21.500000Z",
+     "start_unix_nano": "1763080041500000000",
+     "end": "2025-11-14T00:27:22.000000Z",
+     "end_unix_nano": "1763080042000000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-api",
+      "client_id": "orders-producer-1",
+      "source": "client",
+      "pid": 4242,
+      "thread_name": "MainThread"
+     },
+     "span": {
+      "trace_id": "d322c10878fd15a80b142459b942f799",
+      "span_id": "0000000000000025"
+     },
+     "process_order": {
+      "scope": "33333333-3333-4333-8333-333333333333",
+      "issued": 3,
+      "returned": 4
+     },
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000002",
+     "after": []
+    },
+    {
+     "id": "e2",
+     "type": "received",
+     "inferred": false,
+     "time": "2025-11-14T00:27:23.000000Z",
+     "time_unix_nano": "1763080043000000000",
+     "start": null,
+     "start_unix_nano": null,
+     "end": "2025-11-14T00:27:23.000000Z",
+     "end_unix_nano": "1763080043000000000",
+     "start_observed": false,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-1"
+     },
+     "span": {
+      "trace_id": "ba68d731f86199abc0d885c01f7b6941",
+      "span_id": "0000000000000029"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": null,
+      "returned": 10
+     },
+     "delivery": 1,
+     "receive_count": null,
+     "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000002",
+     "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
+     "arrival_timestamp_ms": 1763080042000,
+     "after": []
+    },
+    {
+     "id": "e3",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:27:23.500000Z",
+     "time_unix_nano": "1763080043500000000",
+     "start": "2025-11-14T00:27:23.500000Z",
+     "start_unix_nano": "1763080043500000000",
+     "end": "2025-11-14T00:27:23.500000Z",
+     "end_unix_nano": "1763080043500000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-1"
+     },
+     "span": {
+      "trace_id": "0b2acd4ae3777467c6b89b359060a9ca",
+      "span_id": "000000000000002c"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": 11,
+      "returned": 11
+     },
+     "outcome": "failed_reported",
+     "delivery": 1,
+     "retry": "from_this_record",
+     "will_be_retried": true,
+     "after": [
+      {
+       "event": "e1",
+       "type": "sent",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The put ended (2025-11-14T00:27:22.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks."
+      },
+      {
+       "event": "e2",
+       "type": "received",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "Attempt 1 ended (2025-11-14T00:27:23.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks. Same process: attempt 1 returned before this call was issued."
+      }
+     ]
+    },
+    {
+     "id": "e4",
+     "type": "received",
+     "inferred": false,
+     "time": "2025-11-14T00:28:23.000000Z",
+     "time_unix_nano": "1763080103000000000",
+     "start": null,
+     "start_unix_nano": null,
+     "end": "2025-11-14T00:28:23.000000Z",
+     "end_unix_nano": "1763080103000000000",
+     "start_observed": false,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-2"
+     },
+     "span": {
+      "trace_id": "c4475f3350384ffa72ceb2c0d424713b",
+      "span_id": "000000000000002e"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": null,
+      "returned": 20
+     },
+     "delivery": 2,
+     "receive_count": null,
+     "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000002",
+     "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
+     "arrival_timestamp_ms": 1763080042000,
+     "after": []
+    },
+    {
+     "id": "e5",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:28:23.500000Z",
+     "time_unix_nano": "1763080103500000000",
+     "start": "2025-11-14T00:28:23.500000Z",
+     "start_unix_nano": "1763080103500000000",
+     "end": "2025-11-14T00:28:23.500000Z",
+     "end_unix_nano": "1763080103500000000",
+     "start_observed": true,
+     "group": 1,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-2"
+     },
+     "span": {
+      "trace_id": "cddc5534af50e48371de1776f83e4268",
+      "span_id": "0000000000000030"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": 21,
+      "returned": 21
+     },
+     "outcome": "failed_reported",
+     "delivery": 2,
+     "retry": "from_this_record",
+     "will_be_retried": true,
+     "after": [
+      {
+       "event": "e3",
+       "type": "lambda_outcome",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "The outcome of attempt 1 ended (2025-11-14T00:27:23.500000Z) before this started (2025-11-14T00:28:23.500000Z), on the hosts' clocks. Same process: the outcome of attempt 1 returned before this call was issued."
+      },
+      {
+       "event": "e4",
+       "type": "received",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "Attempt 2 ended (2025-11-14T00:28:23.000000Z) before this started (2025-11-14T00:28:23.500000Z), on the hosts' clocks. Same process: attempt 2 returned before this call was issued."
+      }
+     ]
+    }
+   ],
+   "order": {
+    "edges": [
+     {
+      "from": "e1",
+      "to": "e3",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
+      "to": "e5",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e2",
+      "to": "e3",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e2",
+      "to": "e5",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e3",
+      "to": "e5",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e4",
+      "to": "e5",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     }
+    ],
+    "edges_by_source": {
+     "clock": 6,
+     "process_order": 4,
+     "receive_count": 0,
+     "sqs_timestamps": 0
+    },
+    "conflicts": []
+   },
+   "notices": [
+    {
+     "code": "kinesis_shard_blocked",
+     "message": "The function failed this record 2 times in a row, and each time Lambda resumed shard shardId-000000000000 of stream orders-stream from it. Lambda processes a shard in order, so no record after this one is processed until it succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record expires (MaximumRecordAgeInSeconds, or the stream's retention period). By default Lambda retries until the record expires, then discards it unless the mapping has an on-failure destination. Trailbeam does not read those settings."
+    }
+   ],
+   "kinesis": {
+    "stream": "orders-stream",
+    "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+    "shard_id": "shardId-000000000000",
+    "sequence_number": "49660000000000000000000000000000000000000000000000000002",
+    "shard_blocked": true,
+    "failed_in_a_row": 2
+   }
+  },
+  {
+   "message_id": "~aws.kinesis~orders-stream:shardId-000000000000:49660000000000000000000000000000000000000000000000000003",
+   "state": "will_be_retried",
+   "source_queue": "orders-stream",
+   "current_queue": "orders-stream",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "send_observed": true,
+   "deliveries": 2,
+   "successful_deliveries": 2,
+   "first_seen": "2025-11-14T00:27:22.000000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2025-11-14T00:28:23.500000Z",
+   "concurrent_groups": 1,
+   "groups": [
+    {
+     "group": 0,
+     "concurrent": true,
+     "label": "concurrent, order unknown",
+     "observed_events": 4,
+     "inferred_events": 0,
+     "ordered_inside": 2,
+     "start": null,
+     "end": "2025-11-14T00:28:23.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:28:23.500000Z",
+     "end": "2025-11-14T00:28:23.500000Z"
+    }
+   ],
+   "events": [
+    {
+     "id": "e1",
+     "type": "sent",
+     "inferred": false,
+     "time": "2025-11-14T00:27:22.000000Z",
+     "time_unix_nano": "1763080042000000000",
+     "start": "2025-11-14T00:27:21.500000Z",
+     "start_unix_nano": "1763080041500000000",
+     "end": "2025-11-14T00:27:22.000000Z",
+     "end_unix_nano": "1763080042000000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-api",
+      "client_id": "orders-producer-1",
+      "source": "client",
+      "pid": 4242,
+      "thread_name": "MainThread"
+     },
+     "span": {
+      "trace_id": "66804506f321e3d5431932aea26997f8",
+      "span_id": "0000000000000026"
+     },
+     "process_order": {
+      "scope": "33333333-3333-4333-8333-333333333333",
+      "issued": 3,
+      "returned": 4
+     },
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000003",
+     "after": []
+    },
+    {
+     "id": "e2",
+     "type": "received",
+     "inferred": false,
+     "time": "2025-11-14T00:27:23.000000Z",
+     "time_unix_nano": "1763080043000000000",
+     "start": null,
+     "start_unix_nano": null,
+     "end": "2025-11-14T00:27:23.000000Z",
+     "end_unix_nano": "1763080043000000000",
+     "start_observed": false,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-1"
+     },
+     "span": {
+      "trace_id": "38a98c6f986548f6dc11754a863e8c9b",
+      "span_id": "000000000000002a"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": null,
+      "returned": 10
+     },
+     "delivery": 1,
+     "receive_count": null,
+     "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000003",
+     "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
+     "arrival_timestamp_ms": 1763080042000,
+     "after": []
+    },
+    {
+     "id": "e3",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:27:23.500000Z",
+     "time_unix_nano": "1763080043500000000",
+     "start": "2025-11-14T00:27:23.500000Z",
+     "start_unix_nano": "1763080043500000000",
+     "end": "2025-11-14T00:27:23.500000Z",
+     "end_unix_nano": "1763080043500000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-1"
+     },
+     "span": {
+      "trace_id": "33d2e79cd4882d21eeb22493117b19af",
+      "span_id": "000000000000002d"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": 11,
+      "returned": 11
+     },
+     "outcome": "success",
+     "delivery": 1,
+     "retry": "after_earlier_failure",
+     "will_be_retried": true,
+     "after": [
+      {
+       "event": "e1",
+       "type": "sent",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The put ended (2025-11-14T00:27:22.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks."
+      },
+      {
+       "event": "e2",
+       "type": "received",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "Attempt 1 ended (2025-11-14T00:27:23.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks. Same process: attempt 1 returned before this call was issued."
+      }
+     ]
+    },
+    {
+     "id": "e4",
+     "type": "received",
+     "inferred": false,
+     "time": "2025-11-14T00:28:23.000000Z",
+     "time_unix_nano": "1763080103000000000",
+     "start": null,
+     "start_unix_nano": null,
+     "end": "2025-11-14T00:28:23.000000Z",
+     "end_unix_nano": "1763080103000000000",
+     "start_observed": false,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-2"
+     },
+     "span": {
+      "trace_id": "78d1dda0896a84c82541e7f355060213",
+      "span_id": "000000000000002f"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": null,
+      "returned": 20
+     },
+     "delivery": 2,
+     "receive_count": null,
+     "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000003",
+     "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
+     "arrival_timestamp_ms": 1763080042000,
+     "after": []
+    },
+    {
+     "id": "e5",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:28:23.500000Z",
+     "time_unix_nano": "1763080103500000000",
+     "start": "2025-11-14T00:28:23.500000Z",
+     "start_unix_nano": "1763080103500000000",
+     "end": "2025-11-14T00:28:23.500000Z",
+     "end_unix_nano": "1763080103500000000",
+     "start_observed": true,
+     "group": 1,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-fn",
+      "client_id": "2026/11/28/[$LATEST]5d6e7f",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "orders-fn",
+      "faas_invocation_id": "req-k-2"
+     },
+     "span": {
+      "trace_id": "0a71b6d04857061daaa9105bf94b6a48",
+      "span_id": "0000000000000031"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": 21,
+      "returned": 21
+     },
+     "outcome": "success",
+     "delivery": 2,
+     "retry": "after_earlier_failure",
+     "will_be_retried": true,
+     "after": [
+      {
+       "event": "e3",
+       "type": "lambda_outcome",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "The outcome of attempt 1 ended (2025-11-14T00:27:23.500000Z) before this started (2025-11-14T00:28:23.500000Z), on the hosts' clocks. Same process: the outcome of attempt 1 returned before this call was issued."
+      },
+      {
+       "event": "e4",
+       "type": "received",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "Attempt 2 ended (2025-11-14T00:28:23.000000Z) before this started (2025-11-14T00:28:23.500000Z), on the hosts' clocks. Same process: attempt 2 returned before this call was issued."
+      }
+     ]
+    }
+   ],
+   "order": {
+    "edges": [
+     {
+      "from": "e1",
+      "to": "e3",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
+      "to": "e5",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e2",
+      "to": "e3",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e2",
+      "to": "e5",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e3",
+      "to": "e5",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e4",
+      "to": "e5",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     }
+    ],
+    "edges_by_source": {
+     "clock": 6,
+     "process_order": 4,
+     "receive_count": 0,
+     "sqs_timestamps": 0
+    },
+    "conflicts": []
+   },
+   "notices": [
+    {
+     "code": "kinesis_will_be_retried",
+     "message": "Lambda will deliver this record again: its latest attempt left it at or after the checkpoint of shard shardId-000000000000 of stream orders-stream (this record or one before it in the batch failed, or the invocation ended without an outcome). Lambda retries unless the event source mapping's retries have run out or the record has expired, which Trailbeam can't see."
+    }
+   ],
+   "kinesis": {
+    "stream": "orders-stream",
+    "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+    "shard_id": "shardId-000000000000",
+    "sequence_number": "49660000000000000000000000000000000000000000000000000003",
+    "shard_blocked": false,
+    "failed_in_a_row": 0
+   }
+  },
+  {
+   "message_id": "~aws.kinesis~orders-stream:shardId-000000000000:49660000000000000000000000000000000000000000000000000004",
+   "state": "not_delivered",
+   "source_queue": "orders-stream",
+   "current_queue": "orders-stream",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "send_observed": true,
+   "deliveries": 0,
+   "successful_deliveries": 0,
+   "first_seen": "2025-11-14T00:27:22.000000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2025-11-14T00:27:22.000000Z",
+   "concurrent_groups": 0,
+   "groups": [
+    {
+     "group": 0,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:27:21.500000Z",
+     "end": "2025-11-14T00:27:22.000000Z"
+    }
+   ],
+   "events": [
+    {
+     "id": "e1",
+     "type": "sent",
+     "inferred": false,
+     "time": "2025-11-14T00:27:22.000000Z",
+     "time_unix_nano": "1763080042000000000",
+     "start": "2025-11-14T00:27:21.500000Z",
+     "start_unix_nano": "1763080041500000000",
+     "end": "2025-11-14T00:27:22.000000Z",
+     "end_unix_nano": "1763080042000000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "orders-stream",
+     "consumer": {
+      "service_name": "orders-api",
+      "client_id": "orders-producer-1",
+      "source": "client",
+      "pid": 4242,
+      "thread_name": "MainThread"
+     },
+     "span": {
+      "trace_id": "25862968b6af83939ba08573be5db0f5",
+      "span_id": "0000000000000027"
+     },
+     "process_order": {
+      "scope": "33333333-3333-4333-8333-333333333333",
+      "issued": 3,
+      "returned": 4
+     },
+     "shard_id": "shardId-000000000000",
+     "sequence_number": "49660000000000000000000000000000000000000000000000000004",
+     "after": []
+    }
+   ],
+   "order": {
+    "edges": [],
+    "edges_by_source": {
+     "clock": 0,
+     "process_order": 0,
+     "receive_count": 0,
+     "sqs_timestamps": 0
+    },
+    "conflicts": []
+   },
+   "notices": [],
+   "kinesis": {
+    "stream": "orders-stream",
+    "stream_arn": null,
+    "shard_id": "shardId-000000000000",
+    "sequence_number": "49660000000000000000000000000000000000000000000000000004",
+    "shard_blocked": false,
+    "failed_in_a_row": 0
+   }
+  }
+ ]
+}

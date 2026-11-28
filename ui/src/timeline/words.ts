@@ -68,6 +68,9 @@ export const STATE_WORDS: Record<Timeline["state"], string> = {
   processed: "Processed",
   failed: "Failed, Lambda may retry",
   probably_dropped: "Probably dropped",
+  will_be_retried: "Will be delivered again",
+  blocking_shard: "Blocking its shard",
+  not_delivered: "Not delivered yet",
 };
 
 /** An SNS message delivered straight to a Lambda function (contract section 29): its state's hover note. */
@@ -80,6 +83,23 @@ export const STATE_NOTES_SNS: Partial<Record<Timeline["state"], string>> = {
 /** What a failed attempt of an SNS delivery leads to: Lambda retries it, or after the last attempt, discards it. */
 export const SNS_RETRY_NOTE = "Lambda retries a failed SNS delivery, by default twice, about 1 and then 2 minutes later.";
 export const SNS_LAST_ATTEMPT_NOTE = "Last attempt: probably dropped unless an on-failure destination is set (or a dead-letter queue).";
+
+/** A Kinesis record (span-contract-kinesis.md K7): its state's hover note. */
+export const STATE_NOTES_KINESIS: Partial<Record<Timeline["state"], string>> = {
+  processed: "Lambda checkpointed past this record on its latest attempt: it will not deliver it again.",
+  processing: "The latest attempt has no outcome yet and started less than the Lambda timeout ago.",
+  will_be_retried: "On its latest attempt this record, or one before it in its batch, failed, so Lambda delivers it again. Trailbeam does not read the event source mapping's retry settings, so a record whose retries ran out keeps this state.",
+  blocking_shard: "The function failed this record at the checkpoint on 2 or more attempts in a row. Lambda processes a shard in order, so no later record of the shard is processed until this one succeeds, its retries run out or it expires.",
+  not_delivered: "Only the PutRecord or PutRecords call that wrote this record was seen: no Lambda delivery yet.",
+};
+/** What Lambda does next with a Kinesis record, under the outcome of an attempt (K5). */
+export const KINESIS_RETRY_NOTES: Record<"from_this_record" | "after_earlier_failure", string> = {
+  from_this_record: "Lambda resumes the shard from this record, so it delivers this record and every later one in the batch again.",
+  after_earlier_failure: "A record before this one in the batch failed, so Lambda delivers this one again, even though the handler did not fail it.",
+};
+/** Under the latest attempt of a record that holds back its shard (state blocking_shard). */
+export const kinesisBlockedNote = (shard: string | null, n: number) =>
+  `Blocking ${shard ? `shard ${shard}` : "its shard"}: this record failed at the checkpoint ${n} times in a row, and Lambda processes no later record of the shard until it succeeds, its retries run out or it expires.`;
 
 /** A RabbitMQ message's state (QV-307's words): done when every queue's copy was acked, refused or dead-lettered. */
 export const STATE_WORDS_RABBITMQ: Record<Timeline["state"], string> = {

@@ -32,9 +32,10 @@ import { ErrorCauses } from "./ErrorCauses.tsx";
 import { errorCauses } from "../errors.ts";
 import {
   BLIND_SPOTS, COPY_ENDED, COPY_OPEN, DEAD_LETTER_REASONS, DONE_NOTE_RABBITMQ, NOTICE_LINKS, ORDER_SOURCE, ORDER_SOURCE_RABBITMQ, RETURN_CAUSES,
-  SNS_LAST_ATTEMPT_NOTE, SNS_RETRY_NOTE, STATE_NOTES_SNS, STATE_WORDS, STATE_WORDS_RABBITMQ, clock, purgeNote, traceUrl,
+  KINESIS_RETRY_NOTES, SNS_LAST_ATTEMPT_NOTE, SNS_RETRY_NOTE, STATE_NOTES_KINESIS, STATE_NOTES_SNS, STATE_WORDS, STATE_WORDS_RABBITMQ, clock,
+  kinesisBlockedNote, purgeNote, traceUrl,
 } from "./words.ts";
-import { isRabbitMq, isSnsDelivery, shownId, systemOf } from "../systems.ts";
+import { isKinesisRecord, isRabbitMq, isSnsDelivery, shownId, systemOf } from "../systems.ts";
 import { SystemBadge } from "../design/SystemBadge.tsx";
 import { Tooltip } from "../design/Tooltip.tsx";
 import { stillInDlq } from "../model/dlq.ts";
@@ -98,13 +99,35 @@ function snsTitle(e: TimelineEvent): string | null {
   }
 }
 
-function title(e: TimelineEvent, amqp = false, sns = false): string {
+/**
+  A Kinesis Data Streams record (span-contract-kinesis.md K7): on no queue either. Its put wrote it to a shard of a
+  stream, each receive is one delivery Lambda made, and each outcome says whether Lambda delivers it again.
+*/
+function kinesisTitle(e: TimelineEvent): string | null {
+  switch (e.type) {
+    case "sent": return `Put on stream ${e.queue}`;
+    case "received": return `Delivered to the function, attempt ${e.delivery}`;
+    case "lambda_outcome":
+      if (e.outcome === "success") return "Handler succeeded";
+      if (e.outcome === "failed_reported") return "Handler reported this record failed";
+      if (e.outcome === "failed_invalid_response") return "Handler's batchItemFailures was invalid, so the batch failed";
+      return `Handler failed${e.error_type ? `: ${e.error_type}` : ""}`;
+    case "lambda_invocation_ended_without_outcome": return "Attempt ended with no outcome";
+    default: return null;
+  }
+}
+
+function title(e: TimelineEvent, amqp = false, sns = false, kin = false): string {
   if (amqp || isAmqpStep(e)) {
     const t = amqpTitle(e);
     if (t !== null) return t;
   }
   if (sns) {
     const t = snsTitle(e);
+    if (t !== null) return t;
+  }
+  if (kin) {
+    const t = kinesisTitle(e);
     if (t !== null) return t;
   }
   switch (e.type) {
@@ -138,7 +161,8 @@ function title(e: TimelineEvent, amqp = false, sns = false): string {
 export function stepTitles(t: Timeline): (e: TimelineEvent) => string {
   const amqp = isRabbitMq(t);
   const sns = isSnsDelivery(t);
-  return (e) => title(e, amqp, sns);
+  const kin = isKinesisRecord(t);
+  return (e) => title(e, amqp, sns, kin);
 }
 
 /** A RabbitMQ step's short label, as the server's page names it (web.py _ref). */
@@ -161,13 +185,14 @@ function amqpShort(e: TimelineEvent): string | null {
 }
 
 /** Short label for an event, as the concurrent box names its members ("e2 receive 1"). */
-function shortLabel(e: TimelineEvent, amqp = false, sns = false): string {
+function shortLabel(e: TimelineEvent, amqp = false, sns = false, kin = false): string {
   if (amqp || isAmqpStep(e)) {
     const t = amqpShort(e);
     if (t !== null) return t;
   }
-  if (sns && e.type === "received") return `attempt ${e.delivery}`;
-  if (sns && e.type === "lambda_outcome") return e.delivery ? `outcome of attempt ${e.delivery}` : "handler outcome";
+  if ((sns || kin) && e.type === "received") return `attempt ${e.delivery}`;
+  if ((sns || kin) && e.type === "lambda_outcome") return e.delivery ? `outcome of attempt ${e.delivery}` : "handler outcome";
+  if (kin && e.type === "sent") return "the put";
   switch (e.type) {
     case "sent": return e.deduplicated ? "the deduplicated send" : "the send";
     case "received": return `receive ${e.delivery}`;
@@ -193,8 +218,8 @@ function shortLabel(e: TimelineEvent, amqp = false, sns = false): string {
 }
 
 /** How the record names an earlier step ("After e3 (the visibility change on receive 1)"). */
-function refLabel(e: TimelineEvent, amqp = false, sns = false): string {
-  if (sns) return shortLabel(e, amqp, sns);
+function refLabel(e: TimelineEvent, amqp = false, sns = false, kin = false): string {
+  if (sns || kin) return shortLabel(e, amqp, sns, kin);
   if (amqp || isAmqpStep(e)) {
     const d = "delivery" in e && e.delivery ? ` of delivery ${e.delivery}` : "";
     if (e.type === "acked" || e.type === "requeued" || e.type === "rejected" || e.type === "channel_closed") return `the ${amqpShort(e)!.split(" of ")[0]}${d}`;
@@ -226,6 +251,8 @@ function tone(e: TimelineEvent): Tone {
   if (e.type === "deleted" && e.result !== "ok") return "lost";
   if (e.type === "deleted" && e.status === "final") return "good";
   if (e.type === "aws_step" && e.aws_kind === "trigger_delete") return "good";
+  // a Kinesis record the handler did not fail, delivered again because an earlier record of its batch failed (K5)
+  if (e.type === "lambda_outcome" && e.outcome === "success" && e.retry === "after_earlier_failure") return "retry";
   if (e.type === "lambda_outcome") return e.outcome === "success" ? "good" : "lost";
   if (e.type === "moved_to_dead_letter_queue" || e.type === "aws_step") return "lost";
   if (e.type === "queue_purged") return e.removal === "possible" ? "retry" : "lost";
@@ -353,7 +380,7 @@ function OrderLink({ entries }: { entries: Link[] }) {
 /** One fact about a step: a label in words, and its value in the mono face; a fact that is only words has no value. */
 type Fact = [label: string, value?: string];
 
-function facts(e: TimelineEvent, sns = false): Fact[] {
+function facts(e: TimelineEvent, sns = false, kin = false): Fact[] {
   const out: Fact[] = [];
   if ("consumer" in e) {
     const c = e.consumer;
@@ -365,7 +392,10 @@ function facts(e: TimelineEvent, sns = false): Fact[] {
   }
   if (e.type === "sent" && e.deduplicated) out.push(["Deduplicated, so it enqueued nothing"]);
   if (isAmqpStep(e)) return [...out, ...amqpFacts(e)];
-  if (sns && e.type === "received") out.push(["Attempt", String(e.delivery)], ["Asynchronous invocation"]);
+  if (kin && e.type === "sent") { if (e.shard_id) out.push(["Shard", e.shard_id]); }
+  else if (kin && e.type === "received") { out.push(["Attempt", String(e.delivery)]); if (e.shard_id) out.push(["Shard", e.shard_id]); }
+  else if (kin && e.type === "lambda_outcome") { if (e.delivery) out.push(["Attempt", String(e.delivery)]); }
+  else if (sns && e.type === "received") out.push(["Attempt", String(e.delivery)], ["Asynchronous invocation"]);
   else if (sns && e.type === "lambda_outcome") { if (e.delivery) out.push(["Attempt", String(e.delivery)]); }
   else if (e.type === "received") {
     out.push(["Receive", String(e.delivery)], ["Receive count", String(e.receive_count)]);
@@ -374,7 +404,7 @@ function facts(e: TimelineEvent, sns = false): Fact[] {
   if (e.type === "deleted" || e.type === "visibility_changed") {
     out.push(["Receive", String(e.delivery ?? "unknown")], e.result === "ok" ? ["SQS accepted it"] : ["Error", e.error_code ?? "unknown"]);
   }
-  if (e.type === "lambda_outcome" && e.delivery && !sns) out.push(["Receive", String(e.delivery)]);
+  if (e.type === "lambda_outcome" && e.delivery && !sns && !kin) out.push(["Receive", String(e.delivery)]);
   if (e.type === "queue_purged") out.push(["PurgeQueue, accepted by SQS"]);
   if (e.type === "published") {
     // A delivery straight to a Lambda function has no envelope on a body: its record's Sns object carries the SNS message ID
@@ -493,10 +523,10 @@ function OrderTag({ s, amqp = false }: { s: string; amqp?: boolean }) {
   return <SourceTag kind={s === "inferred_from" ? "inferred" : "recorded"} note={words?.long}>{words?.label ?? s}</SourceTag>;
 }
 
-function Why({ e, byId, amqp = false, sns = false }: { e: TimelineEvent; byId: ById; amqp?: boolean; sns?: boolean }) {
+function Why({ e, byId, amqp = false, sns = false, kin = false }: { e: TimelineEvent; byId: ById; amqp?: boolean; sns?: boolean; kin?: boolean }) {
   const rows: { label: string; entry: AfterEntry }[] = [
-    ...e.after.map((a) => ({ label: `After ${a.event} (${refLabel(byId.get(a.event)!, amqp, sns)})`, entry: a })),
-    ...("before" in e && e.before ? [{ label: `Before ${e.before.event} (${refLabel(byId.get(e.before.event)!, amqp, sns)})`, entry: e.before }] : []),
+    ...e.after.map((a) => ({ label: `After ${a.event} (${refLabel(byId.get(a.event)!, amqp, sns, kin)})`, entry: a })),
+    ...("before" in e && e.before ? [{ label: `Before ${e.before.event} (${refLabel(byId.get(e.before.event)!, amqp, sns, kin)})`, entry: e.before }] : []),
   ];
   return (
     <dl className="grid gap-y-2 text-[13px] leading-[1.45]">
@@ -521,6 +551,10 @@ function Detail({ e }: { e: TimelineEvent }) {
   }
   if (e.type === "received" && e.topic_arn) rows.push(["Topic ARN", e.topic_arn]);
   if (e.type === "received" && e.subscription_arn) rows.push(["Subscription ARN", e.subscription_arn]);
+  // a Kinesis record (K3, K4): where it is on its stream, and when Kinesis says it arrived, on Kinesis's clock
+  if ((e.type === "sent" || e.type === "received") && e.stream_arn) rows.push(["Stream ARN", e.stream_arn]);
+  if ((e.type === "sent" || e.type === "received") && e.sequence_number) rows.push(["Sequence number", e.sequence_number]);
+  if (e.type === "received" && e.arrival_timestamp) rows.push(["Arrival (Kinesis clock)", clock(e.arrival_timestamp)]);
   if (e.type === "received") {
     if (e.sent_timestamp) rows.push(["SentTimestamp (SQS)", clock(e.sent_timestamp)]);
     if (e.first_receive_timestamp) rows.push(["First receive (SQS)", clock(e.first_receive_timestamp)]);
@@ -648,6 +682,29 @@ function snsNote(e: TimelineEvent, sns: SnsView | undefined): string | null {
   return null;
 }
 
+/**
+  A Kinesis record (span-contract-kinesis.md K7): `blocked` is the outcome of its latest attempt when the record holds
+  back its shard, the step that carries the blocked-shard note.
+*/
+type KinesisView = { blocked: string | null; note: string };
+
+export function kinesisViewOf(t: Timeline): KinesisView | undefined {
+  if (!isKinesisRecord(t)) return undefined;
+  const outs = t.events.filter((e) => e.type === "lambda_outcome");
+  const k = t.kinesis;
+  return {
+    blocked: t.state === "blocking_shard" && outs.length ? outs[outs.length - 1].id : null,
+    note: kinesisBlockedNote(k?.shard_id ?? null, k?.failed_in_a_row ?? 2),
+  };
+}
+
+/** What Lambda does next with the record, under an attempt's outcome; the blocked-shard note on the latest one. */
+function kinesisNote(e: TimelineEvent, kin: KinesisView | undefined): string | null {
+  if (!kin || e.type !== "lambda_outcome") return null;
+  if (e.id === kin.blocked) return kin.note;
+  return e.retry === "from_this_record" || e.retry === "after_earlier_failure" ? KINESIS_RETRY_NOTES[e.retry] : null;
+}
+
 function reasonOf(e: TimelineEvent): string | null {
   if (e.type === "aws_step") return e.summary;
   if (e.type === "lambda_outcome" && e.error_message) return e.error_message;
@@ -655,9 +712,11 @@ function reasonOf(e: TimelineEvent): string | null {
   return null;
 }
 
-function Step({ e, byId, self, href, open = false, compact = false, last = false, amqp = false, sns }: { e: TimelineEvent; byId: ById; self: string; href?: Href; open?: boolean; compact?: boolean; last?: boolean; amqp?: boolean; sns?: SnsView }) {
+function Step({ e, byId, self, href, open = false, compact = false, last = false, amqp = false, sns, kin }: { e: TimelineEvent; byId: ById; self: string; href?: Href; open?: boolean; compact?: boolean; last?: boolean; amqp?: boolean; sns?: SnsView; kin?: KinesisView }) {
   const reason = reasonOf(e);
   const note = snsNote(e, sns);
+  const kNote = kinesisNote(e, kin);
+  const blocked = kin !== undefined && e.id === kin.blocked;
   const lastAttempt = note !== null && note === SNS_LAST_ATTEMPT_NOTE;
   const spots: BlindSpot[] = e.type === "aws_step" ? e.blind_spots : e.type === "moved_to_dead_letter_queue" && e.source === "sqs_dlq_source" ? ["dlq_not_verified_on_real_sqs"] : [];
   const attempt = e.type === "received" && (e.receive_count ?? e.delivery) > 1 && !e.dlq_source_arn && !e.dead_letter;
@@ -680,13 +739,14 @@ function Step({ e, byId, self, href, open = false, compact = false, last = false
         </div>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <span className={`${mono} text-micro text-ink-3`}>{e.id}</span>
-          <h4 className={`text-[15px] leading-[1.45] font-medium ${attempt ? "text-warning-text" : failed ? "text-critical-text" : "text-ink"}`}>{title(e, amqp, !!sns)}</h4>
+          <h4 className={`text-[15px] leading-[1.45] font-medium ${attempt ? "text-warning-text" : failed ? "text-critical-text" : "text-ink"}`}>{title(e, amqp, !!sns, !!kin)}</h4>
           {sourceTags(e)}
           <TraceLink e={e} />
         </div>
-        <Facts items={facts(e, !!sns)} />
+        <Facts items={facts(e, !!sns, !!kin)} />
         {reason && <p className="mt-1.5 max-w-[38rem] text-sm leading-[1.5] text-ink-2">{reason}</p>}
         {note && <p className={`mt-1.5 max-w-[38rem] text-sm leading-[1.5] ${lastAttempt ? "font-medium text-critical-text" : "text-ink-2"}`} data-sns-note="">{note}</p>}
+        {kNote && <p className={`mt-1.5 max-w-[38rem] text-sm leading-[1.5] ${blocked ? "font-medium text-critical-text" : "text-ink-2"}`} data-kinesis-note={blocked ? "blocked" : "retry"}>{kNote}</p>}
         {(e.type === "published" || e.type === "put_event") && <Reached e={e} self={self} href={href} />}
         {spots.length > 0 && <ul className="mt-2.5 grid max-w-[40rem] gap-2">{spots.map((s) => <BlindSpotNote key={s} spot={s} />)}</ul>}
         <details className="group mt-2" open={open}>
@@ -695,7 +755,7 @@ function Step({ e, byId, self, href, open = false, compact = false, last = false
             Why it&rsquo;s here, and the record
           </summary>
           <div className="mt-2 grid max-w-[40rem] gap-3 border-l border-line py-1 pl-4">
-            {e.after.length > 0 || ("before" in e && e.before) ? <Why e={e} byId={byId} amqp={amqp} sns={!!sns} /> : <p className="text-[13px] text-ink-2">The first step seen for this message.</p>}
+            {e.after.length > 0 || ("before" in e && e.before) ? <Why e={e} byId={byId} amqp={amqp} sns={!!sns} kin={!!kin} /> : <p className="text-[13px] text-ink-2">The first step seen for this message.</p>}
             <Detail e={e} />
           </div>
         </details>
@@ -717,7 +777,7 @@ function markOf(e: TimelineEvent): Mark | null {
   return null;
 }
 
-function ConcurrentBox({ g, members, byId, self, href, amqp = false, sns }: { g: Group; members: TimelineEvent[]; byId: ById; self: string; href?: Href; amqp?: boolean; sns?: SnsView }) {
+function ConcurrentBox({ g, members, byId, self, href, amqp = false, sns, kin }: { g: Group; members: TimelineEvent[]; byId: ById; self: string; href?: Href; amqp?: boolean; sns?: SnsView; kin?: KinesisView }) {
   const marks = members.map((m) => [m, markOf(m)] as const);
   // The scale covers what was observed. Inferred windows are clipped to it and say so.
   const pts = marks.flatMap(([, k]) => (!k || k.kind === "window" ? [] : [k.to, ...(k.from !== undefined ? [k.from] : [])]));
@@ -759,7 +819,7 @@ function ConcurrentBox({ g, members, byId, self, href, amqp = false, sns }: { g:
             {marks.map(([m, k]) => (
               <li key={m.id} className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[10.5rem_1fr] sm:items-center">
                 <span className="flex items-center gap-1.5 truncate text-xs text-ink-2">
-                  <Node e={m} size={10} /> <span className={`${mono} text-micro text-ink-3`}>{m.id}</span> {shortLabel(m, amqp, !!sns)}
+                  <Node e={m} size={10} /> <span className={`${mono} text-micro text-ink-3`}>{m.id}</span> {shortLabel(m, amqp, !!sns, !!kin)}
                 </span>
                 <span className="relative block h-4">
                   <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-line" />
@@ -804,7 +864,7 @@ function ConcurrentBox({ g, members, byId, self, href, amqp = false, sns }: { g:
         )}
 
         <ul className="border-t border-line px-3 pt-4 md:px-4">
-          {members.map((m) => <Step key={m.id} e={m} byId={byId} self={self} href={href} compact amqp={amqp} sns={sns} />)}
+          {members.map((m) => <Step key={m.id} e={m} byId={byId} self={self} href={href} compact amqp={amqp} sns={sns} kin={kin} />)}
         </ul>
       </section>
     </li>
@@ -877,8 +937,9 @@ export function QueueCopies({ copies, className = "" }: { copies: QueueCopy[]; c
 }
 
 const stateTone = (t: Timeline) =>
-  stillInDlq(t) || t.state === "purged" || t.state === "probably_dropped" ? "text-critical-text"
-    : t.state === "not_deleted" || t.state === "processing" || t.state === "failed" ? "text-warning-text" : "text-good-text";
+  stillInDlq(t) || t.state === "purged" || t.state === "probably_dropped" || t.state === "blocking_shard" ? "text-critical-text"
+    : t.state === "not_deleted" || t.state === "processing" || t.state === "failed" || t.state === "will_be_retried" ? "text-warning-text"
+    : t.state === "not_delivered" ? "text-ink-2" : "text-good-text";
 
 export type TimelineViewProps = {
   t: Timeline;
@@ -895,6 +956,7 @@ export type TimelineViewProps = {
 export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = false }: TimelineViewProps) {
   const amqp = isRabbitMq(t);
   const sns = snsViewOf(t);
+  const kin = kinesisViewOf(t);
   const byId: ById = new Map(t.events.map((e) => [e.id, e]));
   const earlier = new Set<string>();
   const items: ReactNode[] = [];
@@ -910,20 +972,25 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
       const links = linksInto(members, earlier);
       if (links.length) items.push(<OrderLink key={`o${e.id}`} entries={links} />);
     }
-    if (g?.concurrent) items.push(<ConcurrentBox key={`g${g.group}`} g={g} members={members} byId={byId} self={t.message_id} href={messageHref} amqp={amqp} sns={sns} />);
-    else for (const m of members) items.push(<Step key={m.id} e={m} byId={byId} self={t.message_id} href={messageHref} open={openSteps.includes(m.id)} last={m.id === lastId} amqp={amqp} sns={sns} />);
+    if (g?.concurrent) items.push(<ConcurrentBox key={`g${g.group}`} g={g} members={members} byId={byId} self={t.message_id} href={messageHref} amqp={amqp} sns={sns} kin={kin} />);
+    else for (const m of members) items.push(<Step key={m.id} e={m} byId={byId} self={t.message_id} href={messageHref} open={openSteps.includes(m.id)} last={m.id === lastId} amqp={amqp} sns={sns} kin={kin} />);
     if (g) drawn.add(g.group);
     for (const m of members) earlier.add(m.id);
   }
   const s = t.scope;
   const purged = purgeNote(t);
   const stateWords = amqp ? STATE_WORDS_RABBITMQ : STATE_WORDS;
-  const stateNote = amqp && t.state === "deleted" ? DONE_NOTE_RABBITMQ : sns ? STATE_NOTES_SNS[t.state] : undefined;
+  const stateNote = amqp && t.state === "deleted" ? DONE_NOTE_RABBITMQ : sns ? STATE_NOTES_SNS[t.state] : kin ? STATE_NOTES_KINESIS[t.state] : undefined;
   const figures: [string, ReactNode][] = [
     ...(inPage ? [] : [["State", <Tooltip key="s" content={stateNote} tabIndex={stateNote ? 0 : undefined} className={stateTone(t)}>{stateWords[t.state]}{t.in_dead_letter_queue ? (stillInDlq(t) ? ", in the DLQ" : ", from the DLQ") : ""}{purged && <span className="text-ink-3"> {purged}</span>}</Tooltip>] as [string, ReactNode]]),
-    sns ? ["Topic", <span key="q" className={mono}>{t.current_queue}</span>] : ["Queue now", <span key="q" className={mono}>{t.current_queue}</span>],
+    sns ? ["Topic", <span key="q" className={mono}>{t.current_queue}</span>]
+      : kin ? ["Stream", <span key="q" className={mono}>{t.kinesis?.stream ?? t.current_queue}</span>]
+      : ["Queue now", <span key="q" className={mono}>{t.current_queue}</span>],
+    ...(kin && t.kinesis?.shard_id ? [["Shard", <span key="sh" className={mono}>{t.kinesis.shard_id}</span>] as [string, ReactNode]] : []),
     ...(amqp && (t.publishes ?? 0) > 1 ? [["Publishes", <span key="p" className={mono}>{t.publishes}</span>] as [string, ReactNode]] : []),
-    sns
+    kin
+      ? ["Attempts", <span key="r" className={mono}>{t.deliveries}</span>]
+      : sns
       ? ["Attempts", <span key="r"><span className={mono}>{t.deliveries}</span> <span className="text-ink-3">(<span className={mono}>{t.successful_deliveries}</span> succeeded)</span></span>]
       : amqp
       ? ["Deliveries", <span key="r"><span className={mono}>{t.deliveries}</span> <span className="text-ink-3">(<span className={mono}>{t.successful_deliveries}</span> acked)</span></span>]
@@ -964,7 +1031,7 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
       <ol className="px-3 pt-5 pb-2 md:px-6" aria-label="Steps, in proven order">
         {items}
       </ol>
-      <ErrorCauses causes={errorCauses(t)} />
+      <ErrorCauses causes={errorCauses(t)} attempts={!!sns || !!kin} />
     </article>
   );
 }
