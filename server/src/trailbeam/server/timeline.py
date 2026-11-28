@@ -787,10 +787,16 @@ def _after_entry(rows, events, order, i: int, j: int, ev_id: str) -> dict:
     who = _label(events[i], keyed and sns_mod.is_delivery(a["mid"]), keyed and kinesis_mod.is_record(a["mid"]))
     why = []
     sources = order.edges[(i, j)]
+    moment = order_mod.is_moment(b)  # the moment the function got the event (contract 9a, QV-890)
     for src in sources:
-        if src == "clock":
+        if src == "clock" and moment:
+            why.append(f"{who[:1].upper() + who[1:]} ended ({iso(a['time_ns'])}) before the function got this event "
+                       f"({iso(b['time_ns'])}), on the hosts' clocks.")
+        elif src == "clock":
             why.append(f"{who[:1].upper() + who[1:]} ended ({iso(a['time_ns'])}) before this started ({iso(b['start_ns'])}), "
                        f"on the hosts' clocks.")
+        elif src == "process_order" and moment:
+            why.append(f"Same process: {who} returned before the function got this event.")
         elif src == "process_order":
             why.append(f"Same process: {who} returned before this call was issued.")
         elif src == "receive_count" and _is_amqp_row(a):

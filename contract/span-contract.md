@@ -1800,7 +1800,6 @@ Not verified (they need a run on AWS):
 |---|---|
 | an SNS message delivered straight to a Lambda function had no span, and its publish joined nothing | the Python, Node.js and Java wrappers emit `sns.deliver` before the handler and `sns.outcome` after it, per `aws:sns` record (29.1, 29.2) |
 | | Trailbeam keys these deliveries by subscription, `~aws.sns~<subscription ID>:<MessageId>` (else by topic ARN and function), so each function on a topic is its own message; joins the publish as the message's send, and shows `processed`, `failed` or `probably_dropped` from the latest attempt (29.3) |
-
 | | Trailbeam reads a delivery as the moment the function got the event, so the clocks and ticks order the publish and the previous attempt before it (9a, 29.3; QV-890) |
 
 `trailbeam.schema_version` stays `3`: the two kinds are optional, and nothing else changes. A Trailbeam built before

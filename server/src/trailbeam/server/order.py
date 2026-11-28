@@ -15,6 +15,12 @@ observed, never a rule about what causes what:
   B's ``SentTimestamp`` is earlier than its ``ApproximateFirstReceiveTimestamp``. Both come from SQS's clock;
   it is never compared with a host clock. Equal timestamps (the same millisecond) prove nothing.
 
+A Lambda delivery with no queue (an ``sns.deliver`` or a ``kinesis.receive``: :func:`is_moment`) has no observed
+start. It is read as a zero-length step at the moment the function got the event (contract 9a, QV-890): for
+``clock`` its start is its end, and for ``process_order`` its ``issued`` tick is its ``returned`` tick. Two such
+deliveries are never ordered against each other this way, only through an outcome observed before the function got
+the later one. An SQS Lambda receive keeps its unknown start.
+
 Order is transitive: A before B by one source and B before C by another puts A before C, and the edges
 let a reader follow the chain. If the sources contradict each other (a cycle, e.g. a host clock that
 jumped), no order is shown between the steps on the cycle; :func:`proven` reports them as conflicts.
@@ -23,17 +29,36 @@ from __future__ import annotations
 
 from typing import Optional
 
+from . import systems
+
 SOURCES = ("clock", "process_order", "receive_count", "sqs_timestamps")
+
+
+def is_moment(r) -> bool:
+    """Row ``r`` is a Lambda delivery with no queue, read as the moment the function got the event (contract 9a):
+    a receive with no observed start on an SNS delivery (section 29) or a Kinesis record (span-contract-kinesis.md
+    K7). Not an SQS receive: its step is SQS's ReceiveMessage."""
+    try:
+        mid = r["mid"]
+    except (IndexError, KeyError):  # a row with no message ID (a purge, a publish, an old Postgres row)
+        return False
+    return (r["kind"] == "receive" and r["start_ns"] is None
+            and systems.system_of(mid) in (systems.SNS, systems.KINESIS))
 
 
 def _edge_sources(a, b) -> list[str]:
     """The sources that prove row ``a`` before row ``b`` directly (in the order of SOURCES)."""
     out = []
-    if b["start_ns"] is not None and a["time_ns"] < b["start_ns"]:
+    start, issued = b["start_ns"], b["order_issued"]
+    if is_moment(b) and not is_moment(a):
+        start = b["time_ns"]
+        if issued is None:
+            issued = b["order_returned"]
+    if start is not None and a["time_ns"] < start:
         out.append("clock")
     if (a["order_scope"] is not None and a["order_scope"] == b["order_scope"]
-            and a["order_returned"] is not None and b["order_issued"] is not None
-            and a["order_returned"] < b["order_issued"]):
+            and a["order_returned"] is not None and issued is not None
+            and a["order_returned"] < issued):
         out.append("process_order")
     if (a["kind"] == "receive" and b["kind"] == "receive" and a["queue"] == b["queue"]
             and a["receive_count"] is not None and b["receive_count"] is not None

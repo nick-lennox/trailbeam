@@ -14,20 +14,30 @@
    "first_seen": "2025-11-14T00:27:21.000000Z",
    "first_seen_clock": "host",
    "last_seen": "2025-11-14T00:27:23.500000Z",
-   "concurrent_groups": 1,
+   "concurrent_groups": 0,
    "groups": [
     {
      "group": 0,
-     "concurrent": true,
-     "label": "concurrent, order unknown",
-     "observed_events": 2,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:27:20.000000Z",
+     "end": "2025-11-14T00:27:21.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
      "inferred_events": 0,
      "ordered_inside": 0,
      "start": null,
      "end": "2025-11-14T00:27:23.000000Z"
     },
     {
-     "group": 1,
+     "group": 2,
      "concurrent": false,
      "label": null,
      "observed_events": 1,
@@ -59,7 +69,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "797e54b490358da6167cc13eb8081043",
+      "trace_id": "b7617a3750cf72809a5ffdd7d9be3eda",
       "span_id": "0000000000000029"
      },
      "process_order": {
@@ -82,7 +92,7 @@
      "end": "2025-11-14T00:27:23.000000Z",
      "end_unix_nano": "1763080043000000000",
      "start_observed": false,
-     "group": 0,
+     "group": 1,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -94,7 +104,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "137d927c82458729c5d7943cdbb8d900",
+      "trace_id": "e49841084905ee1674f2501f421a85c0",
       "span_id": "000000000000002d"
      },
      "process_order": {
@@ -110,7 +120,17 @@
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
      "function": "orders-fn",
-     "after": []
+     "after": [
+      {
+       "event": "e1",
+       "type": "sent",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The put ended (2025-11-14T00:27:21.000000Z) before the function got this event (2025-11-14T00:27:23.000000Z), on the hosts' clocks."
+      }
+     ]
     },
     {
      "id": "e3",
@@ -123,7 +143,7 @@
      "end": "2025-11-14T00:27:23.500000Z",
      "end_unix_nano": "1763080043500000000",
      "start_observed": true,
-     "group": 1,
+     "group": 2,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -135,7 +155,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "3d890de0b009fe4dd7c6743e1a76c7bf",
+      "trace_id": "5f1524b52e06019b8f81658f02ade288",
       "span_id": "0000000000000030"
      },
      "process_order": {
@@ -149,15 +169,6 @@
      "will_be_retried": false,
      "function": "orders-fn",
      "after": [
-      {
-       "event": "e1",
-       "type": "sent",
-       "sources": [
-        "clock"
-       ],
-       "source": "clock",
-       "why": "The put ended (2025-11-14T00:27:21.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks."
-      },
       {
        "event": "e2",
        "type": "received",
@@ -175,6 +186,13 @@
     "edges": [
      {
       "from": "e1",
+      "to": "e2",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
       "to": "e3",
       "sources": [
        "clock"
@@ -190,7 +208,7 @@
      }
     ],
     "edges_by_source": {
-     "clock": 2,
+     "clock": 3,
      "process_order": 1,
      "receive_count": 0,
      "sqs_timestamps": 0
@@ -230,20 +248,50 @@
    "first_seen": "2025-11-14T00:27:22.000000Z",
    "first_seen_clock": "host",
    "last_seen": "2025-11-14T00:28:23.500000Z",
-   "concurrent_groups": 1,
+   "concurrent_groups": 0,
    "groups": [
     {
      "group": 0,
-     "concurrent": true,
-     "label": "concurrent, order unknown",
-     "observed_events": 4,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
      "inferred_events": 0,
-     "ordered_inside": 2,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:27:21.500000Z",
+     "end": "2025-11-14T00:27:22.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": null,
+     "end": "2025-11-14T00:27:23.000000Z"
+    },
+    {
+     "group": 2,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:27:23.500000Z",
+     "end": "2025-11-14T00:27:23.500000Z"
+    },
+    {
+     "group": 3,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
      "start": null,
      "end": "2025-11-14T00:28:23.000000Z"
     },
     {
-     "group": 1,
+     "group": 4,
      "concurrent": false,
      "label": null,
      "observed_events": 1,
@@ -275,7 +323,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "2bd6af75a04771259d81dafd4e9be3f8",
+      "trace_id": "a7e9bae738a97aef495790f6b9a545a0",
       "span_id": "000000000000002a"
      },
      "process_order": {
@@ -298,7 +346,7 @@
      "end": "2025-11-14T00:27:23.000000Z",
      "end_unix_nano": "1763080043000000000",
      "start_observed": false,
-     "group": 0,
+     "group": 1,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -310,7 +358,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "7da4c08f3ec9499aa027640d10824b85",
+      "trace_id": "a7936dfb3f46590a2529074c36d09b4f",
       "span_id": "000000000000002e"
      },
      "process_order": {
@@ -326,7 +374,17 @@
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
      "function": "orders-fn",
-     "after": []
+     "after": [
+      {
+       "event": "e1",
+       "type": "sent",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The put ended (2025-11-14T00:27:22.000000Z) before the function got this event (2025-11-14T00:27:23.000000Z), on the hosts' clocks."
+      }
+     ]
     },
     {
      "id": "e3",
@@ -339,7 +397,7 @@
      "end": "2025-11-14T00:27:23.500000Z",
      "end_unix_nano": "1763080043500000000",
      "start_observed": true,
-     "group": 0,
+     "group": 2,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -351,7 +409,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "18fa345b8bf24785c289a59c002bb971",
+      "trace_id": "5f67bf374e5e4734d044d5ba31454dda",
       "span_id": "0000000000000031"
      },
      "process_order": {
@@ -365,15 +423,6 @@
      "will_be_retried": true,
      "function": "orders-fn",
      "after": [
-      {
-       "event": "e1",
-       "type": "sent",
-       "sources": [
-        "clock"
-       ],
-       "source": "clock",
-       "why": "The put ended (2025-11-14T00:27:22.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks."
-      },
       {
        "event": "e2",
        "type": "received",
@@ -397,7 +446,7 @@
      "end": "2025-11-14T00:28:23.000000Z",
      "end_unix_nano": "1763080103000000000",
      "start_observed": false,
-     "group": 0,
+     "group": 3,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -409,7 +458,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "8d5cc288c0eb6b73125081d927d692bd",
+      "trace_id": "6d4b38d6b24cd5df843d26be38270530",
       "span_id": "0000000000000033"
      },
      "process_order": {
@@ -425,7 +474,18 @@
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
      "function": "orders-fn",
-     "after": []
+     "after": [
+      {
+       "event": "e3",
+       "type": "lambda_outcome",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "The outcome of attempt 1 ended (2025-11-14T00:27:23.500000Z) before the function got this event (2025-11-14T00:28:23.000000Z), on the hosts' clocks. Same process: the outcome of attempt 1 returned before the function got this event."
+      }
+     ]
     },
     {
      "id": "e5",
@@ -438,7 +498,7 @@
      "end": "2025-11-14T00:28:23.500000Z",
      "end_unix_nano": "1763080103500000000",
      "start_observed": true,
-     "group": 1,
+     "group": 4,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -450,7 +510,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "af918b8f4564f83d98ef77ecac8730e1",
+      "trace_id": "7629e3bd30fbd3127ef0066c146b58c0",
       "span_id": "0000000000000035"
      },
      "process_order": {
@@ -464,16 +524,6 @@
      "will_be_retried": true,
      "function": "orders-fn",
      "after": [
-      {
-       "event": "e3",
-       "type": "lambda_outcome",
-       "sources": [
-        "clock",
-        "process_order"
-       ],
-       "source": "clock",
-       "why": "The outcome of attempt 1 ended (2025-11-14T00:27:23.500000Z) before this started (2025-11-14T00:28:23.500000Z), on the hosts' clocks. Same process: the outcome of attempt 1 returned before this call was issued."
-      },
       {
        "event": "e4",
        "type": "received",
@@ -491,7 +541,21 @@
     "edges": [
      {
       "from": "e1",
+      "to": "e2",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
       "to": "e3",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
+      "to": "e4",
       "sources": [
        "clock"
       ]
@@ -521,6 +585,14 @@
      },
      {
       "from": "e3",
+      "to": "e4",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e3",
       "to": "e5",
       "sources": [
        "clock",
@@ -537,8 +609,8 @@
      }
     ],
     "edges_by_source": {
-     "clock": 6,
-     "process_order": 4,
+     "clock": 9,
+     "process_order": 5,
      "receive_count": 0,
      "sqs_timestamps": 0
     },
@@ -582,20 +654,50 @@
    "first_seen": "2025-11-14T00:27:22.000000Z",
    "first_seen_clock": "host",
    "last_seen": "2025-11-14T00:28:23.500000Z",
-   "concurrent_groups": 1,
+   "concurrent_groups": 0,
    "groups": [
     {
      "group": 0,
-     "concurrent": true,
-     "label": "concurrent, order unknown",
-     "observed_events": 4,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
      "inferred_events": 0,
-     "ordered_inside": 2,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:27:21.500000Z",
+     "end": "2025-11-14T00:27:22.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": null,
+     "end": "2025-11-14T00:27:23.000000Z"
+    },
+    {
+     "group": 2,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:27:23.500000Z",
+     "end": "2025-11-14T00:27:23.500000Z"
+    },
+    {
+     "group": 3,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
      "start": null,
      "end": "2025-11-14T00:28:23.000000Z"
     },
     {
-     "group": 1,
+     "group": 4,
      "concurrent": false,
      "label": null,
      "observed_events": 1,
@@ -627,7 +729,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "5db984b014899f430e45702db070bdf4",
+      "trace_id": "9a87615463db34e01ec8241b96878133",
       "span_id": "000000000000002b"
      },
      "process_order": {
@@ -650,7 +752,7 @@
      "end": "2025-11-14T00:27:23.000000Z",
      "end_unix_nano": "1763080043000000000",
      "start_observed": false,
-     "group": 0,
+     "group": 1,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -662,7 +764,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "113989a47969d5600697a617c8e3e1a4",
+      "trace_id": "3131605cba041d29e992aa4cc1cf5e43",
       "span_id": "000000000000002f"
      },
      "process_order": {
@@ -678,7 +780,17 @@
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
      "function": "orders-fn",
-     "after": []
+     "after": [
+      {
+       "event": "e1",
+       "type": "sent",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The put ended (2025-11-14T00:27:22.000000Z) before the function got this event (2025-11-14T00:27:23.000000Z), on the hosts' clocks."
+      }
+     ]
     },
     {
      "id": "e3",
@@ -691,7 +803,7 @@
      "end": "2025-11-14T00:27:23.500000Z",
      "end_unix_nano": "1763080043500000000",
      "start_observed": true,
-     "group": 0,
+     "group": 2,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -703,7 +815,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "2506efce97bfeab42eadf5732dff6ae7",
+      "trace_id": "f777a4d945bd7eb663579acf0a339200",
       "span_id": "0000000000000032"
      },
      "process_order": {
@@ -717,15 +829,6 @@
      "will_be_retried": true,
      "function": "orders-fn",
      "after": [
-      {
-       "event": "e1",
-       "type": "sent",
-       "sources": [
-        "clock"
-       ],
-       "source": "clock",
-       "why": "The put ended (2025-11-14T00:27:22.000000Z) before this started (2025-11-14T00:27:23.500000Z), on the hosts' clocks."
-      },
       {
        "event": "e2",
        "type": "received",
@@ -749,7 +852,7 @@
      "end": "2025-11-14T00:28:23.000000Z",
      "end_unix_nano": "1763080103000000000",
      "start_observed": false,
-     "group": 0,
+     "group": 3,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -761,7 +864,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "dcaf2b3a20f30c84f99550528a8700f0",
+      "trace_id": "82c31e0fc90b16bfb0daa040c36930f5",
       "span_id": "0000000000000034"
      },
      "process_order": {
@@ -777,7 +880,18 @@
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
      "function": "orders-fn",
-     "after": []
+     "after": [
+      {
+       "event": "e3",
+       "type": "lambda_outcome",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "The outcome of attempt 1 ended (2025-11-14T00:27:23.500000Z) before the function got this event (2025-11-14T00:28:23.000000Z), on the hosts' clocks. Same process: the outcome of attempt 1 returned before the function got this event."
+      }
+     ]
     },
     {
      "id": "e5",
@@ -790,7 +904,7 @@
      "end": "2025-11-14T00:28:23.500000Z",
      "end_unix_nano": "1763080103500000000",
      "start_observed": true,
-     "group": 1,
+     "group": 4,
      "queue": "orders-stream",
      "consumer": {
       "service_name": "orders-fn",
@@ -802,7 +916,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "e77f2f68b05a81667f9b72ec436d0121",
+      "trace_id": "82df7e154e06ca118d2f974e11520dad",
       "span_id": "0000000000000036"
      },
      "process_order": {
@@ -816,16 +930,6 @@
      "will_be_retried": true,
      "function": "orders-fn",
      "after": [
-      {
-       "event": "e3",
-       "type": "lambda_outcome",
-       "sources": [
-        "clock",
-        "process_order"
-       ],
-       "source": "clock",
-       "why": "The outcome of attempt 1 ended (2025-11-14T00:27:23.500000Z) before this started (2025-11-14T00:28:23.500000Z), on the hosts' clocks. Same process: the outcome of attempt 1 returned before this call was issued."
-      },
       {
        "event": "e4",
        "type": "received",
@@ -843,7 +947,21 @@
     "edges": [
      {
       "from": "e1",
+      "to": "e2",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
       "to": "e3",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
+      "to": "e4",
       "sources": [
        "clock"
       ]
@@ -873,6 +991,14 @@
      },
      {
       "from": "e3",
+      "to": "e4",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     },
+     {
+      "from": "e3",
       "to": "e5",
       "sources": [
        "clock",
@@ -889,8 +1015,8 @@
      }
     ],
     "edges_by_source": {
-     "clock": 6,
-     "process_order": 4,
+     "clock": 9,
+     "process_order": 5,
      "receive_count": 0,
      "sqs_timestamps": 0
     },
@@ -969,7 +1095,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "40b6aa83c6726f4e5547a0a424538c13",
+      "trace_id": "8ed00f262eac1fb1c648b493100b1174",
       "span_id": "000000000000002c"
      },
      "process_order": {
