@@ -67,6 +67,24 @@ changes.** Ask us for a commercial licence.
 
 This section is a plain-language summary. The licence texts in each `LICENSE` file are what applies.
 
+## Third-party notices
+
+Some third-party code ships inside the server's packages and images, and its licences ask for their notices to go
+with every copy:
+
+- **The web UI** bundles React, react-dom and scheduler (MIT), lucide-react (ISC), the fonts Newsreader, Instrument
+  Sans and IBM Plex Mono (OFL-1.1), and parts of Tailwind CSS and Vite (MIT). Their licences are in
+  [`ui/THIRD_PARTY_NOTICES.txt`](ui/THIRD_PARTY_NOTICES.txt). The UI's build writes the same file next to its
+  `index.html`, so it is in the `trailbeam-server` wheel (`trailbeam/server/ui/THIRD_PARTY_NOTICES.txt`), the
+  server serves it at `/ui/THIRD_PARTY_NOTICES.txt`, and every image has a copy in `/usr/share/doc/trailbeam/`.
+- **The `-postgres` images** add `psycopg[binary]`, whose wheel bundles libsasl2 from Cyrus SASL. Its licence asks
+  for an acknowledgement, which is in [`notices/psycopg-binary.txt`](notices/psycopg-binary.txt) and, in those
+  images, in `/usr/share/doc/trailbeam/THIRD_PARTY_NOTICES.psycopg-binary.txt`.
+
+The UI's build fails when `ui/THIRD_PARTY_NOTICES.txt` doesn't match the packages it bundles. After adding,
+removing or upgrading a UI dependency, run `npm run notices` in `ui/` and commit the file.
+`scripts/licences.py check` checks its versions against `ui/package-lock.json`.
+
 ## How the repository is set up
 
 - **Each folder in the table has a `LICENSE` file with the full text of its licence.** A file is under the licence

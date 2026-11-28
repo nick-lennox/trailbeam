@@ -170,5 +170,57 @@ class Imports(unittest.TestCase):
         self.assertEqual(len(r.imports()), 1)
 
 
+class Notices(unittest.TestCase):
+    """QV-645: the third-party notices of the UI's bundle and the -postgres image."""
+    NOTICES = "Intro\n\nPackage   Version  Licence\nreact     19.1.1   MIT\nfont      5.3.0    OFL-1.1\n\n----\nreact\n"
+    LOCK = ('{"packages": {"node_modules/react": {"version": "19.1.1", "license": "MIT"}, '
+            '"node_modules/font": {"version": "5.3.0", "license": "OFL-1.1"}}}')
+    SHIPPED = {
+        "notices/psycopg-binary.txt": "    This product includes software developed by Computing Services\n"
+                                      "    at Carnegie Mellon University (http://www.cmu.edu/computing/).\n",
+        "server/pyproject.toml": '"trailbeam.server" = ["ui/*.html", "ui/THIRD_PARTY_NOTICES.txt"]\n',
+        "Dockerfile": "COPY --from=ui /x/THIRD_PARTY_NOTICES.txt /usr/share/doc/trailbeam/\nCOPY notices/psycopg-binary.txt /tmp/\n",
+        "LICENSING.md": "ui/THIRD_PARTY_NOTICES.txt notices/psycopg-binary.txt\n",
+    }
+
+    def problems(self, changes: dict | None = None) -> list:
+        """notices_problems of a tree whose files pass, with changes (path -> text, or None to leave it out)."""
+        files = {"ui/package.json": "{}", "ui/package-lock.json": self.LOCK, "ui/THIRD_PARTY_NOTICES.txt": self.NOTICES,
+                 **self.SHIPPED}
+        files.update(changes or {})
+        files = {k: v for k, v in files.items() if v is not None}
+        self.repo = Repo(files)   # kept: its folder goes when it does
+        return licences.notices_problems(self.repo.tree)
+
+    def test_current_notices_pass(self):
+        self.assertEqual(self.problems(), [])
+
+    def test_the_table_is_read(self):
+        self.assertEqual(licences.notice_rows(self.NOTICES), [("react", "19.1.1", "MIT"), ("font", "5.3.0", "OFL-1.1")])
+
+    def test_an_upgrade_without_npm_run_notices_fails(self):
+        [p] = self.problems({"ui/package-lock.json": self.LOCK.replace("19.1.1", "19.2.0")})
+        self.assertIn("react 19.1.1 (MIT), but ui/package-lock.json has 19.2.0", p)
+        self.assertIn("npm run notices", p)
+
+    def test_a_removed_package_fails(self):
+        lock = '{"packages": {"node_modules/react": {"version": "19.1.1", "license": "MIT"}}}'
+        [p] = self.problems({"ui/package-lock.json": lock})
+        self.assertIn("lists font, which ui/package-lock.json doesn't have", p)
+
+    def test_missing_notices_fail(self):
+        self.assertEqual(len(self.problems({"ui/THIRD_PARTY_NOTICES.txt": None})), 1)
+        self.assertEqual(len(self.problems({"notices/psycopg-binary.txt": None})), 1)
+        self.assertEqual(len(self.problems({"notices/psycopg-binary.txt": "Cyrus SASL\n"})), 1)
+
+    def test_the_wheel_and_the_image_must_ship_them(self):
+        self.assertEqual(len(self.problems({"server/pyproject.toml": '"trailbeam.server" = ["ui/*.html"]\n'})), 1)
+        self.assertEqual(len(self.problems({"Dockerfile": "FROM python\n"})), 2)
+
+    def test_without_the_ui_there_is_nothing_to_check(self):
+        self.repo = Repo({})
+        self.assertEqual(licences.notices_problems(self.repo.tree), [])
+
+
 if __name__ == "__main__":
     unittest.main()

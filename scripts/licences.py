@@ -27,6 +27,10 @@ LICENSE file in the nearest folder above it, unless one of its first lines says 
   Starting the server as a program (``python -m trailbeam.server``, the container image) or calling its HTTP API
   is not an import and is allowed: that is how the libraries' tests and the examples use it.
 - LICENSING.md doesn't list a folder of EXPECTED.
+- the third-party notices are out of date or don't ship (QV-645): a package that ui/THIRD_PARTY_NOTICES.txt lists
+  isn't at that version and licence in ui/package-lock.json (run `npm run notices` in ui/; the UI's build itself
+  fails when the file misses a package it bundles), the server's wheel or the Dockerfile leaves a notices file out,
+  or notices/psycopg-binary.txt lost the Cyrus SASL acknowledgement.
 
 Standard library only. Only files git tracks are read.
 """
@@ -448,9 +452,72 @@ def doc_problems(tree: Tree) -> list[str]:
     return [f"LICENSING.md doesn't list `{folder}/`" for folder in EXPECTED if folder and f"`{folder}/`" not in text]
 
 
+# ---- third-party notices (QV-645) ---------------------------------------------------------------------------------
+
+UI_NOTICES = "ui/THIRD_PARTY_NOTICES.txt"
+UI_LOCK = "ui/package-lock.json"
+POSTGRES_NOTICES = "notices/psycopg-binary.txt"
+CYRUS_ACKNOWLEDGEMENT = ("This product includes software developed by Computing Services at Carnegie Mellon "
+                         "University (http://www.cmu.edu/computing/).")
+# file -> what it must contain for the notices to ship: the wheel's package data, and the image's copies
+NOTICES_SHIPPED = {
+    "server/pyproject.toml": ['"ui/THIRD_PARTY_NOTICES.txt"'],
+    "Dockerfile": ["/THIRD_PARTY_NOTICES.txt /usr/share/doc/trailbeam/", POSTGRES_NOTICES],
+    "LICENSING.md": [UI_NOTICES, POSTGRES_NOTICES],
+}
+
+
+def notice_rows(text: str) -> list[tuple[str, str, str]]:
+    """(package, version, licence) of each row of a THIRD_PARTY_NOTICES.txt's table."""
+    lines = text.split("\n")
+    try:
+        start = next(i for i, line in enumerate(lines) if line.split() == ["Package", "Version", "Licence"]) + 1
+    except StopIteration:
+        return []
+    rows = []
+    for line in lines[start:]:
+        if not line.strip():
+            break
+        parts = line.split()
+        rows.append((parts[0], parts[1] if len(parts) > 1 else "", " ".join(parts[2:])))
+    return rows
+
+
+def notices_problems(tree: Tree) -> list[str]:
+    if "ui/package.json" not in tree.fileset:
+        return []
+    if UI_NOTICES not in tree.fileset:
+        return [f"{UI_NOTICES} is missing: run `npm run notices` in ui/ and commit it"]
+    bad = []
+    rows = notice_rows((tree.root / UI_NOTICES).read_text(encoding="utf-8"))
+    if not rows:
+        bad.append(f"{UI_NOTICES} has no Package / Version / Licence table: run `npm run notices` in ui/")
+    try:
+        locked = json.loads((tree.root / UI_LOCK).read_text(encoding="utf-8")).get("packages", {})
+    except (OSError, ValueError):
+        locked = {}
+    for name, version, lic in rows:
+        entry = locked.get(f"node_modules/{name}")
+        if entry is None:
+            bad.append(f"{UI_NOTICES} lists {name}, which {UI_LOCK} doesn't have: run `npm run notices` in ui/")
+        elif (entry.get("version"), entry.get("license")) != (version, lic):
+            bad.append(f"{UI_NOTICES} lists {name} {version} ({lic}), but {UI_LOCK} has {entry.get('version')} "
+                       f"({entry.get('license')}): run `npm run notices` in ui/")
+    if POSTGRES_NOTICES not in tree.fileset:
+        bad.append(f"{POSTGRES_NOTICES} is missing (the -postgres image's Cyrus SASL acknowledgement)")
+    elif CYRUS_ACKNOWLEDGEMENT not in " ".join((tree.root / POSTGRES_NOTICES).read_text(encoding="utf-8").split()):
+        bad.append(f"{POSTGRES_NOTICES} must keep the Cyrus SASL acknowledgement: \"{CYRUS_ACKNOWLEDGEMENT}\"")
+    for f, needles in NOTICES_SHIPPED.items():
+        if f not in tree.fileset:
+            continue
+        text = (tree.root / f).read_text(encoding="utf-8")
+        bad += [f"{f} must ship or name the third-party notices (it has no {n!r})" for n in needles if n not in text]
+    return bad
+
+
 def check(tree: Tree) -> list[str]:
     return (licence_file_problems(tree) + metadata_problems(tree) + spdx_problems(tree) + sdist_problems(tree)
-            + import_problems(tree) + doc_problems(tree))
+            + import_problems(tree) + doc_problems(tree) + notices_problems(tree))
 
 
 def main(argv: list[str] | None = None) -> int:
