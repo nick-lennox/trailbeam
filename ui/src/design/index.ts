@@ -30,9 +30,14 @@ export {
 } from "../tenants/TenantsPage.tsx";
 export { QueuePage, type QueuePageProps } from "../queue/QueuePage.tsx";
 export {
-  Node, NoticeText, Notices, Reached, TimelineView, SourceTag as StepSourceTag, type TimelineViewProps,
+  Node, NoticeText, Notices, Reached, TimelineView, SourceTag as StepSourceTag, stepTitles, type TimelineViewProps,
 } from "../timeline/Timeline.tsx";
 export { MessageFrame, MessagePage, type MessageHrefs, type MessagePageProps, type MessageTab } from "../message/MessagePage.tsx";
+// a message's lanes and its Details rows (QV-773), drawn on MessagePage; the hosted Issues page draws an issue's example message with them
+export { MessageLanes, laneScale } from "../message/MessageLanes.tsx";
+export {
+  messageDetails, messageLanes, type DetailRow, type Lane, type LaneEvent, type LaneResult, type LaneStep, type LaneStepKind, type MessageLanesModel,
+} from "../message/lanes.ts";
 export { CopyText } from "./CopyText.tsx";
 export { CodeText, codeParts } from "./CodeText.tsx";
 export {

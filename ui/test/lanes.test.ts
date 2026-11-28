@@ -8,10 +8,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MessagePage } from "../src/design/index.ts";
-import { stepTitles } from "../src/timeline/Timeline.tsx";
-import { messageDetails, messageLanes } from "../src/message/lanes.ts";
-import { laneScale } from "../src/message/MessageLanes.tsx";
+import { MessagePage, laneScale, messageDetails, messageLanes, stepTitles } from "../src/design/index.ts";
 import type { MessageHrefs, Timeline } from "../src/index.ts";
 
 const load = (f: string) => (JSON.parse(readFileSync(new URL(`./fixtures/${f}.json`, import.meta.url), "utf8")) as { timelines: Timeline[] }).timelines;
