@@ -98,6 +98,8 @@ export const SECRET_NOTE = "Shown only now: copy it into the receiving end, whic
 export const CHANNELS_ABOUT = "Where alerts go: a Slack channel, a webhook, or email through this server's mail server.";
 export const PRIVATE_WEBHOOKS_TEXT = "A webhook must be https on a public host unless the server is started with";
 export const PRIVATE_WEBHOOKS_AFTER = "set to 1: then it can also be an internal endpoint, such as http://alertmanager:9093/… or https://relay.internal/…. Plain http goes only to private addresses, and cloud metadata addresses stay refused.";
+/** The page's footer: its times (rules, snoozes, deliveries, the last check) are UTC, as on every other page. */
+export const ALERTS_FOOT = "Times are in UTC.";
 export const OFF_TEXT = `Alerts are off on this server. Start it with ${ALERT_SETTING} set to on (a check every 5 minutes) or to a number of minutes from 1 to 1440.`;
 
 export function AlertsPage() {
@@ -128,6 +130,7 @@ export function AlertsPage() {
               <span className="mt-1 block text-xs text-ink-3" data-private-webhooks>{PRIVATE_WEBHOOKS_TEXT} <code className="font-mono text-caption">{PRIVATE_WEBHOOKS_SETTING}</code> {PRIVATE_WEBHOOKS_AFTER}</span></>}>
               <AlertChannels channels={withSecrets(data.channels)} canManage={data.canManage} actions={channels} secretNote={SECRET_NOTE} changed={changed} />
             </SettingsSection>
+            <p className="max-w-[100ch] text-xs leading-relaxed text-ink-3" data-alerts-foot>{ALERTS_FOOT}</p>
           </>
         )}
       </div>

@@ -24,8 +24,17 @@ export function checkEvery(min: number) {
   return min % 60 === 0 ? `every ${min / 60 === 1 ? "hour" : `${min / 60} hours`}` : `every ${min} minutes`;
 }
 
-/** A time of day in the viewer's clock. The server renders UTC, so the two may differ until the page hydrates. */
-export const hm = (ms: number) => new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const p2 = (n: number) => String(n).padStart(2, "0");
+/** A time in UTC, "13:05", or with the date, "27 Nov 13:05" (`sep` between). Like every other page, the alert views show UTC (QV-805). */
+const utc = (ms: number, date: boolean, sep = " ") => {
+  const d = new Date(ms);
+  const t = `${p2(d.getUTCHours())}:${p2(d.getUTCMinutes())}`;
+  return date ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}${sep}${t}` : t;
+};
+
+/** A time of day in UTC, "18:00". The page that shows it says its times are in UTC. */
+export const hm = (ms: number) => utc(ms, false);
 
 /** "Held while this cause is ignored (by Ana, until 18:00). It sends again when the cause stops being ignored." */
 export function heldText(h: NonNullable<RuleView["held"]>) {
@@ -78,20 +87,14 @@ export const HINT: Record<ChannelKind, string> = {
   email: "Up to 10 addresses, separated by commas.",
 };
 
-/** A channel's last delivery time: "27 Nov, 13:05" in the viewer's clock. */
-export const deliveredWhen = (ms: number) => new Date(ms).toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+/** A channel's last delivery time in UTC: "27 Nov, 13:05". */
+export const deliveredWhen = (ms: number) => utc(ms, true, ", ");
 
 export type CheckStatus = { text: string; late: boolean };
 
 const ago = (ms: number, now: number) => {
   const m = Math.round((now - ms) / 60_000);
   return m < 1 ? "just now" : m < 60 ? `${m} min ago` : m < 1440 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} d ago`;
-};
-const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
-const utc = (ms: number, date: boolean) => {
-  const d = new Date(ms);
-  const t = `${String(d.getUTCHours()).padStart(2, "0")}:${String(d.getUTCMinutes()).padStart(2, "0")}`;
-  return date ? `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${t}` : t;
 };
 
 /**
