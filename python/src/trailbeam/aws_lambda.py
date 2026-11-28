@@ -201,8 +201,8 @@ class LambdaRecorder:
         """(topic name, the attributes both spans of one SNS delivery carry)."""
         arn = fields["trailbeam.sns.topic_arn"]
         attrs: dict = {"messaging.message.id": fields["trailbeam.sns.message_id"], "aws.sns.topic.arn": arn}
-        sub = record.get("EventSubscriptionArn")
-        if isinstance(sub, str) and sub.startswith(arn + ":"):
+        sub = _capture.sns_subscription_arn(record.get("EventSubscriptionArn"), arn)
+        if sub is not None:
             attrs["trailbeam.sns.subscription_arn"] = sub
         return arn.rsplit(":", 1)[-1], attrs
 

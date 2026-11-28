@@ -517,6 +517,7 @@ SKIP_ATTRIBUTE_LIMIT = "attribute_limit"
 SKIP_SIZE_LIMIT = "size_limit"
 _PUBLISH_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,64}\Z")
 _SNS_MESSAGE_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,100}\Z")
+_SNS_SUBSCRIPTION_ID_RE = re.compile(r"^[A-Za-z0-9-]{1,100}\Z")  # SNS's are UUIDs (section 29.1, QV-845)
 _TOPIC_ARN_RE = re.compile(r"^arn:[a-z0-9-]+:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}(?:[.]fifo)?\Z")
 _SNS_TIMESTAMP_RE = re.compile(
     r"^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:[.]([0-9]{1,9}))?Z\Z")
@@ -689,6 +690,15 @@ def sns_delivery_attrs(sns: Any) -> Optional[dict]:
         if isinstance(v, str) and _PUBLISH_ID_RE.match(v):
             out["trailbeam.sns.publish_id"] = v
     return out
+
+
+def sns_subscription_arn(value: Any, topic_arn: str) -> Optional[str]:
+    """Section 29.1 (QV-845): a Lambda record's ``EventSubscriptionArn`` when it is ``<topic ARN>:<ID>`` with an ID of
+    1 to 100 letters, digits and ``-`` (SNS's are UUIDs), else None, so no unbounded or control-character value is
+    exported. ``topic_arn`` is the record's valid ``Sns.TopicArn``."""
+    if not isinstance(value, str) or not value.startswith(topic_arn + ":"):
+        return None
+    return value if _SNS_SUBSCRIPTION_ID_RE.match(value[len(topic_arn) + 1:]) else None
 
 
 def receive_body_attrs(config: Config, queue_name: str, body: Any, attributes: Any, lambda_record: bool = False) -> dict:
