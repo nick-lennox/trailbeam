@@ -653,6 +653,20 @@ function snsReceiveAttrs(config, queueName, body, attributes, lambdaRecord = fal
   return Object.assign(publishIdAttrs(attributes, lambdaRecord), snsEnvelope(body) || {});
 }
 
+/** 3.8 (section 29.1): the section 21.3 attributes of one `aws:sns` record of a Lambda event, read from its `Sns`
+ * object, which has the envelope's fields (`MessageId`, `TopicArn`, `Timestamp`), and the publish ID from
+ * `MessageAttributes` (`{"Type": "String", "Value": ...}` in a Lambda record). Undefined if the object has no valid
+ * message ID and topic ARN. Nothing else (`Message`, `Subject`, the signature) is read. */
+function snsDeliveryAttrs(sns) {
+  const out = snsFields(sns);
+  if (out === undefined) return undefined;
+  const a = isObject(sns.MessageAttributes) ? sns.MessageAttributes[PUBLISH_ID_ATTRIBUTE] : undefined;
+  if (isObject(a) && a.Type === 'String' && typeof a.Value === 'string' && PUBLISH_ID_RE.test(a.Value)) {
+    out['trailbeam.sns.publish_id'] = a.Value;
+  }
+  return out;
+}
+
 /** Sections 21.3 and 23 together, as the receive hooks record them: the publish ID, then the SNS envelope's
  * fields or, when the body is not one, the EventBridge or S3 origin's. The body is parsed at most once. */
 function receiveBodyAttrs(config, queueName, body, attributes, lambdaRecord = false) {
@@ -830,6 +844,7 @@ module.exports = {
   snsTimestampMs,
   snsEnvelope,
   snsReceiveAttrs,
+  snsDeliveryAttrs,
   Config,
   resolveConfig,
   redactText,

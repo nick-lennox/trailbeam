@@ -132,8 +132,18 @@ with `trailbeam.order.issued` = `trailbeam.order.returned` (one tick, after the 
 A timeout or out-of-memory kill gets no outcome; Trailbeam infers it from the receive. Pass
 `reportBatchItemFailures: false` if the event source mapping does not have `ReportBatchItemFailures`
 turned on, since Lambda then ignores `batchItemFailures`. Async, sync and callback-style handlers
-are accepted; the wrapper is always an async handler. Events without SQS records pass straight
-through. `messaging.client.id` is `AWS_LAMBDA_LOG_STREAM_NAME`, which names one execution
+are accepted; the wrapper is always an async handler.
+
+**A function subscribed to an SNS topic** (contract section 29, revision 3.8) needs nothing more: the same
+`wrapHandler` recognises records with `EventSource: aws:sns`. For each one it emits a `trailbeam receive` of kind
+`sns.deliver` before the handler, with the topic, the SNS `MessageId` and the subscription, and a `trailbeam outcome`
+of kind `sns.outcome` after it: `success` when the handler returned, `failed_exception` when it threw (an SNS trigger
+has no `batchItemFailures`, so a returned list means nothing). Trailbeam joins them to the `trailbeam publish` of the
+SNS hooks, so publish, each attempt and its outcome are one message, and says when the function failed the attempts
+Lambda makes by default. Error text is turned on for such a function by the topic's name in
+`capture: { errorQueues: [...] }`. The message body is not read.
+
+Events without SQS or SNS records pass straight through. `messaging.client.id` is `AWS_LAMBDA_LOG_STREAM_NAME`, which names one execution
 environment, or the wrapper's `service.instance.id` if that variable is not set. Each flush waits at most `flushTimeoutMs` (default 2000), so an unreachable collector
 cannot use up the function's time.
 

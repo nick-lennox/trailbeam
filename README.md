@@ -52,6 +52,14 @@ answers a narrower question: where did this one message go?
   shows "Published to topic …", the process that published, the other SQS messages the publish reached,
   and, with raw delivery off, the SNS delivery time. If the publisher runs no Trailbeam package, the
   envelope still says which topic it came through ("Arrived via SNS topic …").
+- **SNS delivered straight to Lambda.** A Lambda function subscribed to a topic, with no queue in between, is
+  joined too, when its handler is wrapped by the Python, Node.js or Java Lambda wrapper. Its timeline reads
+  publish, then each attempt SNS made through Lambda ("Delivered by SNS to the function, attempt 1"), then the
+  handler's outcome, in SNS's and Lambda's words: there is no queue, receive count or visibility timeout. Lambda
+  retries a failed attempt twice by default and then discards the event, so when the last attempt fails the
+  timeline says it was "probably dropped unless an on-failure destination is set" (Trailbeam does not read the
+  function's destinations or retry settings). Not covered: HTTP/S subscribers, FIFO topics (Lambda can't
+  subscribe to them), and the .NET and Go packages, which have no Lambda wrapper.
 - **EventBridge rules and S3 notifications.** A message that EventBridge or S3 sent has no send in your
   code. When its body is an EventBridge event or an S3 event notification, the timeline starts with an
   inferred step, "Arrived via an EventBridge rule: …" or "S3 ObjectCreated:Put in …", from the event's

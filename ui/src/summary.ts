@@ -1,5 +1,5 @@
 import type { Timeline } from "./timeline/types.ts";
-import { isRabbitMq } from "./systems.ts";
+import { isRabbitMq, isSnsDelivery } from "./systems.ts";
 import { RETURN_CAUSES } from "./timeline/words.ts";
 import { leftDlq } from "./model/dlq.ts";
 
@@ -67,9 +67,35 @@ function amqpAnswer(t: Timeline): string {
   return `Delivered ${plural(n, "time")}${by}. No ack seen yet.`;
 }
 
+/**
+  An SNS message delivered straight to a Lambda function (contract section 29), in SNS's and Lambda's terms: it is on
+  no queue, so nothing is received, deleted or left in a queue; the function's attempts succeed or fail.
+*/
+function snsAnswer(t: Timeline): string {
+  const consumers = consumersOf(t);
+  const fn = consumers.length ? names(consumers) : "the function";
+  const published = t.events.some((e) => e.type === "published");
+  const from = published ? `Published to topic ${t.current_queue} and delivered` : `Delivered by SNS topic ${t.current_queue}`;
+  const n = t.deliveries;
+  switch (t.state) {
+    case "processed":
+      return n === 1 ? `${from} straight to ${fn}, whose handler succeeded.`
+        : `${from} straight to ${fn}. The handler failed ${plural(n - 1, "attempt")}, then succeeded on attempt ${n}.`;
+    case "processing":
+      return `${from} straight to ${fn}, probably being handled now (inferred): attempt ${n} has no outcome yet.`;
+    case "failed":
+      return `${from} straight to ${fn}, whose handler failed ${n === 1 ? "the first attempt" : `all ${n} attempts so far`}. Lambda may retry it.`;
+    case "probably_dropped":
+      return `${from} straight to ${fn}, whose handler failed all ${n} attempts: probably dropped unless an on-failure destination is set.`;
+    default:
+      return `${from} straight to ${fn}.`;
+  }
+}
+
 /** The one sentence at the top of a timeline: what happened to the message, from the timeline itself. */
 export function answerFor(t: Timeline): string {
   if (isRabbitMq(t)) return amqpAnswer(t);
+  if (isSnsDelivery(t)) return snsAnswer(t);
   const consumers = consumersOf(t);
   const by = consumers.length ? ` by ${names(consumers)}` : "";
   const n = t.deliveries;

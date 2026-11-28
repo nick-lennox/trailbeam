@@ -60,7 +60,7 @@ the function with `AWS_LAMBDA_FUNCTION_NAME = R-fn` and a log stream name of Lam
 | `invalid` | send `invalid`; invoke; delete nothing | `failed_invalid_response`, no count |
 | `throw` | send `throw`; invoke; the RIE answers `{"errorType", "errorMessage"}`; delete nothing | `failed_exception`, `error_type`, no count |
 
-With `--sns` (drivers whose wrapper implements contract section 29, revision 3.8: Python for now), a step 6 follows:
+With `--sns` (drivers whose wrapper implements contract section 29, revision 3.8: Python, Node.js and Java), a step 6 follows:
 
 | Case | What happens | Outcomes |
 |---|---|---|
@@ -73,7 +73,12 @@ new `MessageId`, `TopicArn` `arn:aws:sns:us-east-1:000000000000:<run>-topic`, an
 `records` `[{message_id, timestamp, message}]`. The checker expects a `trailbeam receive` (`sns.deliver`) and a
 `trailbeam outcome` (`sns.outcome`) per record, with section 29.1's attributes and none of SQS's (no queue URL, receipt
 hash, receive count or batch fields), the same times and ticks as an SQS invocation's, and fails a truth with step 6 that
-lacks either case. With it the Python run has 8 invocations and 18 spans.
+lacks either case. With it a run has 8 invocations and 18 spans.
+
+A Java handler takes one event type, so the Java driver plays step 6 on a second function from the same image
+(`--sns-handler`, `--sns-env`): `TrailbeamSnsLambdaWrapper` wrapping the kit's `SnsHandler`, with a log stream of its
+own. The checker reads call order (section 2a) per execution environment, that is per log stream: one scope in each,
+and each invocation's ticks after the previous one's in the same environment.
 
 After `invalid` and `throw` the poller takes the message out of the queue itself (not Lambda behaviour, so
 the next case starts with an empty queue; it makes no span). That is 6 invocations and 7 records: the

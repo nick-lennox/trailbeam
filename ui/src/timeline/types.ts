@@ -56,7 +56,11 @@ export type SentEvent = Observed & {
 export type ReceivedEvent = Observed & {
   type: "received";
   delivery: number;
-  receive_count: number;
+  /** null on an SNS delivery straight to a Lambda function (contract section 29): SNS gives no receive count */
+  receive_count: number | null;
+  /** an SNS delivery straight to a Lambda function: the topic, and the record's EventSubscriptionArn */
+  topic_arn?: string | null;
+  subscription_arn?: string;
   sent_timestamp?: string;
   first_receive_timestamp?: string;
   dlq_source_arn?: string;
@@ -166,6 +170,8 @@ export type PublishedEvent = Observed & {
   reached_truncated: boolean;
   /** SentTimestamp minus the envelope's Timestamp, both AWS clocks; only when joined through the envelope */
   sns_delivery_ms?: number;
+  /** only on an SNS message delivered straight to a Lambda function (contract section 29): this publish is its send */
+  sends_this_message?: true;
   reason: string;
 };
 
@@ -368,7 +374,9 @@ export type Notice = { code: string; message: string };
 
 export type Timeline = {
   message_id: string;
-  state: "deleted" | "deleted_inferred" | "processing" | "not_deleted" | "purged";
+  /** processed, failed, probably_dropped: an SNS message delivered straight to a Lambda function (contract section 29),
+   *  from its latest attempt; it is on no queue */
+  state: "deleted" | "deleted_inferred" | "processing" | "not_deleted" | "purged" | "processed" | "failed" | "probably_dropped";
   source_queue: string;
   current_queue: string;
   in_dead_letter_queue: boolean;

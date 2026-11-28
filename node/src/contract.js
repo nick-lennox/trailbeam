@@ -37,6 +37,12 @@ const KINDS = {
 // messaging.system.name per span name; aws.sqs for every span not listed.
 const SYSTEMS = { [SPAN_PUBLISH]: 'aws.sns', [SPAN_PUT_EVENT]: 'aws.eventbridge' };
 
+// Revision 3.8, section 29: an SNS delivery to a Lambda function. Its spans are a trailbeam receive and a trailbeam
+// outcome with these kinds, and messaging.system.name aws.sns.
+const KIND_SNS_DELIVER = 'sns.deliver';
+const KIND_SNS_OUTCOME = 'sns.outcome';
+const SYSTEM_SNS = 'aws.sns';
+
 const OUTCOME_SUCCESS = 'success';
 const OUTCOME_FAILED_REPORTED = 'failed_reported';
 const OUTCOME_FAILED_INVALID_RESPONSE = 'failed_invalid_response';
@@ -143,6 +149,9 @@ module.exports = {
   SPAN_PUT_EVENT,
   KINDS,
   SYSTEMS,
+  KIND_SNS_DELIVER,
+  KIND_SNS_OUTCOME,
+  SYSTEM_SNS,
   OUTCOME_SUCCESS,
   OUTCOME_FAILED_REPORTED,
   OUTCOME_FAILED_INVALID_RESPONSE,

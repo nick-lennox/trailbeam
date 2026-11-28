@@ -32,9 +32,9 @@ import { ErrorCauses } from "./ErrorCauses.tsx";
 import { errorCauses } from "../errors.ts";
 import {
   BLIND_SPOTS, COPY_ENDED, COPY_OPEN, DEAD_LETTER_REASONS, DONE_NOTE_RABBITMQ, NOTICE_LINKS, ORDER_SOURCE, ORDER_SOURCE_RABBITMQ, RETURN_CAUSES,
-  STATE_WORDS, STATE_WORDS_RABBITMQ, clock, purgeNote, traceUrl,
+  SNS_LAST_ATTEMPT_NOTE, SNS_RETRY_NOTE, STATE_NOTES_SNS, STATE_WORDS, STATE_WORDS_RABBITMQ, clock, purgeNote, traceUrl,
 } from "./words.ts";
-import { isRabbitMq, shownId, systemOf } from "../systems.ts";
+import { isRabbitMq, isSnsDelivery, shownId, systemOf } from "../systems.ts";
 import { SystemBadge } from "../design/SystemBadge.tsx";
 import { Tooltip } from "../design/Tooltip.tsx";
 import { stillInDlq } from "../model/dlq.ts";
@@ -85,9 +85,26 @@ function amqpTitle(e: TimelineEvent): string | null {
   }
 }
 
-function title(e: TimelineEvent, amqp = false): string {
+/**
+  An SNS message delivered straight to a Lambda function (contract section 29) has no queue: its receives are the
+  attempts Lambda made, and its words are SNS's and Lambda's, never SQS's (no receive count, visibility or delete).
+*/
+function snsTitle(e: TimelineEvent): string | null {
+  switch (e.type) {
+    case "received": return `Delivered by SNS to the function, attempt ${e.delivery}`;
+    case "lambda_outcome": return e.outcome === "success" ? "Handler succeeded" : `Handler failed${e.error_type ? `: ${e.error_type}` : ""}`;
+    case "lambda_invocation_ended_without_outcome": return "Attempt ended with no outcome";
+    default: return null;
+  }
+}
+
+function title(e: TimelineEvent, amqp = false, sns = false): string {
   if (amqp || isAmqpStep(e)) {
     const t = amqpTitle(e);
+    if (t !== null) return t;
+  }
+  if (sns) {
+    const t = snsTitle(e);
     if (t !== null) return t;
   }
   switch (e.type) {
@@ -137,11 +154,13 @@ function amqpShort(e: TimelineEvent): string | null {
 }
 
 /** Short label for an event, as the concurrent box names its members ("e2 receive 1"). */
-function shortLabel(e: TimelineEvent, amqp = false): string {
+function shortLabel(e: TimelineEvent, amqp = false, sns = false): string {
   if (amqp || isAmqpStep(e)) {
     const t = amqpShort(e);
     if (t !== null) return t;
   }
+  if (sns && e.type === "received") return `attempt ${e.delivery}`;
+  if (sns && e.type === "lambda_outcome") return e.delivery ? `outcome of attempt ${e.delivery}` : "handler outcome";
   switch (e.type) {
     case "sent": return e.deduplicated ? "the deduplicated send" : "the send";
     case "received": return `receive ${e.delivery}`;
@@ -167,7 +186,8 @@ function shortLabel(e: TimelineEvent, amqp = false): string {
 }
 
 /** How the record names an earlier step ("After e3 (the visibility change on receive 1)"). */
-function refLabel(e: TimelineEvent, amqp = false): string {
+function refLabel(e: TimelineEvent, amqp = false, sns = false): string {
+  if (sns) return shortLabel(e, amqp, sns);
   if (amqp || isAmqpStep(e)) {
     const d = "delivery" in e && e.delivery ? ` of delivery ${e.delivery}` : "";
     if (e.type === "acked" || e.type === "requeued" || e.type === "rejected" || e.type === "channel_closed") return `the ${amqpShort(e)!.split(" of ")[0]}${d}`;
@@ -203,7 +223,7 @@ function tone(e: TimelineEvent): Tone {
   if (e.type === "moved_to_dead_letter_queue" || e.type === "aws_step") return "lost";
   if (e.type === "queue_purged") return e.removal === "possible" ? "retry" : "lost";
   if (e.type === "deleted" && e.status !== "final") return "retry";
-  if (e.type === "received" && e.receive_count > 1 && !e.dlq_source_arn && !e.dead_letter) return "retry";
+  if (e.type === "received" && (e.receive_count ?? e.delivery) > 1 && !e.dlq_source_arn && !e.dead_letter) return "retry";
   return "plain";
 }
 const TONE_COLOR: Record<Tone, string> = {
@@ -326,7 +346,7 @@ function OrderLink({ entries }: { entries: Link[] }) {
 /** One fact about a step: a label in words, and its value in the mono face; a fact that is only words has no value. */
 type Fact = [label: string, value?: string];
 
-function facts(e: TimelineEvent): Fact[] {
+function facts(e: TimelineEvent, sns = false): Fact[] {
   const out: Fact[] = [];
   if ("consumer" in e) {
     const c = e.consumer;
@@ -338,17 +358,21 @@ function facts(e: TimelineEvent): Fact[] {
   }
   if (e.type === "sent" && e.deduplicated) out.push(["Deduplicated, so it enqueued nothing"]);
   if (isAmqpStep(e)) return [...out, ...amqpFacts(e)];
-  if (e.type === "received") {
+  if (sns && e.type === "received") out.push(["Attempt", String(e.delivery)], ["Asynchronous invocation"]);
+  else if (sns && e.type === "lambda_outcome") { if (e.delivery) out.push(["Attempt", String(e.delivery)]); }
+  else if (e.type === "received") {
     out.push(["Receive", String(e.delivery)], ["Receive count", String(e.receive_count)]);
     if (e.dlq_source_arn) out.push(["From", e.queue]);
   }
   if (e.type === "deleted" || e.type === "visibility_changed") {
     out.push(["Receive", String(e.delivery ?? "unknown")], e.result === "ok" ? ["SQS accepted it"] : ["Error", e.error_code ?? "unknown"]);
   }
-  if (e.type === "lambda_outcome" && e.delivery) out.push(["Receive", String(e.delivery)]);
+  if (e.type === "lambda_outcome" && e.delivery && !sns) out.push(["Receive", String(e.delivery)]);
   if (e.type === "queue_purged") out.push(["PurgeQueue, accepted by SQS"]);
   if (e.type === "published") {
-    out.push([e.batch_entry_id ? "PublishBatch" : "Publish"], [e.joined_by.includes("envelope_message_id") ? "Joined by the envelope" : "Joined by the publish ID"]);
+    // A delivery straight to a Lambda function has no envelope on a body: its record's Sns object carries the SNS message ID
+    const byEnvelope = e.joined_by.includes("envelope_message_id");
+    out.push([e.batch_entry_id ? "PublishBatch" : "Publish"], [byEnvelope ? (e.sends_this_message ? "Joined by the SNS message ID" : "Joined by the envelope") : "Joined by the publish ID"]);
     if (e.sns_delivery_ms !== undefined) out.push(["SNS delivery", dur(e.sns_delivery_ms)]);
   }
   if (e.type === "put_event") {
@@ -462,10 +486,10 @@ function OrderTag({ s, amqp = false }: { s: string; amqp?: boolean }) {
   return <SourceTag kind={s === "inferred_from" ? "inferred" : "recorded"} note={words?.long}>{words?.label ?? s}</SourceTag>;
 }
 
-function Why({ e, byId, amqp = false }: { e: TimelineEvent; byId: ById; amqp?: boolean }) {
+function Why({ e, byId, amqp = false, sns = false }: { e: TimelineEvent; byId: ById; amqp?: boolean; sns?: boolean }) {
   const rows: { label: string; entry: AfterEntry }[] = [
-    ...e.after.map((a) => ({ label: `After ${a.event} (${refLabel(byId.get(a.event)!, amqp)})`, entry: a })),
-    ...("before" in e && e.before ? [{ label: `Before ${e.before.event} (${refLabel(byId.get(e.before.event)!, amqp)})`, entry: e.before }] : []),
+    ...e.after.map((a) => ({ label: `After ${a.event} (${refLabel(byId.get(a.event)!, amqp, sns)})`, entry: a })),
+    ...("before" in e && e.before ? [{ label: `Before ${e.before.event} (${refLabel(byId.get(e.before.event)!, amqp, sns)})`, entry: e.before }] : []),
   ];
   return (
     <dl className="grid gap-y-2 text-[13px] leading-[1.45]">
@@ -488,6 +512,8 @@ function Detail({ e }: { e: TimelineEvent }) {
   if ("start" in e && e.start !== undefined) {
     rows.push(["Call", e.start ? `${clock(e.start)} to ${clock(e.end)} (${dur(ms(e.end) - ms(e.start))})` : `ended ${clock(e.end)}, start not observed`]);
   }
+  if (e.type === "received" && e.topic_arn) rows.push(["Topic ARN", e.topic_arn]);
+  if (e.type === "received" && e.subscription_arn) rows.push(["Subscription ARN", e.subscription_arn]);
   if (e.type === "received") {
     if (e.sent_timestamp) rows.push(["SentTimestamp (SQS)", clock(e.sent_timestamp)]);
     if (e.first_receive_timestamp) rows.push(["First receive (SQS)", clock(e.first_receive_timestamp)]);
@@ -579,10 +605,10 @@ export function Reached({ e, self, href }: { e: PublishedEvent | PutEventStep; s
           {r.message_ids.map((id, j) => (
             <span key={id}>
               {j > 0 && ", "}
-              {id === self ? <><span className={`${mono} text-caption`}>{shortId(id)}</span> (this message)</>
+              {id === self ? <><span className={`${mono} text-caption`}>{shortId(shownId(id))}</span> (this message)</>
                 : (
                   <Tooltip content={id} className={`${mono} text-caption`}>
-                    {href ? <a className={link} href={href(id)}>{shortId(id)}</a> : <span tabIndex={0}>{shortId(id)}</span>}
+                    {href ? <a className={link} href={href(id)}>{shortId(shownId(id))}</a> : <span tabIndex={0}>{shortId(shownId(id))}</span>}
                   </Tooltip>
                 )}
             </span>
@@ -594,6 +620,27 @@ export function Reached({ e, self, href }: { e: PublishedEvent | PutEventStep; s
   );
 }
 
+/**
+  An SNS message delivered straight to a Lambda function (contract section 29): `lastFailure` is the step that ended
+  its last attempt when the message was probably dropped, the one that reads "probably dropped unless an on-failure
+  destination is set".
+*/
+type SnsView = { lastFailure: string | null };
+
+export function snsViewOf(t: Timeline): SnsView | undefined {
+  if (!isSnsDelivery(t)) return undefined;
+  const ends = t.events.filter((e) => (e.type === "lambda_outcome" && e.outcome !== "success") || e.type === "lambda_invocation_ended_without_outcome");
+  return { lastFailure: t.state === "probably_dropped" && ends.length ? ends[ends.length - 1].id : null };
+}
+
+/** What a failed attempt leads to, under its step. */
+function snsNote(e: TimelineEvent, sns: SnsView | undefined): string | null {
+  if (!sns) return null;
+  if (e.id === sns.lastFailure) return SNS_LAST_ATTEMPT_NOTE;
+  if ((e.type === "lambda_outcome" && e.outcome !== "success") || e.type === "lambda_invocation_ended_without_outcome") return SNS_RETRY_NOTE;
+  return null;
+}
+
 function reasonOf(e: TimelineEvent): string | null {
   if (e.type === "aws_step") return e.summary;
   if (e.type === "lambda_outcome" && e.error_message) return e.error_message;
@@ -601,10 +648,12 @@ function reasonOf(e: TimelineEvent): string | null {
   return null;
 }
 
-function Step({ e, byId, self, href, open = false, compact = false, last = false, amqp = false }: { e: TimelineEvent; byId: ById; self: string; href?: Href; open?: boolean; compact?: boolean; last?: boolean; amqp?: boolean }) {
+function Step({ e, byId, self, href, open = false, compact = false, last = false, amqp = false, sns }: { e: TimelineEvent; byId: ById; self: string; href?: Href; open?: boolean; compact?: boolean; last?: boolean; amqp?: boolean; sns?: SnsView }) {
   const reason = reasonOf(e);
+  const note = snsNote(e, sns);
+  const lastAttempt = note !== null && note === SNS_LAST_ATTEMPT_NOTE;
   const spots: BlindSpot[] = e.type === "aws_step" ? e.blind_spots : e.type === "moved_to_dead_letter_queue" && e.source === "sqs_dlq_source" ? ["dlq_not_verified_on_real_sqs"] : [];
-  const attempt = e.type === "received" && e.receive_count > 1 && !e.dlq_source_arn && !e.dead_letter;
+  const attempt = e.type === "received" && (e.receive_count ?? e.delivery) > 1 && !e.dlq_source_arn && !e.dead_letter;
   const failed = tone(e) === "lost";
   return (
     <li className={`grid grid-cols-[1.5rem_1fr] gap-x-3 ${compact ? "" : "md:grid-cols-[8.5rem_1.5rem_1fr]"}`}>
@@ -624,12 +673,13 @@ function Step({ e, byId, self, href, open = false, compact = false, last = false
         </div>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <span className={`${mono} text-micro text-ink-3`}>{e.id}</span>
-          <h4 className={`text-[15px] leading-[1.45] font-medium ${attempt ? "text-warning-text" : failed ? "text-critical-text" : "text-ink"}`}>{title(e, amqp)}</h4>
+          <h4 className={`text-[15px] leading-[1.45] font-medium ${attempt ? "text-warning-text" : failed ? "text-critical-text" : "text-ink"}`}>{title(e, amqp, !!sns)}</h4>
           {sourceTags(e)}
           <TraceLink e={e} />
         </div>
-        <Facts items={facts(e)} />
+        <Facts items={facts(e, !!sns)} />
         {reason && <p className="mt-1.5 max-w-[38rem] text-sm leading-[1.5] text-ink-2">{reason}</p>}
+        {note && <p className={`mt-1.5 max-w-[38rem] text-sm leading-[1.5] ${lastAttempt ? "font-medium text-critical-text" : "text-ink-2"}`} data-sns-note="">{note}</p>}
         {(e.type === "published" || e.type === "put_event") && <Reached e={e} self={self} href={href} />}
         {spots.length > 0 && <ul className="mt-2.5 grid max-w-[40rem] gap-2">{spots.map((s) => <BlindSpotNote key={s} spot={s} />)}</ul>}
         <details className="group mt-2" open={open}>
@@ -638,7 +688,7 @@ function Step({ e, byId, self, href, open = false, compact = false, last = false
             Why it&rsquo;s here, and the record
           </summary>
           <div className="mt-2 grid max-w-[40rem] gap-3 border-l border-line py-1 pl-4">
-            {e.after.length > 0 || ("before" in e && e.before) ? <Why e={e} byId={byId} amqp={amqp} /> : <p className="text-[13px] text-ink-2">The first step seen for this message.</p>}
+            {e.after.length > 0 || ("before" in e && e.before) ? <Why e={e} byId={byId} amqp={amqp} sns={!!sns} /> : <p className="text-[13px] text-ink-2">The first step seen for this message.</p>}
             <Detail e={e} />
           </div>
         </details>
@@ -660,7 +710,7 @@ function markOf(e: TimelineEvent): Mark | null {
   return null;
 }
 
-function ConcurrentBox({ g, members, byId, self, href, amqp = false }: { g: Group; members: TimelineEvent[]; byId: ById; self: string; href?: Href; amqp?: boolean }) {
+function ConcurrentBox({ g, members, byId, self, href, amqp = false, sns }: { g: Group; members: TimelineEvent[]; byId: ById; self: string; href?: Href; amqp?: boolean; sns?: SnsView }) {
   const marks = members.map((m) => [m, markOf(m)] as const);
   // The scale covers what was observed. Inferred windows are clipped to it and say so.
   const pts = marks.flatMap(([, k]) => (!k || k.kind === "window" ? [] : [k.to, ...(k.from !== undefined ? [k.from] : [])]));
@@ -702,7 +752,7 @@ function ConcurrentBox({ g, members, byId, self, href, amqp = false }: { g: Grou
             {marks.map(([m, k]) => (
               <li key={m.id} className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[10.5rem_1fr] sm:items-center">
                 <span className="flex items-center gap-1.5 truncate text-xs text-ink-2">
-                  <Node e={m} size={10} /> <span className={`${mono} text-micro text-ink-3`}>{m.id}</span> {shortLabel(m, amqp)}
+                  <Node e={m} size={10} /> <span className={`${mono} text-micro text-ink-3`}>{m.id}</span> {shortLabel(m, amqp, !!sns)}
                 </span>
                 <span className="relative block h-4">
                   <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-line" />
@@ -747,7 +797,7 @@ function ConcurrentBox({ g, members, byId, self, href, amqp = false }: { g: Grou
         )}
 
         <ul className="border-t border-line px-3 pt-4 md:px-4">
-          {members.map((m) => <Step key={m.id} e={m} byId={byId} self={self} href={href} compact amqp={amqp} />)}
+          {members.map((m) => <Step key={m.id} e={m} byId={byId} self={self} href={href} compact amqp={amqp} sns={sns} />)}
         </ul>
       </section>
     </li>
@@ -820,7 +870,8 @@ export function QueueCopies({ copies, className = "" }: { copies: QueueCopy[]; c
 }
 
 const stateTone = (t: Timeline) =>
-  stillInDlq(t) || t.state === "purged" ? "text-critical-text" : t.state === "not_deleted" || t.state === "processing" ? "text-warning-text" : "text-good-text";
+  stillInDlq(t) || t.state === "purged" || t.state === "probably_dropped" ? "text-critical-text"
+    : t.state === "not_deleted" || t.state === "processing" || t.state === "failed" ? "text-warning-text" : "text-good-text";
 
 export type TimelineViewProps = {
   t: Timeline;
@@ -836,6 +887,7 @@ export type TimelineViewProps = {
 
 export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = false }: TimelineViewProps) {
   const amqp = isRabbitMq(t);
+  const sns = snsViewOf(t);
   const byId: ById = new Map(t.events.map((e) => [e.id, e]));
   const earlier = new Set<string>();
   const items: ReactNode[] = [];
@@ -851,19 +903,22 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
       const links = linksInto(members, earlier);
       if (links.length) items.push(<OrderLink key={`o${e.id}`} entries={links} />);
     }
-    if (g?.concurrent) items.push(<ConcurrentBox key={`g${g.group}`} g={g} members={members} byId={byId} self={t.message_id} href={messageHref} amqp={amqp} />);
-    else for (const m of members) items.push(<Step key={m.id} e={m} byId={byId} self={t.message_id} href={messageHref} open={openSteps.includes(m.id)} last={m.id === lastId} amqp={amqp} />);
+    if (g?.concurrent) items.push(<ConcurrentBox key={`g${g.group}`} g={g} members={members} byId={byId} self={t.message_id} href={messageHref} amqp={amqp} sns={sns} />);
+    else for (const m of members) items.push(<Step key={m.id} e={m} byId={byId} self={t.message_id} href={messageHref} open={openSteps.includes(m.id)} last={m.id === lastId} amqp={amqp} sns={sns} />);
     if (g) drawn.add(g.group);
     for (const m of members) earlier.add(m.id);
   }
   const s = t.scope;
   const purged = purgeNote(t);
   const stateWords = amqp ? STATE_WORDS_RABBITMQ : STATE_WORDS;
+  const stateNote = amqp && t.state === "deleted" ? DONE_NOTE_RABBITMQ : sns ? STATE_NOTES_SNS[t.state] : undefined;
   const figures: [string, ReactNode][] = [
-    ...(inPage ? [] : [["State", <Tooltip key="s" content={amqp && t.state === "deleted" ? DONE_NOTE_RABBITMQ : undefined} tabIndex={amqp && t.state === "deleted" ? 0 : undefined} className={stateTone(t)}>{stateWords[t.state]}{t.in_dead_letter_queue ? (stillInDlq(t) ? ", in the DLQ" : ", from the DLQ") : ""}{purged && <span className="text-ink-3"> {purged}</span>}</Tooltip>] as [string, ReactNode]]),
-    ["Queue now", <span key="q" className={mono}>{t.current_queue}</span>],
+    ...(inPage ? [] : [["State", <Tooltip key="s" content={stateNote} tabIndex={stateNote ? 0 : undefined} className={stateTone(t)}>{stateWords[t.state]}{t.in_dead_letter_queue ? (stillInDlq(t) ? ", in the DLQ" : ", from the DLQ") : ""}{purged && <span className="text-ink-3"> {purged}</span>}</Tooltip>] as [string, ReactNode]]),
+    sns ? ["Topic", <span key="q" className={mono}>{t.current_queue}</span>] : ["Queue now", <span key="q" className={mono}>{t.current_queue}</span>],
     ...(amqp && (t.publishes ?? 0) > 1 ? [["Publishes", <span key="p" className={mono}>{t.publishes}</span>] as [string, ReactNode]] : []),
-    amqp
+    sns
+      ? ["Attempts", <span key="r"><span className={mono}>{t.deliveries}</span> <span className="text-ink-3">(<span className={mono}>{t.successful_deliveries}</span> succeeded)</span></span>]
+      : amqp
       ? ["Deliveries", <span key="r"><span className={mono}>{t.deliveries}</span> <span className="text-ink-3">(<span className={mono}>{t.successful_deliveries}</span> acked)</span></span>]
       : ["Receives", <span key="r"><span className={mono}>{t.deliveries}</span> <span className="text-ink-3">(<span className={mono}>{t.successful_deliveries}</span> handled)</span></span>],
     ["First seen", <span key="f"><span className={mono}>{clock(t.first_seen)}</span> <span className="text-ink-3">{t.first_seen_clock === "sqs" ? "SQS clock" : "host clock"}</span></span>],

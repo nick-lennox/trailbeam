@@ -13,6 +13,8 @@ is tested on what Trailbeam really returns.
   notification sent (body captured: with the key), and S3's test message, from the same span builder
 - test/fixtures/put-event-timelines.json: contract 3.6 EventBridge PutEvents (section 25): one recorded entry on
   orders-bus, with a sender-given Time, that reached two queues, and one on the default bus, from the same span builder
+- test/fixtures/sns-lambda-timelines.json: contract 3.8 SNS delivered straight to a Lambda function (section 29): a
+  publish whose delivery succeeded, one whose only attempt failed so far, and one whose 3 attempts all failed
 
     pip install -e ./python -e ./server   # from the repository root
     python ui/test/make-fixtures.py
@@ -123,4 +125,35 @@ write("put-event-timelines.json",
                             P.put_event(T0 + 6 * SEC, EVENT_B, detail_type="OrderShipped", start=T0 + 5 * SEC),
                             C.eb_receive(T0 + 8 * SEC, "pe-default", "rh-pd", EVENT_B, detail_type="OrderShipped",
                                          time_ms=T0_MS + 6000, sent_ms=T0_MS + 6300, start=T0 + 7 * SEC)]).SerializeToString(),
+                  "application/x-protobuf")]))
+
+# Contract 3.8 (section 29): SNS delivered straight to a Lambda function, keyed ~aws.sns~<MessageId>. Attempts are a
+# minute apart, as Lambda retries an asynchronous invocation; each attempt has its own request ID.
+F = Consumer("2026/11/28/[$LATEST]0a1b2c", service="alerts-fn", scope="22222222-2222-4222-8222-222222222222")
+SNS_OK, SNS_FAILED, SNS_DROPPED = ("0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0", "1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d",
+                                   "95df01b4-ee98-5cb9-9903-4c221d41eb5e")
+
+
+def attempts(sns_id, outcomes, t0, pub):
+    out = [P.publish(t0 + SEC, sns_id, topic="alerts-topic", publish_id=pub, start=t0)]
+    for n, outcome in enumerate(outcomes, 1):
+        t = t0 + (2 + 60 * (n - 1)) * SEC
+        inv = f"req-{sns_id[:4]}-{n}"
+        out.append(F.sns_deliver(t, sns_id, inv, topic="alerts-topic", publish_id=pub, sns_ts_ms=(t0 + SEC) // 10**6,
+                                 order=(None, 10 * n)))
+        out.append(F.sns_outcome(t + SEC // 2, sns_id, outcome, inv, topic="alerts-topic",
+                                 error_type=None if outcome == "success" else "RuntimeError",
+                                 order=(10 * n + 1, 10 * n + 1)))
+    return out
+
+
+write("sns-lambda-timelines.json",
+      "GET /api/messages/{id} for SNS messages delivered straight to a Lambda function (contract 3.8, section 29), "
+      "made by Trailbeam itself (ui/test/make-fixtures.py) from python/tests/server/spans.py: one publish to "
+      "alerts-topic whose delivery to alerts-fn succeeded (processed), one whose first attempt failed (failed), and "
+      "one whose 3 attempts all failed (probably_dropped).",
+      timelines([(to_proto(attempts(SNS_OK, ["success"], T0, "5f0c1b9e-2a33-4c1d-9d1e-6b1f3c2a4e10")
+                           + attempts(SNS_FAILED, ["failed_exception"], T0 + 10 * SEC, "6a1d2c0f-3b44-4d2e-8e2f-7c2a4b3d5f21")
+                           + attempts(SNS_DROPPED, ["failed_exception"] * 3, T0 + 20 * SEC,
+                                      "7b2e3d1a-4c55-4e3f-9f3a-8d3b5c4e6a32")).SerializeToString(),
                   "application/x-protobuf")]))
