@@ -687,9 +687,10 @@ class App:
             raise ApiError(404, "no such endpoint")
         from_ms, to_ms = self._window(q)
         before_ms = max(0, from_ms - (to_ms - from_ms + 1))
+        ns = lambda ms: min(ms * 1_000_000, events_mod.INT64_MAX)  # noqa: E731  (a time past 2262 is no SQL integer)
         try:
-            now = self.db.service_activity(from_ms * 1_000_000, (to_ms + 1) * 1_000_000)
-            before = self.db.service_activity(before_ms * 1_000_000, from_ms * 1_000_000) if before_ms < from_ms else []
+            now = self.db.service_activity(ns(from_ms), ns(to_ms + 1))
+            before = self.db.service_activity(ns(before_ms), ns(from_ms)) if before_ms < from_ms else []
         except NotImplementedError as e:
             raise ApiError(501, str(e)) from None
         seen = {r[0] for r in now}
