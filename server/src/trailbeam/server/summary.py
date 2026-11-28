@@ -130,10 +130,11 @@ def summarize(rows) -> dict:
         lambda_wait = latest["time_ns"] if own is None else None
     stream_record = kinesis.is_record(rows[0]["mid"])
     kfacts = kinesis.facts(rows) if stream_record else None
-    if stream_record and latest is not None:  # K7: as an SNS delivery, plus whether Lambda checkpointed past it
-        own = kfacts["attempt_out"].get(latest["row"])
+    if stream_record and latest is not None:  # K7: as an SNS delivery, plus whether Lambda checkpointed past it,
+        klatest = kfacts["latest"]  # for the stream ARN whose attempts are worst off
+        own = kfacts["attempt_out"].get(klatest["row"])
         lambda_ok = own is not None and kfacts["latest_retry"] == kinesis.RETRY_NONE
-        lambda_wait = latest["time_ns"] if own is None else None
+        lambda_wait = klatest["time_ns"] if own is None else None
     consumers = sorted({(r["service_name"], r["client_id"], timeline.span_version(r)) for r in receives}, key=str)
     first_ns, first_clock = timeline.first_seen_ns(rows)
 

@@ -55,9 +55,17 @@ The attributes of `span-contract.md` section 3 (`trailbeam.source`, `messaging.c
 
 A record's **key** is (stream, shard, sequence number). Kinesis assigns the sequence number when it writes the record,
 "unique to all records in the stream" ([PutRecords](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html))
-[verified]; Trailbeam keys by shard too, as Lambda's `eventID` does. Streams of one name in two accounts or regions
-are not told apart, as SQS queues are not (`span-contract.md` section 6). `aws.sqs.queue.url`, the receipt-handle
-attributes and `trailbeam.receive_count` are never set: Kinesis has none of them.
+[verified]; Trailbeam keys by shard too, as Lambda's `eventID` does. Unlike an SQS message ID (a random UUID), a
+sequence number is **not** unique across streams, and shard IDs repeat in every stream (`shardId-000000000000`). So two
+records can share a key: streams of one name in two accounts or regions (whether real AWS sequence numbers ever
+collide this way is not documented either way), a stream deleted and created again under its old name, and emulators.
+moto numbers each shard's records `1, 2, 3...` under one account and region
+([`moto/kinesis/models.py`](https://github.com/getmoto/moto/blob/master/moto/kinesis/models.py), `Shard.put_record`)
+[verified: moto 5.2.6], so every recreated test stream gives the same keys again. The key has no account or region
+because a put rarely carries them: `PutRecord(s)` called with `StreamName` has no ARN (K3), and the client knows no
+account. With them in the key, such a put would join no delivery. K7 says how Trailbeam shows a key that holds more
+than one record. `aws.sqs.queue.url`, the receipt-handle attributes and `trailbeam.receive_count` are never set:
+Kinesis has none of them.
 
 ## K3. `trailbeam put_record`
 
@@ -175,9 +183,16 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
   outcome and Trailbeam's Lambda timeout has not passed; `blocking_shard` when the record's latest 2 or more attempts
   each ended at `from_this_record`; otherwise `will_be_retried`. A put with no delivery yet is `not_delivered`.
   `blocking_shard` and `will_be_retried` come with a notice (`kinesis_shard_blocked`, `kinesis_will_be_retried`).
+- **More than one record under one key** (K2). The attempts of each stream ARN are counted apart: the state above is
+  worked out for each ARN's attempts, and the record shows the worst (`blocking_shard`, then `will_be_retried`, then an
+  attempt with no outcome yet, then `processed`; a tie goes to the ARN seen last), with that ARN as its `stream_arn`.
+  So a success in one account never hides another account's record blocking its shard. When the key's spans name two
+  or more stream ARNs, or two or more puts were given this sequence number (Kinesis never gives one to two records of
+  one stream, so these are different records), the record has the notice `kinesis_records_merged`. Its steps stay on
+  one timeline, each with its own `stream_arn` when its span had one; a put without an ARN can't be told apart.
   Trailbeam does not read the mapping's retry settings, so a record whose retries ran out, or that expired, stays in
   the last state it was seen in.
-- The timeline has a `kinesis` object: the stream, its ARN, the shard, the sequence number, `shard_blocked` (the state
+- The timeline has a `kinesis` object: the stream, its ARN (the deciding ARN when there are several), the shard, the sequence number, `shard_blocked` (the state
   is `blocking_shard`) and `failed_in_a_row`.
 - Such a record is on no queue: it is never on the Stuck list, no purge applies to it, and no delete is inferred.
 
@@ -236,3 +251,4 @@ file checks them (Python: `python/tests/test_kinesis.py`). The store's behaviour
 | a record put on a Kinesis stream, and its delivery to a Lambda function, had no span | the Python hook emits `kinesis.put_record` per entry (K3), the Python wrapper `kinesis.receive` and `kinesis.outcome` per record (K4, K5) |
 | | Trailbeam keys a record `~aws.kinesis~<stream>:<shardId>:<sequenceNumber>`, shows its put, attempts and outcomes, and flags the record that keeps failing at the checkpoint as `blocking_shard` (K7) |
 | | `trailbeam.body.capture_status` has the value `not_text` (K6) |
+| | a key's attempts are counted per stream ARN, and a key that holds more than one record has the notice `kinesis_records_merged` (K2, K7) |

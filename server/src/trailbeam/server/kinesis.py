@@ -100,23 +100,62 @@ def _retry_of(outcome_row) -> Optional[str]:
     return v if v in RETRIES else None
 
 
-def facts(rows) -> dict:
-    """What the state rests on, from the record's rows sorted by (time_ns, row): ``attempt_out`` (receive row ->
-    its outcome row, sns.attempt_outcomes: each attempt is paired with its own outcome), the latest attempt's outcome
-    and retry, and ``failed_in_a_row``: how many attempts, counted back from the latest, ended with Lambda resuming the
-    shard at this record (retry ``from_this_record``)."""
-    receives = [r for r in rows if r["kind"] == "receive"]
-    attempt_out = sns.attempt_outcomes(rows)
-    latest = receives[-1] if receives else None
-    last = attempt_out.get(latest["row"]) if latest is not None else None
+def _lane(r) -> Optional[str]:
+    """The stream ARN a receive came from (K4 requires a valid one): attempts of one key from two ARNs are attempts
+    at two different records (K7), so each ARN's attempts are counted apart."""
+    return attributes(r).get(STREAM_ARN)
+
+
+def _lane_facts(receives, attempt_out) -> dict:
+    latest = receives[-1]
+    last = attempt_out.get(latest["row"])
     n = 0
     for r in reversed(receives):
         o = attempt_out.get(r["row"])
         if o is None or _retry_of(o) != RETRY_FROM_HERE:
             break
         n += 1
-    return {"attempt_out": attempt_out, "latest_outcome": last["outcome"] if last is not None else None,
-            "latest_retry": _retry_of(last) if last is not None else None, "failed_in_a_row": n}
+    retry = _retry_of(last) if last is not None else None
+    # How bad the lane is, whatever the time: blocking > Lambda will retry > no outcome yet (processing, or retried
+    # once the timeout passes) > processed. Ties go to the lane seen last.
+    rank = 3 if n >= BLOCKED_AFTER else 2 if last is not None and retry != RETRY_NONE else 1 if last is None else 0
+    return {"latest": latest, "latest_outcome": last["outcome"] if last is not None else None,
+            "latest_retry": retry, "failed_in_a_row": n, "stream_arn": _lane(latest), "rank": rank}
+
+
+def facts(rows) -> dict:
+    """What the state rests on, from the record's rows sorted by (time_ns, row): ``attempt_out`` (receive row ->
+    its outcome row, sns.attempt_outcomes: each attempt is paired with its own outcome), and, for the stream ARN whose
+    attempts are worst off (``stream_arn``), its ``latest`` receive, that attempt's outcome and retry, and
+    ``failed_in_a_row``: how many of its attempts, counted back from its latest, ended with Lambda resuming the shard
+    at this record (retry ``from_this_record``). ``merged``: why the rows are more than one record (None if not)."""
+    receives = [r for r in rows if r["kind"] == "receive"]
+    attempt_out = sns.attempt_outcomes(rows)
+    lanes: dict = {}
+    for r in receives:
+        lanes.setdefault(_lane(r), []).append(r)
+    worst = None
+    for lane in lanes.values():
+        f = _lane_facts(lane, attempt_out)
+        if worst is None or (f["rank"], f["latest"]["time_ns"], f["latest"]["row"]) >= (
+                worst["rank"], worst["latest"]["time_ns"], worst["latest"]["row"]):
+            worst = f
+    if worst is None:
+        worst = {"latest": None, "latest_outcome": None, "latest_retry": None, "failed_in_a_row": 0,
+                 "stream_arn": None}
+    worst.pop("rank", None)
+    return {"attempt_out": attempt_out, **worst, "merged": merged(rows)}
+
+
+def merged(rows) -> Optional[dict]:
+    """Whether the rows of one key are of more than one record (K7): they name two or more stream ARNs, or Kinesis
+    returned the key's sequence number to two or more puts. A sequence number is unique only within one stream
+    (K2), so streams of one name in two accounts or regions, a stream created again under its old name, or an
+    emulator that numbers each shard's records 1, 2, 3 (moto) can give one key to different records.
+    ``{"stream_arns": [...], "puts": n}`` or None."""
+    arns = sorted({a for r in rows if stream_of_arn(a := attributes(r).get(STREAM_ARN)) is not None})
+    puts = len({r["span_id"] for r in rows if r["kind"] == "send"})
+    return {"stream_arns": arns, "puts": puts} if len(arns) > 1 or puts > 1 else None
 
 
 def record_state(latest_retry: Optional[str], has_outcome: bool, waiting: bool, failed_in_a_row: int,
@@ -135,13 +174,15 @@ def record_state(latest_retry: Optional[str], has_outcome: bool, waiting: bool, 
     return WILL_BE_RETRIED
 
 
-def shard_of(rows) -> Optional[dict]:
-    """``{"stream", "stream_arn", "shard_id", "sequence_number"}`` of the record, from its rows."""
+def shard_of(rows, stream_arn: Optional[str] = None) -> Optional[dict]:
+    """``{"stream", "stream_arn", "shard_id", "sequence_number"}`` of the record, from its rows. ``stream_arn``: the
+    ARN to show when the rows name several (facts' ``stream_arn``)."""
     for r in rows:
         a = attributes(r)
         if valid_shard(a.get(SHARD_ID)) and valid_sequence(a.get(SEQUENCE_NUMBER)):
-            arn = next((attributes(x).get(STREAM_ARN) for x in rows
-                        if stream_of_arn(attributes(x).get(STREAM_ARN)) == r["queue"]), None)
+            arn = stream_arn if stream_of_arn(stream_arn) == r["queue"] else next(
+                (attributes(x).get(STREAM_ARN) for x in rows
+                 if stream_of_arn(attributes(x).get(STREAM_ARN)) == r["queue"]), None)
             return {"stream": r["queue"], "stream_arn": arn, "shard_id": a[SHARD_ID],
                     "sequence_number": a[SEQUENCE_NUMBER]}
     return None
@@ -165,3 +206,21 @@ def notice(state: str, failed_in_a_row: int, shard: Optional[Mapping]) -> Option
                 f"has expired, which Trailbeam can't see."}
     return None
 
+
+def merged_notice(m: Optional[Mapping], stream_arn: Optional[str]) -> Optional[dict]:
+    """K7: the notice that this key holds the steps of more than one record (facts' ``merged``)."""
+    if not m:
+        return None
+    why = []
+    if len(m["stream_arns"]) > 1:
+        why.append(f"the spans name {len(m['stream_arns'])} streams ({', '.join(m['stream_arns'])})")
+    if m["puts"] > 1:
+        why.append(f"Kinesis returned this shard and sequence number to {m['puts']} puts")
+    which = (f" The state is that of {stream_arn}, whose attempts are worst off."
+             if stream_arn and len(m["stream_arns"]) > 1 else "")
+    return {"code": "kinesis_records_merged", "message":
+            f"These steps are of more than one record: {' and '.join(why)}. Trailbeam keys a Kinesis record by stream "
+            f"name, shard and sequence number, and Kinesis makes a sequence number unique only within one stream. "
+            f"Streams of this name in other accounts or regions, a stream deleted and created again, or an emulator "
+            f"that numbers each shard's records 1, 2, 3 (moto) give different records the same key. Each step shows "
+            f"its stream ARN when its span had one.{which}"}
