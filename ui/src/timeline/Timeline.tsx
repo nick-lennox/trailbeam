@@ -37,6 +37,7 @@ import {
 import { isRabbitMq, shownId, systemOf } from "../systems.ts";
 import { SystemBadge } from "../design/SystemBadge.tsx";
 import { Tooltip } from "../design/Tooltip.tsx";
+import { stillInDlq } from "../model/dlq.ts";
 
 /* ── Words ──────────────────────────────────────────────────────────────── */
 
@@ -819,7 +820,7 @@ export function QueueCopies({ copies, className = "" }: { copies: QueueCopy[]; c
 }
 
 const stateTone = (t: Timeline) =>
-  t.in_dead_letter_queue || t.state === "purged" ? "text-critical-text" : t.state === "not_deleted" || t.state === "processing" ? "text-warning-text" : "text-good-text";
+  stillInDlq(t) || t.state === "purged" ? "text-critical-text" : t.state === "not_deleted" || t.state === "processing" ? "text-warning-text" : "text-good-text";
 
 export type TimelineViewProps = {
   t: Timeline;
@@ -859,7 +860,7 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
   const purged = purgeNote(t);
   const stateWords = amqp ? STATE_WORDS_RABBITMQ : STATE_WORDS;
   const figures: [string, ReactNode][] = [
-    ...(inPage ? [] : [["State", <Tooltip key="s" content={amqp && t.state === "deleted" ? DONE_NOTE_RABBITMQ : undefined} tabIndex={amqp && t.state === "deleted" ? 0 : undefined} className={stateTone(t)}>{stateWords[t.state]}{t.in_dead_letter_queue ? ", in the DLQ" : ""}{purged && <span className="text-ink-3"> {purged}</span>}</Tooltip>] as [string, ReactNode]]),
+    ...(inPage ? [] : [["State", <Tooltip key="s" content={amqp && t.state === "deleted" ? DONE_NOTE_RABBITMQ : undefined} tabIndex={amqp && t.state === "deleted" ? 0 : undefined} className={stateTone(t)}>{stateWords[t.state]}{t.in_dead_letter_queue ? (stillInDlq(t) ? ", in the DLQ" : ", from the DLQ") : ""}{purged && <span className="text-ink-3"> {purged}</span>}</Tooltip>] as [string, ReactNode]]),
     ["Queue now", <span key="q" className={mono}>{t.current_queue}</span>],
     ...(amqp && (t.publishes ?? 0) > 1 ? [["Publishes", <span key="p" className={mono}>{t.publishes}</span>] as [string, ReactNode]] : []),
     amqp

@@ -79,11 +79,13 @@ test("the rows are the explorer's: Message ID links to the timeline, a column no
 });
 
 test("the level bar: red in a dead-letter queue, amber when received more than once or due on the DLQ", () => {
-  assert.equal(messageLevel(row({ in_dead_letter_queue: true, current_queue: "orders-dlq" })).level, "error");
+  assert.equal(messageLevel(row({ state: "not_deleted", in_dead_letter_queue: true, current_queue: "orders-dlq" })).level, "error");
+  // received and deleted from its DLQ (QV-795): handled, amber for the move, not red
+  assert.deepEqual(messageLevel(row({ in_dead_letter_queue: true, current_queue: "orders-dlq" })), { level: "warn", word: "Deleted from a dead-letter queue" });
   assert.equal(messageLevel(row({ deliveries: 3 })).level, "warn");
   assert.equal(messageLevel(row({ dead_letter_queue_move: "not_seen_on_dlq_yet" })).word, "Due on the dead-letter queue");
   assert.equal(messageLevel(row()).level, "info");
-  const html = draw([row({ in_dead_letter_queue: true, current_queue: "orders-dlq", deliveries: 3, successful_deliveries: 0 })]);
+  const html = draw([row({ state: "not_deleted", in_dead_letter_queue: true, current_queue: "orders-dlq", deliveries: 3, successful_deliveries: 0 })]);
   assert.match(html, /data-level="error"/);
   assert.match(html, /--bar:var\(--color-critical\)/);
   const t = text(html);
@@ -108,7 +110,7 @@ test("an empty page says the host's words; the host's own columns join on the ri
 
 test("the export writes the columns shown, every value in full", () => {
   let got = "";
-  const m = row({ in_dead_letter_queue: true, current_queue: "orders-dlq", first_seen_clock: "sqs" });
+  const m = row({ state: "not_deleted", in_dead_letter_queue: true, current_queue: "orders-dlq", first_seen_clock: "sqs" });
   const cols = MESSAGE_COLUMNS.filter((c) => !c.fills || c.fills(m));
   const csvRow = cols.map((c) => c.text(m));
   assert.deepEqual(csvRow, ["22e15633-1b7c-4d6e-9a1f-0c3b8e29707e", "In the DLQ", "orders-dlq (dead-letter queue of orders)", "orders-worker", "1", "1", "2026-11-27 11:59:00.123 (SQS clock)", "2026-11-27 11:59:01"]);

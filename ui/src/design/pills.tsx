@@ -3,6 +3,7 @@ import { AlertTriangle, CheckCircle2, CircleDashed, Eraser, Filter, PauseCircle,
 import { POSSIBLY_PURGED_TITLE } from "../messages/Messages.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { isRabbitMq } from "../systems.ts";
+import { leftDlq, stillInDlq } from "../model/dlq.ts";
 
 /*
   The pills: a message's outcome or state, a queue's health, and where a timeline step came from.
@@ -77,6 +78,9 @@ export function SourceTag({ source, night = false }: { source: StepSource; night
   icon and a label, never color alone. The sample pages keep OutcomePill, whose outcomes (retrying,
   filtered) Trailbeam doesn't report.
 
+  A message moved to a dead-letter queue is "In the DLQ" only while it is still there (stillInDlq): once deleted or
+  purged from it, it is "Deleted from the DLQ" (or "Purged from the DLQ"), so the move stays said (QV-795).
+
   A recorded PurgeQueue call (contract 3.3): a message it removed is "Purged"; one whose last step was
   during the purge or within 60 s after it keeps its state, with "possibly purged" after the pill.
 */
@@ -90,7 +94,13 @@ const GOOD = "bg-good-soft text-good-text ring-good-ring";
 const NEUTRAL = "bg-sunken text-ink-2 ring-line";
 
 export function stateLook(m: StateOf): Look {
-  if (m.in_dead_letter_queue) return { label: "In the DLQ", icon: Skull, cls: "bg-critical-soft text-critical-text ring-critical-ring" };
+  if (stillInDlq(m)) return { label: "In the DLQ", icon: Skull, cls: "bg-critical-soft text-critical-text ring-critical-ring" };
+  // received and deleted (or purged) from its DLQ: handled, and the move to the DLQ still said (QV-795)
+  if (leftDlq(m)) {
+    if (m.state === "purged") return { label: "Purged from the DLQ", icon: Eraser, cls: NEUTRAL };
+    if (isRabbitMq(m)) return { label: "Acked from the DLQ", icon: CheckCircle2, cls: GOOD };
+    return { label: m.state === "deleted_inferred" ? "Deleted from the DLQ by Lambda" : "Deleted from the DLQ", icon: CheckCircle2, cls: GOOD };
+  }
   if (isRabbitMq(m)) {
     if (m.state === "deleted") return { label: "Done", icon: CheckCircle2, cls: GOOD };
     if (m.deliveries === 0) return { label: "Not delivered", icon: Send, cls: NEUTRAL };

@@ -9,6 +9,7 @@
   Pure: no React, no server.
 */
 import type { CauseGroup, CauseKind } from "../causes/types.ts";
+import { leftDlq, stillInDlq } from "./dlq.ts";
 
 export type { CauseKind };
 
@@ -174,7 +175,7 @@ function tally(label: string, values: string[], mono = false): Breakdown {
   return { label, mono, rows: [...n.entries()].map(([value, k]) => ({ value, n: k })).sort((a, b) => b.n - a.n || a.value.localeCompare(b.value)).slice(0, 6) };
 }
 const stateWord = (m: Item) =>
-  m.in_dead_letter_queue ? "In the DLQ" : m.state === "deleted" ? "Deleted" : m.state === "deleted_inferred" ? "Deleted by Lambda" : Number(m.deliveries) === 0 ? "Not received" : "Not deleted";
+  stillInDlq(m) ? "In the DLQ" : leftDlq(m) ? (m.state === "purged" ? "Purged from the DLQ" : "Deleted from the DLQ") : m.state === "deleted" ? "Deleted" : m.state === "deleted_inferred" ? "Deleted by Lambda" : Number(m.deliveries) === 0 ? "Not received" : "Not deleted";
 const consumersOf = (m: Item) => [...new Set(((m.consumers as ItemConsumer[] | undefined) ?? []).flatMap((c) => c.service_name ?? []))];
 
 /** A cause group as an issue, with the messages of it that were read (u.items whose cause is this group). */
@@ -186,8 +187,9 @@ export function issueOf(g: IssueGroup, items: Item[], nowMs: number): Issue {
   })).sort((a, b) => b.lastSeen - a.lastSeen);
   const done = g.kind === "filter";
   const lifespans = messages.map((m): Lifespan => {
-    const dlq = m.real?.in_dead_letter_queue === true;
-    const open = !done && !dlq;
+    const dlq = !!m.real && stillInDlq(m.real);
+    // deleted or purged from its DLQ: ended, not open, and no longer in the DLQ (QV-795)
+    const open = !done && !dlq && !(m.real && leftDlq(m.real));
     return { from: m.firstSeen, to: open ? nowMs : m.lastSeen, seen: m.lastSeen, state: dlq ? "dlq" : open ? "open" : "done" };
   }).filter((l) => Number.isFinite(l.from) && Number.isFinite(l.seen)).sort((a, b) => a.from - b.from);
   const span = TREND_HOURS * 3600_000;
