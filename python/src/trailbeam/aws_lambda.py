@@ -298,9 +298,13 @@ class LambdaRecorder:
             log.debug("trailbeam outcome spans failed", exc_info=True)
 
     def invoke(self, handler: Callable, event, context, *args, **kwargs):
-        records = sqs_records(event)
-        deliveries = sns_records(event)
-        stream_records = kinesis_records(event)
+        try:
+            records = sqs_records(event)
+            deliveries = sns_records(event)
+            stream_records = kinesis_records(event)
+        except Exception:  # a parsing bug in Trailbeam never stops the handler
+            log.debug("trailbeam could not read the event", exc_info=True)
+            records, deliveries, stream_records = [], [], []
         if not records and not deliveries and not stream_records:
             return handler(event, context, *args, **kwargs)
         try:
