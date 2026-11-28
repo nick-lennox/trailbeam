@@ -8,7 +8,7 @@ import assert from "node:assert/strict";
 import { AWS_OFF_NOTE, STARTERS, type DashboardDef } from "../src/dashboards/index.ts";
 import { custom, DAY, HOUR, preset } from "../src/model/index.ts";
 import { ApiError } from "../shell/chrome.tsx";
-import { actionsFor, alertsOf, apiActions, dashboardTime, dashboardsHref, dataWindow, measuresPath, problem } from "../shell/dashboards.tsx";
+import { actionsFor, alertsOf, apiActions, dashboardTime, dashboardsHref, dataWindow, measuresPath, problem, whenOn } from "../shell/dashboards.tsx";
 
 const NOW = 1_795_400_000_000;
 const def = (over: Partial<DashboardDef> = {}): DashboardDef => ({ variables: [], sections: [], widgets: [], ...over });
@@ -62,6 +62,19 @@ test("a 404 is a dashboard gone, or dashboards off on this server", () => {
   assert.equal(problem(new ApiError(404, "Trailbeam answered 404: This dashboard no longer exists.")), "This dashboard no longer exists.");
   assert.match(problem(new ApiError(404, "Trailbeam answered 404: no such endpoint")), /TRAILBEAM_DASHBOARDS=1/);
   assert.equal(problem(new ApiError(500, "Trailbeam answered 500: boom")), "Trailbeam answered 500: boom");
+});
+
+test("with dashboards off in /api/me, the page reads nothing and says they are off (QV-801)", async () => {
+  let reads = 0;
+  const read = async () => { reads++; return "read"; };
+  const me = (features?: { dashboards: boolean; alerts: boolean }) => Promise.resolve({ auth: "off", via: "none", user: null, features } as const);
+  await assert.rejects(whenOn(read, me({ dashboards: false, alerts: true })), (e) => { assert.match(problem(e), /TRAILBEAM_DASHBOARDS=1/); return true; });
+  assert.equal(reads, 0);
+  assert.equal(await whenOn(read, me({ dashboards: true, alerts: false })), "read");
+  // a server that doesn't say, or /api/me unread, is asked
+  assert.equal(await whenOn(read, me()), "read");
+  assert.equal(await whenOn(read, Promise.resolve(null)), "read");
+  assert.equal(reads, 3);
 });
 
 test("changes are sent as the API takes them, and a refusal is the server's sentence", async () => {
