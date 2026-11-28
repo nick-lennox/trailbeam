@@ -40,7 +40,7 @@ from urllib.parse import quote
 
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
-from .sns import SUBSCRIPTION_ARN, delivery_key, valid_topic_arn
+from .sns import SUBSCRIPTION_ARN, delivery_key, subscription_id, valid_topic_arn
 from . import eventbridge, kinesis, s3
 from .systems import KINESIS, RABBITMQ, SNS, SQS, message_key
 
@@ -377,6 +377,8 @@ def _sns_delivery(rec: dict, attrs: dict) -> tuple[Optional[dict], str]:
         return None, f"{name} span without a valid aws.sns.topic.arn naming its topic"
     if rec["kind"] == "outcome" and rec["outcome"] not in SNS_OUTCOMES:
         return None, f"{name} span with trailbeam.outcome {rec['outcome']!r}; not success or failed_exception"
+    if SUBSCRIPTION_ARN in attrs and subscription_id(arn, attrs[SUBSCRIPTION_ARN]) is None:
+        del attrs[SUBSCRIPTION_ARN]  # not <topic ARN>:<ID>: neither kept nor shown, as a wrapper drops it (QV-845)
     key = delivery_key(rec["message_id"], arn, attrs.get(SUBSCRIPTION_ARN), rec["faas_name"])
     if key is None:
         return None, (f"{name} span without a valid messaging.message.id, or with neither a valid "

@@ -1644,8 +1644,20 @@ and 2a: Lambda's asynchronous queue made the delivery, out of the wrapper's sigh
 | `trailbeam.sns.message_id`, `trailbeam.sns.topic_arn` | string | must | the same two values: the `Sns` object is the envelope of section 21.3, so 21.5's join applies to it unchanged |
 | `trailbeam.sns.timestamp_ms` | int | when valid | `Sns.Timestamp`, as section 21.3 reads an envelope's |
 | `trailbeam.sns.publish_id` | string | when present | `Sns.MessageAttributes["trailbeam.publish_id"].Value`, when its `Type` is `String` and it passes 21.3's check (a Lambda record writes message attributes as `{"Type", "Value"}`) |
-| `trailbeam.sns.subscription_arn` | string | when valid | the record's `EventSubscriptionArn`, if it starts with the topic ARN and `:` |
+| `trailbeam.sns.subscription_arn` | string | when valid | the record's `EventSubscriptionArn`, verbatim, when it is `<Sns.TopicArn>:<ID>` with an ID of 1 to 100 letters, digits and `-` (below) |
 | `faas.name`, `faas.invocation_id` | string | must | as section 4.2 |
+
+**The subscription ARN's valid form** (QV-845). SNS's subscription ARN is the topic ARN, `:` and a UUID, such as
+`arn:aws:sns:us-east-1:123456789012:sns-lambda:21be56ed-a058-49f5-8c98-aedd2564c486` in the documented sample event
+([Lambda with SNS](https://docs.aws.amazon.com/lambda/latest/dg/with-sns.html)). A wrapper records the value only when
+it is exactly the record's `Sns.TopicArn`, then `:`, then an ID matching `^[A-Za-z0-9-]{1,100}$` (the whole rest of
+the string: no second `:`, no newline before the end), which is section 29.3's subscription ID. Anything else (not a
+string, another topic's, an empty, longer or other ID, control characters, markup) is left off **both** spans, and the
+delivery is still recorded, keyed by function (29.3). The rule bounds the value to the topic ARN and 101 more
+characters and keeps out what a hand-made event could put there: SNS itself always
+sends a UUID, but anyone allowed to invoke the function can send any record. The test vectors are
+`sns.subscription_arns` in `contract/span-contract-vectors.json`; the server applies the same rule when it reads the
+span (29.3), so a span from a wrapper without the check is stored and shown without the attribute.
 
 The span carries **no** `aws.sqs.queue.url`, `trailbeam.receive_count`, receipt-handle hash, `trailbeam.queue.arn`,
 `trailbeam.batch.*`, body or tenant attributes: SNS gives no receipt handle and no receive count, and 3.8 captures no
@@ -1679,8 +1691,9 @@ as for SQS.
   - **`~aws.sns~<subscription ID>:<MessageId>`** when `trailbeam.sns.subscription_arn` is `<aws.sns.topic.arn>:<ID>`
     with an ID of 1 to 100 letters, digits and `-` (SNS's are UUIDs);
   - else **`~aws.sns~<topic ARN>:<faas.name>:<MessageId>`**, with a `faas.name` of 1 to 64 letters, digits, `-` and
-    `_` (Lambda's function names). A wrapper leaves out a subscription ARN that does not start with the topic ARN, so
-    this key is needed in every language, not only for hand-made spans.
+    `_` (Lambda's function names). A wrapper leaves out a subscription ARN not of that form (29.1), so
+    this key is needed in every language, not only for hand-made spans. The server drops such an attribute from a
+    span when it reads it (it is neither stored nor shown on a `received` step), whichever wrapper sent it.
 
   `aws.sns` is a system with named keys (`server/src/trailbeam/server/systems.py`), so neither key is ever the SQS
   message of a queue subscriber, whose ID differs, nor an SQS message whose application chose the same text. The
