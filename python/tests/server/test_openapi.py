@@ -30,7 +30,7 @@ from openapi_spec_validator import validate as validate_openapi
 
 from openapi_contract import Contract, contract, pointer
 from spans import SEC, T0, Consumer, to_json, to_proto
-from trailbeam.server import auth as auth_mod, aws_api, doctor, proxy_auth, redrive_api, server
+from trailbeam.server import auth as auth_mod, aws_api, doctor, proxy_auth, redrive_api, server, triage_api
 from trailbeam.server.backpressure import IngestGate
 from trailbeam.server.proxy import TrustedProxies, parse_networks
 from trailbeam.server.store import StoreUnavailable, WriterBusy
@@ -175,7 +175,7 @@ def test_every_x_example_request_answers_200_on_the_fixture(fixture_server, reco
     asked = 0
     for op in contract().ops:
         req = op.op.get("x-example-request")
-        if req and not _people_op(op) and not _off_op(op):  # people: test_people_api.py asks them
+        if req and not _people_op(op) and not _off_op(op) and not _triage_op(op):  # people: test_people_api.py asks them
             status, _, body = request(fixture_server, op.method, req)
             assert status == 200, (req, body[:200])
             asked += 1
@@ -241,6 +241,14 @@ def _people_op(op) -> bool:
     return bool(PEOPLE_TAGS & set(op.op.get("tags", [])))
 
 
+# take a cause from Stuck and a JSON body, which the fixture has neither of: test_triage_api.py, and _triage below
+TRIAGE_TAGS = {"Triage"}
+
+
+def _triage_op(op) -> bool:
+    return bool(TRIAGE_TAGS & set(op.op.get("tags", [])))
+
+
 # off unless a setting turns them on, so not served by these tests' servers: test_dashboards_api.py and
 # test_alerts_api.py ask them
 OFF_BY_DEFAULT_TAGS = {"Dashboards", "Alerts"}
@@ -253,7 +261,7 @@ def _off_op(op) -> bool:
 def test_every_route_in_the_file_is_served(fixture_server):
     """Each operation, with the fixture's message for a path parameter, answers 200."""
     for op in contract().ops:
-        if _people_op(op) or _off_op(op) or (SETTINGS_TAGS & set(op.op.get("tags", [])) and op.method != "GET"):
+        if _people_op(op) or _off_op(op) or _triage_op(op) or (SETTINGS_TAGS & set(op.op.get("tags", [])) and op.method != "GET"):
             continue
         path = _concrete(op.template)
         if op.method == "GET":
@@ -276,6 +284,7 @@ def _server_paths(app):
     # the mounted APIs that match their whole path in their own module (aws_api.PATH)
     roots |= set(re.findall(r'"(/api/[a-z_/]+)"', Path(aws_api.__file__).read_text()))
     roots |= set(re.findall(r'"(/api/[a-z_/]+)"', Path(redrive_api.__file__).read_text()))
+    roots |= {t.replace("/{id}", "") for _, t, _, _ in triage_api.ROUTES}
     extra = [MID, "body", "search", "series", "now", "x", "1", "ingest", "tokens", "link", "passkeys", "options"]
     out = set(roots)
     for r in roots:
@@ -315,7 +324,7 @@ def test_every_route_the_server_serves_is_in_the_file(app, fixture_server):
     assert not missing, "served, but not in contract/openapi.yaml:\n" + "\n".join(missing)
     # the probe found the routes: one served path per operation at least
     for op in c.ops:
-        if _off_op(op):
+        if _off_op(op) or _triage_op(op):  # a cause's and a note's routes need one that exists: _triage
             continue
         assert any(op.regex.match(quote(s.split(" ", 1)[1], safe="/")) and s.startswith(op.method)
                    for s in served), op.key
@@ -654,6 +663,7 @@ def test_every_status_the_file_lists_is_answered_and_matches_it(db, record_api_r
     _people_and_tokens(db)  # it creates an admin, which changes what the token above opens; before the proxy block, which adds one too
     _aws_settings(db)  # after the admin above, for its 403
     _redrive(db)
+    _triage(db)
 
     # 403: signed in through a proxy (proxy_auth.py) as someone who may not be: last, as it adds an admin to the store
     proxied = server.App(db, ui_dir=None, trusted_proxies=TrustedProxies(parse_networks("127.0.0.1")),
@@ -1032,3 +1042,70 @@ def _redrive(db):
         for path in ("/api/redrive/gates", "/api/redrive/preview", "/api/redrive/start"):
             assert request(base, "POST", path, body({"dlq": dlq, "dlqs": [dlq]}), {**j, **a})[0] == 500
         assert request(base, "POST", CANCEL, body({"id": entry}), {**j, **a})[0] == 500
+
+
+def _triage(db):
+    """Every status of /api/triage (triage_api.py): a member's 200s and 201, the hosted app's 400s, 404s for a cause
+    and a note that aren't there, a token's 401, 403 for someone else's note, another site's form and a role that
+    may only read, the body's 413 and 415, and 500 from a broken store. Needs an admin in the store."""
+    from trailbeam.server.accounts import Accounts
+    from trailbeam.server.tokens import Tokens
+
+    j = {"Content-Type": "application/json"}
+    acc = Accounts(db)
+    member = acc.create_user("jo@example.com", "Jo", "member", "x", 1)
+    other = acc.create_user("kai@example.com", "Kai", "member", "x", 1)
+    t = Tokens(acc)
+    m = {"Authorization": "Bearer " + t.create_personal(member, "m")[1]}
+    k = {"Authorization": "Bearer " + t.create_personal(other, "k")[1]}
+    g = {"id": "3f2a9c1b7d4e", "key": "v1|orders|billing|exc:TimeoutError:ab12", "label": "billing timed out",
+         "queue": "orders", "count": 1, "arrivals": [], "versions": []}
+    C = f"/api/triage/causes/{g['id']}"
+
+    def body(o):
+        return json.dumps(o).encode()
+
+    app = server.App(db, ui_dir=None)
+    app.triage.causes = lambda: {"groups": [g], "causeOf": {}, "capped": False}
+    with serve(app) as base:
+        assert request(base, "GET", "/api/triage", headers=m)[0] == 200
+        assert request(base, "GET", C, headers=m)[0] == 200
+        assert request(base, "GET", "/api/triage/causes/nope", headers=m)[0] == 404
+        status, _, out = request(base, "POST", C + "/status", body({"status": "resolved"}), {**j, **m})
+        assert status == 200
+        assert request(base, "POST", "/api/triage/undo", body({"token": json.loads(out)["token"]}), {**j, **m})[0] == 200
+        assert request(base, "POST", C + "/assign", body({"assignee": str(other)}), {**j, **m})[0] == 200
+        status, _, out = request(base, "POST", C + "/notes", body({"body": "looking"}), {**j, **m})
+        assert status == 201
+        note = f"/api/triage/notes/{json.loads(out)['id']}"
+        assert request(base, "PATCH", note, body({"body": "mine"}), {**j, **k})[0] == 403
+        assert request(base, "DELETE", note, headers=k)[0] == 403
+        assert request(base, "PATCH", note, body({"body": "looked"}), {**j, **m})[0] == 200
+        assert request(base, "DELETE", note, headers=m)[0] == 200
+        for path in (C + "/status", C + "/assign", C + "/notes", note, "/api/triage/undo"):
+            method = "PATCH" if path == note else "POST"
+            assert request(base, method, path, body({"status": "x", "assignee": 5.5, "body": "", "token": ""}),
+                           {**j, **m})[0] == (404 if path == note else 400)
+            assert request(base, method, path, b"x", {"Content-Type": "text/plain", **m})[0] == 415
+            assert request(base, method, path, None, {"Content-Length": "999999", **j, **m})[0] == 413
+            assert request(base, method, path, b"{}", j)[0] == 401
+            assert request(base, method, path, b"{}", {**j, **m, "Sec-Fetch-Site": "cross-site"})[0] == 403
+        live = json.loads(request(base, "POST", C + "/notes", body({"body": "again"}), {**j, **m})[2])["id"]
+        assert request(base, "PATCH", f"/api/triage/notes/{live}", body({"body": " "}), {**j, **m})[0] == 400
+        for path in ("/status", "/assign", "/notes"):
+            assert request(base, "POST", "/api/triage/causes/nope" + path, body({"status": "open", "assignee": None, "body": "x"}),
+                           {**j, **m})[0] == 404
+        assert request(base, "DELETE", note, headers=m)[0] == 404
+        for method, path in (("GET", "/api/triage"), ("GET", C), ("DELETE", note)):
+            assert request(base, method, path)[0] == 401
+        assert request(base, "DELETE", note, headers={**m, "Sec-Fetch-Site": "cross-site"})[0] == 403
+    broken = server.App(db, ui_dir=None)
+    broken.triage.causes = _raise
+    broken.triage.store = types.SimpleNamespace(**{n: _raise for n in ("edit_note", "delete_note", "undo")})
+    with serve(broken) as base:
+        for method, path in (("GET", "/api/triage"), ("GET", C), ("POST", C + "/status"), ("POST", C + "/assign"),
+                             ("POST", C + "/notes"), ("PATCH", note), ("DELETE", note), ("POST", "/api/triage/undo")):
+            out = request(base, method, path, None if method == "DELETE" else body({"status": "open", "assignee": None,
+                                                                                    "body": "x", "token": "t"}),
+                          m if method == "DELETE" else {**j, **m})
+            assert out[0] == 500, (method, path, out)
