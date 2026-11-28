@@ -185,8 +185,8 @@ function Menu({ cause, t, part, trigger }: { cause: CauseLite; t: Triage; part: 
 
 /**
   The control on a cause row (design §4.1): a ghost pill that reads the assignee, You, or Assign, and opens the
-  whole menu. Below md only the icon shows; the full label is always in aria-label. For someone who may only read,
-  the assignee's name, and no control. With nobody to assign to, it reads Triage.
+  whole menu. Below md only the icon shows, and in the Issues list below 1536 px too (QV-873); the full label is
+  always in aria-label. For someone who may only read, the assignee's name, and no control. With nobody to assign to, it reads Triage.
 */
 export function TriageControl({ cause, t, sample = false }: { cause: CauseLite; t: Triage; sample?: boolean }) {
   const ctx = useTriage();
@@ -198,7 +198,7 @@ export function TriageControl({ cause, t, sample = false }: { cause: CauseLite; 
     </Tooltip>
   );
   if (!ctx.canAct) return t.assignee
-    ? <span className="hidden max-w-[8rem] shrink-0 truncate px-2 text-small text-ink-2 md:inline">{personName(t.assignee, ctx.people)}</span>
+    ? <span data-row-label className="hidden max-w-[8rem] shrink-0 truncate px-2 text-small text-ink-2 md:inline">{personName(t.assignee, ctx.people)}</span>
     : null;
   const Icon = t.assignee ? UserRoundCheck : UserRound;
   const word = !t.assignee && !ctx.canAssign ? "Triage" : controlWord(t, ctx.people);

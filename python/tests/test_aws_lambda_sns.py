@@ -135,6 +135,87 @@ def test_a_subscription_arn_of_another_topic_is_not_recorded():
     assert "trailbeam.sns.subscription_arn" not in exporter.get_finished_spans()[0].attributes
 
 
+SUB_VECTORS = json.loads((Path(__file__).resolve().parents[2] / "contract" / "span-contract-vectors.json")
+                         .read_text("utf-8"))["sns"]["subscription_arns"]
+
+
+def sub_value(v):
+    return v["prefix"] + v["repeat"] * v["times"] if isinstance(v, dict) else v
+
+
+@pytest.mark.parametrize("case", SUB_VECTORS["cases"], ids=lambda c: c["name"])
+def test_the_subscription_arn_is_recorded_only_in_its_valid_form(case):
+    """Contract vectors, section 29.1 (QV-845): a long, control-character or other-topic EventSubscriptionArn is left
+    off both spans, and the delivery is still recorded; a valid one is kept verbatim."""
+    assert DOCS["Records"][0]["Sns"]["TopicArn"] == SUB_VECTORS["topic_arn"]
+    exporter = InMemorySpanExporter()
+    e = event()
+    e["Records"][0]["EventSubscriptionArn"] = sub_value(case["subscription_arn"])
+    wrapped(lambda e, c: None, exporter)(e, ctx())
+    spans = exporter.get_finished_spans()
+    assert [s.attributes["trailbeam.kind"] for s in spans] == ["sns.deliver", "sns.outcome"]
+    for s in spans:
+        assert s.attributes.get("trailbeam.sns.subscription_arn") == (
+            case["subscription_arn"] if case["valid"] else None)
+
+
+@pytest.mark.parametrize("case", SUB_VECTORS["cases"], ids=lambda c: c["name"])
+def test_the_server_applies_the_same_subscription_arn_rule(case):
+    from trailbeam.server import sns
+
+    sid = sns.subscription_id(SUB_VECTORS["topic_arn"], sub_value(case["subscription_arn"]))
+    assert (sid is not None) == case["valid"]
+
+
+def test_the_server_neither_keeps_nor_shows_an_invalid_subscription_arn():
+    """A span from a wrapper without the check (Node.js and Java before QV-865, or a hand-made one): the server drops
+    the attribute at ingest, keys the delivery by function (29.3), and shows no subscription_arn."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent / "server"))
+    from spans import SEC, T0, Consumer, to_proto
+    from trailbeam.server import queries
+    from trailbeam.server.db import SqliteStore
+    from trailbeam.server.otlp import decode
+
+    f = Consumer("log-stream")
+    sid = str(uuid.uuid4())
+    bad = "x\n\u0000<script>"
+    d = decode(to_proto([f.sns_deliver(T0, sid, "req-1", subscription=bad),
+                         f.sns_outcome(T0 + SEC, sid, "success", "req-1", subscription=bad)]).SerializeToString(),
+               "application/x-protobuf")
+    assert d.rejected == []
+    assert all("trailbeam.sns.subscription_arn" not in r["attributes"] for r in d.records)
+    s = SqliteStore(":memory:")
+    s.insert(d.records)
+    key = f"~aws.sns~arn:aws:sns:us-east-1:111122223333:orders-topic:orders-fn:{sid}"
+    t = queries.message(s, key, T0 + 3600 * SEC, 900)
+    [rcv] = [e for e in t["events"] if e["type"] == "received"]
+    assert "subscription_arn" not in rcv and t["state"] == "processed"
+
+
+def test_the_timeline_does_not_show_a_stored_invalid_subscription_arn():
+    """Rows stored before the ingest check: the timeline applies the rule again before showing the value."""
+    import sys
+    sys.path.insert(0, str(Path(__file__).parent / "server"))
+    from spans import SEC, T0, Consumer, to_proto
+    from trailbeam.server import queries
+    from trailbeam.server.db import SqliteStore
+    from trailbeam.server.otlp import decode
+
+    f = Consumer("log-stream")
+    sid = str(uuid.uuid4())
+    d = decode(to_proto([f.sns_deliver(T0, sid, "req-1", subscription=None)]).SerializeToString(),
+               "application/x-protobuf")
+    arn = "arn:aws:sns:us-east-1:111122223333:orders-topic"
+    for r in d.records:
+        r["attributes"]["trailbeam.sns.subscription_arn"] = arn + ":x\n<script>"
+    s = SqliteStore(":memory:")
+    s.insert(d.records)
+    t = queries.message(s, f"~aws.sns~{arn}:orders-fn:{sid}", T0 + 3600 * SEC, 900)
+    [rcv] = [e for e in t["events"] if e["type"] == "received"]
+    assert "subscription_arn" not in rcv
+
+
 def test_a_timeout_leaves_a_delivery_without_an_outcome():
     class Killed(BaseException):
         pass

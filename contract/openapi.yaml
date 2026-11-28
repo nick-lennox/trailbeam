@@ -5177,7 +5177,7 @@ components:
         x_delivery_count: {type: integer, description: 'RabbitMQ: the `x-delivery-count` header: failed returns, checked against `x-delivery-limit`.'}
         x_acquired_count: {type: integer, description: 'RabbitMQ: the `x-acquired-count` header: every earlier delivery.'}
         topic_arn: {type: [string, 'null'], description: 'An SNS delivery straight to a Lambda function (contract section 29): the topic. Its `receive_count` is null: SNS gives none.'}
-        subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`.'}
+        subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`, only when it is `<topic_arn>:<ID>` with an ID of 1 to 100 letters, digits and `-` (contract section 29.1).'}
         function: {type: string, description: 'An SNS delivery to a Lambda function: the function (`faas.name`) this message''s attempts are of (contract section 29.3). A Kinesis receive or outcome: the function whose attempt it is (span-contract-kinesis.md K7).'}
         stream_arn: {type: string, description: 'Kinesis (span-contract-kinesis.md K4): the record''s `eventSourceARN`. Its `receive_count` is null: Kinesis gives none.'}
         shard_id: {type: string, description: 'Kinesis: the shard, from the record''s `eventID`.'}

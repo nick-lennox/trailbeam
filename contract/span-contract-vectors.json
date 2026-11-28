@@ -627,6 +627,81 @@
     "publish_id_attribute": "trailbeam.publish_id",
     "max_attributes": 10,
     "max_message_bytes": 262144,
+    "subscription_arns": {
+      "description": "Section 29.1 (QV-845): which EventSubscriptionArn values a Lambda wrapper records as trailbeam.sns.subscription_arn, for an aws:sns record whose Sns.TopicArn is 'topic_arn'. 'valid' true: the value is recorded on both spans verbatim; false: neither span has the attribute, and the delivery is still recorded. A 'subscription_arn' written as {\"prefix\": p, \"repeat\": c, \"times\": n} stands for p followed by c repeated n times. The server applies the same rule (sns.subscription_id).",
+      "topic_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda",
+      "cases": [
+        {
+          "name": "AWS's sample event: <topic ARN>:<UUID>",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:21be56ed-a058-49f5-8c98-aedd2564c486",
+          "valid": true
+        },
+        {
+          "name": "an ID of 100 letters, digits and -",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "valid": true
+        },
+        {
+          "name": "upper-case ID",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:21BE56ED-A058-49F5-8C98-AEDD2564C486",
+          "valid": true
+        },
+        {
+          "name": "an ID of 101 characters",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "valid": false
+        },
+        {
+          "name": "a very long ID",
+          "subscription_arn": {
+            "prefix": "arn:aws:sns:us-east-1:123456789012:sns-lambda:",
+            "repeat": "A",
+            "times": 5000000
+          },
+          "valid": false
+        },
+        {
+          "name": "newline, NUL and markup",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:x\n\u0000<script>",
+          "valid": false
+        },
+        {
+          "name": "empty ID",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:",
+          "valid": false
+        },
+        {
+          "name": "a trailing newline",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:21be56ed-a058-49f5-8c98-aedd2564c486\n",
+          "valid": false
+        },
+        {
+          "name": "a : in the ID",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda:21be56ed-a058-49f5-8c98-aedd2564c486:extra",
+          "valid": false
+        },
+        {
+          "name": "another topic's subscription",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:other:21be56ed-a058-49f5-8c98-aedd2564c486",
+          "valid": false
+        },
+        {
+          "name": "the topic ARN without an ID",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda",
+          "valid": false
+        },
+        {
+          "name": "a prefix of the topic ARN: a topic whose name starts with this one's",
+          "subscription_arn": "arn:aws:sns:us-east-1:123456789012:sns-lambda-2:21be56ed-a058-49f5-8c98-aedd2564c486",
+          "valid": false
+        },
+        {
+          "name": "not a string",
+          "subscription_arn": 42,
+          "valid": false
+        }
+      ]
+    },
     "timestamps": [
       [
         "2021-02-16T21:41:19.978Z",

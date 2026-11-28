@@ -225,8 +225,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
             if sns_delivery:  # section 29: SNS invoked the function; the topic and subscription, no queue
                 a = sns_mod.attributes(r)
                 ev["topic_arn"] = a.get(sns_mod.TOPIC_ARN)
-                if isinstance(a.get(SUBSCRIPTION_ARN), str):
-                    ev["subscription_arn"] = a[SUBSCRIPTION_ARN]
+                if ev["topic_arn"] and sns_mod.subscription_id(ev["topic_arn"], a.get(SUBSCRIPTION_ARN)):
+                    ev["subscription_arn"] = a[SUBSCRIPTION_ARN]  # only <topic ARN>:<ID> (29.1, QV-845)
                 if r["faas_name"]:  # the function this delivery's attempts are of (QV-844)
                     ev["function"] = r["faas_name"]
             if stream_record:
