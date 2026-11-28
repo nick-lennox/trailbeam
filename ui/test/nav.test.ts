@@ -69,6 +69,22 @@ test("without queues the Sidebar has no Queues section, and with none yet it say
   assert.match(html(h(Sidebar, { groups: items, queues: [] })), /None yet\. A queue appears when a service reports a call on it\./);
 });
 
+test("below 768 px the Sidebar is a drawer behind a menu button, and the frame turns into a column (QV-797)", () => {
+  const out = html(h(NavProvider, { nav: { path: "/overview" } }, h(Sidebar, { groups: items })));
+  // the phone's bar: the menu button, which names the drawer it opens, then the wordmark; hidden from 768 px
+  assert.match(out, /<div data-app-sidebar="" class="[^"]*md:hidden[^"]*"><button type="button" aria-label="Open the menu" aria-expanded="false" aria-controls="app-sidebar"/);
+  // the sidebar itself: off the screen and out of the tab order on a phone until opened, in place from 768 px
+  const aside = out.match(/<aside [^>]*>/)![0];
+  assert.match(aside, /id="app-sidebar"/);
+  for (const c of ["fixed", "invisible", "-translate-x-full", "md:sticky", "md:visible", "md:translate-x-0", "md:w-60"]) assert.match(aside, new RegExp(`[" ]${c.replace(/[-[\]]/g, "\\$&")}[" ]`), c);
+  assert.match(out, /aria-label="Close the menu" class="[^"]*md:hidden/);
+  // no shade until it opens
+  assert.doesNotMatch(out, /bg-black\/50/);
+  // the frame is the host's, so the rule that stacks the bar above the page is the design system's
+  const tokens = readFileSync(new URL("../src/design/tokens.css", import.meta.url), "utf8");
+  assert.match(tokens, /@media \(width < 48rem\) \{ \[data-app-theme\]:has\(> \[data-app-sidebar\]\) \{ flex-direction: column; \} \}/);
+});
+
 test("the shell's items are its header's: People for admins, Tokens for anyone signed in, Settings for admins", () => {
   const labels = (g: ReturnType<typeof shellItems>) => g.map((x) => x.map((i) => i.label));
   assert.deepEqual(labels(shellItems(null, "/")), [["Overview", "Event explorer", "Messages", "Duplicates", "Issues", "Tenants"]]);

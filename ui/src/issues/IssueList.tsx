@@ -31,7 +31,11 @@ import type { Row } from "./rows.ts";
 type View = Row & { n: number; here: Tally; cells: Tally[]; isNew: boolean };
 
 const defaultHref = (id: string) => `/issues/${encodeURIComponent(id)}`;
-const COLS = "grid-cols-[minmax(12.5rem,1fr)_8.5rem_4.5rem_minmax(8rem,0.55fr)_4.75rem_4.75rem]";
+/* The columns from 768 px. On a phone (QV-797) a row is one column: the issue, and its messages under it;
+   the receives, the bars and the times wait for a wider screen, and so does the header that sorts by them.
+   The list comes before the filters there, so the issues are the first thing under the chart. */
+const COLS = "md:grid-cols-[minmax(12.5rem,1fr)_8.5rem_4.5rem_minmax(8rem,0.55fr)_4.75rem_4.75rem]";
+const WIDE = "max-md:hidden";
 const ROW_BARS = 40; // the most bars a row draws
 const zero = (): Tally => ({ dlq: 0, open: 0, done: 0 });
 const total = (c: Tally) => c.dlq + c.open + c.done;
@@ -196,10 +200,10 @@ export function IssueList({ rows, now, filters, filterName, emptyText, tags = {}
           </div>
 
           <section aria-label="Failing messages over time">
-            <div className="mb-1 flex h-6 items-center justify-between gap-3 text-xs text-ink-3">
+            <div className="mb-1 flex min-h-6 items-center justify-between gap-3 text-xs text-ink-3">
               <span>Failing messages per {b.label}, by when each was last seen</span>
               <Menu width="w-44" button={(open, flip) => (
-                <button type="button" onClick={flip} aria-expanded={open} aria-haspopup="menu" className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-line-strong px-2 py-0.5 text-xs font-medium text-ink-2 hover:border-ink-3 hover:text-ink">
+                <button type="button" onClick={flip} aria-expanded={open} aria-haspopup="menu" className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-md border border-line-strong px-2 py-0.5 text-xs font-medium whitespace-nowrap text-ink-2 hover:border-ink-3 hover:text-ink">
                   <span className="font-normal text-ink-3">Split by</span> {g.label} <ChevronDown size={12} className="text-ink-3" />
                 </button>
               )}>
@@ -264,26 +268,26 @@ export function IssueList({ rows, now, filters, filterName, emptyText, tags = {}
           </aside>
 
           {/* ── 4. one row per issue ── */}
-          <section className="flex min-w-0 flex-col bg-canvas" aria-label={`${filterName} issues`}>
+          <section className="flex min-w-0 flex-col bg-canvas max-md:order-first max-md:border-b max-md:border-line" aria-label={`${filterName} issues`}>
             <div className="min-w-0 flex-1 overflow-x-auto">
-              <div className={`grid min-w-[800px] ${COLS} h-[33px] items-center gap-x-3 border-b border-line bg-surface pr-[var(--row-actions)] pl-4 text-xs font-medium text-ink-3`}>
+              <div className={`grid md:min-w-[800px] ${COLS} h-[33px] max-md:hidden items-center gap-x-3 border-b border-line bg-surface pr-[var(--row-actions)] pl-4 text-xs font-medium text-ink-3`}>
                 {th("worst", "Issue")}{th("count", "Messages")}{th("receives", "Receives")}
                 <span className="flex justify-between font-mono text-micro font-normal tabular-nums"><span className="sr-only">Failing messages from </span><span className="whitespace-nowrap">{clock(time.from)}</span><span className="whitespace-nowrap">{time.preset ? <span className="font-sans">Now</span> : clock(time.to)}</span></span>
                 {th("first", "First seen", "justify-self-end")}{th("recent", "Last seen", "justify-self-end")}
               </div>
               {shown.length ? (
-                <ul className="min-w-[800px]">
+                <ul className="md:min-w-[800px]">
                   {shown.map((v) => {
                     const stand = parts({ count: v.n, inDlq: v.here.dlq, notFinished: v.here.open });
                     const atMax = v.maxReceiveCount !== null && v.maxReceives >= v.maxReceiveCount;
                     const cells = Array.from({ length: Math.ceil(b.n / merge) }, (_, i) => v.cells.slice(i * merge, (i + 1) * merge).reduce((a, c) => ({ dlq: a.dlq + c.dlq, open: a.open + c.open, done: a.done + c.done }), zero()));
                     return (
                       <li key={v.id} className="group flex items-center border-b border-line hover:bg-sunken/60">
-                        <UiLink href={hrefs[v.id] ?? issueHref(v.id)} className={`grid min-w-0 flex-1 ${COLS} items-center gap-x-3 py-2 pl-4`}>
+                        <UiLink href={hrefs[v.id] ?? issueHref(v.id)} className={`grid min-w-0 flex-1 ${COLS} items-center gap-x-3 gap-y-1 py-2 pl-4 max-md:pr-2`}>
                           <span className="min-w-0">
                             <span className="flex items-center gap-2">
                               <Mark tone={v.status === "resolved" ? "good" : severity(v)} />
-                              <span className={`truncate text-[13px] font-medium ${v.status === "open" ? "text-ink" : "text-ink-2"}`}>{v.title}</span>
+                              <span className={`text-[13px] font-medium max-md:line-clamp-2 md:truncate ${v.status === "open" ? "text-ink" : "text-ink-2"}`}>{v.title}</span>
                             </span>
                             <span className="mt-1 flex items-center gap-1.5 pl-4 text-xs text-ink-3">
                               {tags[v.id]}
@@ -294,14 +298,14 @@ export function IssueList({ rows, now, filters, filterName, emptyText, tags = {}
                               </span>
                             </span>
                           </span>
-                          <span className="min-w-0 truncate text-xs text-ink-3">
+                          <span className="min-w-0 truncate text-xs text-ink-3 max-md:pl-4">
                             <span className="mr-2 font-mono text-[13px] font-medium tabular-nums text-ink">{v.n}</span>
                             {stand.map((p, i) => <span key={p.key}>{i > 0 && ", "}{stand.length > 1 ? `${p.n} ` : v.n > 1 ? "all " : ""}{p.short}</span>)}
                           </span>
-                          <span className={`font-mono text-[13px] tabular-nums ${atMax ? "text-critical-text" : "text-ink-2"}`}>{v.maxReceiveCount !== null ? `${v.maxReceives} of ${v.maxReceiveCount}` : v.maxReceives}</span>
-                          <RowBars cells={cells} at={at} onAt={setAt} label={cellLabel} />
-                          <span className="text-right text-xs whitespace-nowrap text-ink-2">{ago(v.firstSeen, now)}</span>
-                          <span className="text-right text-xs whitespace-nowrap text-ink-2">{ago(v.lastSeen, now)}</span>
+                          <span className={`${WIDE} font-mono text-[13px] tabular-nums ${atMax ? "text-critical-text" : "text-ink-2"}`}>{v.maxReceiveCount !== null ? `${v.maxReceives} of ${v.maxReceiveCount}` : v.maxReceives}</span>
+                          <span className={WIDE}><RowBars cells={cells} at={at} onAt={setAt} label={cellLabel} /></span>
+                          <span className={`${WIDE} text-right text-xs whitespace-nowrap text-ink-2`}>{ago(v.firstSeen, now)}</span>
+                          <span className={`${WIDE} text-right text-xs whitespace-nowrap text-ink-2`}>{ago(v.lastSeen, now)}</span>
                         </UiLink>
                         <div className="flex w-[var(--row-actions)] shrink-0 items-center justify-end pr-2">{actions[v.id]}</div>
                       </li>

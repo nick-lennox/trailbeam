@@ -224,6 +224,9 @@
   background-attachment: fixed;
 }
 :root:has([data-app-theme="night"]) { background: #0a0c22; color-scheme: dark; }
+/* Below 768 px the Sidebar is a bar across the top with a drawer (QV-797), so the app's frame, a row of the
+   sidebar and the page, turns into a column: the bar above the page. */
+@media (width < 48rem) { [data-app-theme]:has(> [data-app-sidebar]) { flex-direction: column; } }
 [data-app-theme="night"] ::selection { background: rgb(179 171 243 / 0.35); color: var(--color-ink); }
 
 /* ── The app by day ───────────────────────────────────────────────
