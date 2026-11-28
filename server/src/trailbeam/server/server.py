@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import logging
 import select
 import socket
@@ -40,6 +41,7 @@ log = logging.getLogger("trailbeam.server")
 _UNSET = object()  # App.api: no route given
 
 MAX_BODY = 32 * 1024 * 1024  # bytes, after decompression
+_TRACE_ID = re.compile(r"[0-9a-fA-F]{32}")  # a trace ID as OpenTelemetry writes it (/api/trace-messages)
 DEFAULT_WINDOW_S = 86_400  # the time window of the Tenants page and the searches, unless given
 STUCK_COUNT_CAP = 1000  # trailbeam_stuck_messages counts up to this many
 DEAD_LETTER_WINDOW_S = 900  # trailbeam_dead_lettered_messages_recent: moves in the last 15 minutes
@@ -144,7 +146,8 @@ class App:
             "health": self.health, "stats": self.stats_counts, "messages": self.messages, "duplicates": self.duplicates,
             "stuck": self.stuck, "causes": self.causes, "events": self.events, "tenants": self.tenants, "probes": self.probes,
             "me": self.me, "users": self._not_a_route, "tokens": self._not_a_route,
-            "queues": self.queues, "flows": self.flows, "timeline-events": self.timeline_events}
+            "queues": self.queues, "flows": self.flows, "timeline-events": self.timeline_events,
+            "trace-messages": self.trace_messages}
         # /api/alerts (alerts_api.py): rules, channels and alert state; None (404) while the alert check is off
         self.alerts: alerts_api.AlertsApi | None = alerts_api.for_app(self) if alerts == "auto" else alerts
         # /api/dashboards (dashboards_api.py): dashboards, widgets and their measures; None (404) while
@@ -653,6 +656,21 @@ class App:
                     "from_ms": from_ms, "to_ms": to_ms}
         # the server's Lambda timeout, not a lambda_timeout_s parameter: it doesn't change what the page counts
         return queries.tenants(self.db, now, self.lambda_timeout_s, from_ms, to_ms, self.max_receive_counts)
+
+    def trace_messages(self, q: dict, rest: list[str]) -> dict:
+        """``/api/trace-messages?trace_id=``: the messages with a span in the trace, ended in [from_ms, to_ms] or
+        the last ``since_s`` seconds (default a day), most recently active first: what the top bar's search
+        opens for a trace ID (QV-815). The trace ID is 32 hex digits, any case; without one the list is empty."""
+        if rest:
+            raise ApiError(404, "no such endpoint")
+        from_ms, to_ms = self._window(q)
+        limit = _int(q, "limit", 20, 1, 100)
+        raw = q.get("trace_id", "").strip()
+        if raw and not _TRACE_ID.fullmatch(raw):
+            raise ApiError(400, "trace_id must be 32 hex digits, as OpenTelemetry writes a trace ID")
+        found = self.db.trace_messages(raw.lower(), from_ms * 1_000_000, (to_ms + 1) * 1_000_000, limit) if raw else []
+        return {"trace_id": raw.lower() or None, "from_ms": from_ms, "to_ms": to_ms,
+                "messages": [{"message_id": m, "last_seen_ms": ns // 1_000_000} for m, ns in found]}
 
     def queues(self, q: dict, rest: list[str], who: access_mod.Who = access_mod.NOBODY) -> dict:
         """``/api/queues/{queue}/series``: the queue page's charts (QV-360 design 4.3, 9), per bucket of ``step_s``

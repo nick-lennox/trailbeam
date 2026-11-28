@@ -204,6 +204,27 @@ def test_tenants_match_the_shared_expected_outputs(new_store):
         assert queries.find_tenants(s, case["text"]) == case["tenants"], case["text"]
 
 
+def test_trace_messages(new_store):
+    """QV-815: the messages with a span of a trace in the window, newest first, then by ID; a span's time is
+    its end."""
+    trace, other = bytes.fromhex("4bf92f3577b34da6a3ce929d0e0e4736"), bytes.fromhex("00f067aa0ba902b7a3ce929d0e0e4736")
+    p, w = cases.Consumer(client_id="p"), cases.Consumer(client_id="w")
+    t, sec = cases.T0, cases.SEC
+    s = new_store()
+    for x in ([p.send(t, "m-a", trace_id=trace), p.send(t + sec, "m-b", trace_id=trace),
+               p.send(t + sec, "m-0", trace_id=trace), p.send(t, "m-c", trace_id=other)],
+              [w.receive(t + 5 * sec, "m-a", "rh-a", trace_id=trace)]):
+        s.insert(decode(cases.to_proto(x).SerializeToString(), "application/x-protobuf").records)
+    h = trace.hex()
+    assert s.trace_messages(h, t, t + 60 * sec, 10) == [("m-a", t + 5 * sec), ("m-0", t + sec), ("m-b", t + sec)]
+    assert s.trace_messages(h, t, t + 60 * sec, 2) == [("m-a", t + 5 * sec), ("m-0", t + sec)]
+    # [from, to): only the spans that ended in it, and a message's newest of those
+    assert s.trace_messages(h, t, t + 5 * sec, 10) == [("m-0", t + sec), ("m-b", t + sec), ("m-a", t)]
+    assert s.trace_messages(h, t + 2 * sec, t + 60 * sec, 10) == [("m-a", t + 5 * sec)]
+    assert s.trace_messages(other.hex(), t, t + 60 * sec, 10) == [("m-c", t)]
+    assert s.trace_messages("ab" * 16, t, t + 60 * sec, 10) == []
+
+
 @pytest.mark.parametrize("case", BODY_VIEWS["cases"], ids=lambda c: c["name"])
 def test_body_views_match_the_shared_expected_outputs(new_store, case):
     s = new_store(frozenset(case["store_bodies"]))

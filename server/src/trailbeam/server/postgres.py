@@ -1938,6 +1938,20 @@ class PostgresStore(Store):
                 page = sorted(page + got, key=key, reverse=True)[:limit]
         return page
 
+    def trace_messages(self, trace_id: str, from_ns: int, to_ns: int, limit: int) -> list[tuple[str, int]]:
+        """As SqliteStore.trace_messages: each place's range of spans_identity, a batch of places a statement. A
+        span is in its own time's place or a later one (step_rows), so only the places from the window's first
+        bucket on; a message's spans can be in several places, so its newest is the largest of theirs."""
+        branch = ("SELECT s.mid, MAX(s.time_ns) AS last_ns FROM spans s WHERE {p} AND s.time_ns >= %s "
+                  "AND s.time_ns < %s AND s.trace_id = %s AND s.mid IS NOT NULL GROUP BY s.mid")
+        newest: dict[str, int] = {}
+        with self._reading() as c:
+            for batch in self._batches(self._places_from(c, from_ns)):
+                q, qp = _each(batch, branch, [from_ns, to_ns, trace_id], "s")
+                for r in c.execute(q, qp).fetchall():
+                    newest[r["mid"]] = max(newest.get(r["mid"], r["last_ns"]), r["last_ns"])
+        return sorted(newest.items(), key=lambda m: (-m[1], m[0]))[:limit]
+
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:
         """As SqliteStore.step_counts: step_rollup for the hours events.hour_split says, plus or minus the spans of the

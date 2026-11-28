@@ -628,6 +628,14 @@ class SqliteStore(Store):
                           "ORDER BY time_ns DESC, trace_id DESC, span_id DESC LIMIT ?",
                           (from_ns, to_ns, *p, limit))
 
+    def trace_messages(self, trace_id: str, from_ns: int, to_ns: int, limit: int) -> list[tuple[str, int]]:
+        # a range of spans_identity (time_ns, trace_id, span_id): the trace test reads the index, the table only
+        # for a match's mid
+        rows = self.query("SELECT mid, MAX(time_ns) AS last_ns FROM spans INDEXED BY spans_identity "
+                          "WHERE time_ns >= ? AND time_ns < ? AND trace_id = ? AND mid IS NOT NULL "
+                          "GROUP BY mid ORDER BY last_ns DESC, mid LIMIT ?", (from_ns, to_ns, trace_id, limit))
+        return [(r["mid"], r["last_ns"]) for r in rows]
+
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:
         """The hours events.hour_split says from step_rollup when the buckets are whole hours, plus or minus the spans
