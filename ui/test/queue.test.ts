@@ -194,6 +194,13 @@ test("hosted, AWS read: settings from SQS, the Now row's AWS figures, the CloudW
   assert.doesNotMatch(html, /What Trailbeam can’t see here/);
 });
 
+test("Senders and Consumers: a wide Consumers table sits beside Senders only when the row is 80rem wide; Receives alone, from xl (QV-799)", () => {
+  const wide = render({ data: { ...selfHosted(), consumers: [{ name: "orders-worker", kind: "service", receives: 9104, handled: 8880, failed: 224, p95HandlerMs: 2800, versions: [], lastMs: NOW }] } });
+  assert.match(wide, /class="@container"><div class="grid items-start gap-3 @\[80rem\]:grid-cols-/);
+  const narrow = render({ data: selfHosted() });
+  assert.match(narrow, /class="@container"><div class="grid items-start gap-3 xl:grid-cols-/);
+});
+
 test("afterCloudWatch: the host's section sits between the CloudWatch band and the tables; unset, nothing is drawn", () => {
   const d: QueuePageData = { ...selfHosted(), configured: null, health: null, noHealth: "No verdict without AWS", aws: { status: "no_account", detail: null, readAt: null, settings: null, series: null, errors: [] } };
   const slot = createElement("section", { "data-slot": "now" }, "In orders now");
