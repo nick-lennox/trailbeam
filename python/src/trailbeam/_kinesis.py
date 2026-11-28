@@ -128,12 +128,18 @@ def _data_bytes(data: Any) -> Optional[bytes]:
     return None  # a file-like object: not read
 
 
+# K3: a PutRecords call gets spans for its first 500 entries only, the most Kinesis takes in one call: a longer one is
+# rejected whole, and one span per entry would flood the exporter's queue.
+MAX_PUT_ENTRIES = 500
+
+
 def put_record_attrs(config: _capture.Config, operation: str, params: Any, result: Any,
                      call_error: Optional[str]) -> list[dict]:
     """K3: the attributes of one ``trailbeam put_record`` per entry of a PutRecord or PutRecords request, in entry
     order, each with ``messaging.destination.name``. ``call_error``: the call failed as a whole, and every entry with
     it. An entry Kinesis accepted carries its shard ID and sequence number; a failed one its error code and no key.
-    Nothing is emitted for a request without a valid stream name or ARN."""
+    Nothing is emitted for a request without a valid stream name or ARN. Only the first ``MAX_PUT_ENTRIES`` entries
+    get spans, each with ``trailbeam.kinesis.entries_dropped`` when the request has more."""
     if not isinstance(params, Mapping):
         return []
     stream, arn = _stream(params)
@@ -149,8 +155,9 @@ def put_record_attrs(config: _capture.Config, operation: str, params: Any, resul
             results = result.get("Records") if isinstance(result, Mapping) else None
             if not isinstance(results, list):
                 return []
+    dropped = max(0, len(entries) - MAX_PUT_ENTRIES)
     out = []
-    for i, entry in enumerate(entries):
+    for i, entry in enumerate(entries[:MAX_PUT_ENTRIES]):
         if not isinstance(entry, Mapping):
             continue
         if results is not None and (i >= len(results) or not isinstance(results[i], Mapping)):
@@ -160,6 +167,8 @@ def put_record_attrs(config: _capture.Config, operation: str, params: Any, resul
             a["trailbeam.kinesis.stream_arn"] = arn
         if operation == "PutRecords":
             a["trailbeam.kinesis.entry_index"] = i
+        if dropped:
+            a["trailbeam.kinesis.entries_dropped"] = dropped
         if call_error is not None:
             a["trailbeam.result"], a["trailbeam.error_code"] = "failed", call_error
         else:

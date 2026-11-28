@@ -68,7 +68,7 @@ KNOWN_TRAILBEAM_ATTRIBUTES = {
     # span-contract-kinesis.md K2 to K6
     "trailbeam.kinesis.stream_arn", "trailbeam.kinesis.shard_id", "trailbeam.kinesis.sequence_number",
     "trailbeam.kinesis.arrival_timestamp_ms", "trailbeam.kinesis.retry", "trailbeam.kinesis.partition_key",
-    "trailbeam.kinesis.entry_index",
+    "trailbeam.kinesis.entry_index", "trailbeam.kinesis.entries_dropped",
 }
 
 # Section 4.2: system attributes the client hooks must ask for. ElasticMQ returns these three on every

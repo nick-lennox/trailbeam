@@ -226,6 +226,9 @@ class KinesisTest {
         for (JsonNode e : req.get("Records")) {
           entries.add(PutRecordsRequestEntry.builder().data(data(e)).partitionKey(e.get("PartitionKey").asText()).build());
         }
+        if (c.has("records_repeat")) {
+          entries = new ArrayList<>(Collections.nCopies(c.get("records_repeat").asInt(), entries.get(0)));
+        }
         PutRecordsRequest r = PutRecordsRequest.builder().streamName(req.get("StreamName").asText()).records(entries).build();
         call = () -> client.putRecords(r);
       }
@@ -242,13 +245,22 @@ class KinesisTest {
     }
     List<SpanData> got = named(spans, "trailbeam put_record");
     assertEquals(spans.getFinishedSpanItems().size(), got.size());
-    assertEquals(c.get("spans").size(), got.size(), got.toString());
+    int count = c.has("span_count") ? c.get("span_count").asInt() : c.get("spans").size();
+    assertEquals(count, got.size(), got.size() > 3 ? got.subList(0, 3).toString() : got.toString());
     for (int i = 0; i < got.size(); i++) {
       Map<String, Object> a = attrs(got.get(i));
-      JsonNode want = c.get("spans").get(i);
-      for (Iterator<Map.Entry<String, JsonNode>> it = want.fields(); it.hasNext(); ) {
-        Map.Entry<String, JsonNode> w = it.next();
-        assertEquals(plain(w.getValue()), a.get(w.getKey()), w.getKey());
+      List<JsonNode> wants = new ArrayList<>();
+      if (i < c.get("spans").size()) {
+        wants.add(c.get("spans").get(i));
+      }
+      if (c.has("every_span")) {
+        wants.add(c.get("every_span"));
+      }
+      for (JsonNode want : wants) {
+        for (Iterator<Map.Entry<String, JsonNode>> it = want.fields(); it.hasNext(); ) {
+          Map.Entry<String, JsonNode> w = it.next();
+          assertEquals(plain(w.getValue()), a.get(w.getKey()), w.getKey());
+        }
       }
       for (JsonNode k : put.get("present")) {
         assertTrue(a.containsKey(k.asText()), k.asText());
@@ -272,6 +284,28 @@ class KinesisTest {
       client.listStreams();
     }
     assertEquals(Collections.emptyList(), spans.getFinishedSpanItems());
+  }
+
+  @Test
+  void aPutRecordsCallGetsSpansForItsFirst500EntriesOnlyAndReadsNoDataWithCaptureOff() {
+    // K3: Kinesis rejects a call of more than 500 entries whole; one span per entry would flood the exporter
+    List<Kinesis.Entry> entries = new ArrayList<>();
+    for (int i = 0; i < Kinesis.MAX_PUT_ENTRIES; i++) {
+      entries.add(new Kinesis.Entry(1, () -> {
+        throw new AssertionError("data copied with capture off");
+      }));
+    }
+    List<Map<String, Object>> got = Kinesis.putRecordAttrs(Capture.Config.off(), "PutRecords",
+        new String[] {"orders", null}, entries, 100000, null, "ValidationException");
+    assertEquals(500, got.size());
+    for (int i = 0; i < got.size(); i++) {
+      assertEquals((long) i, got.get(i).get("trailbeam.kinesis.entry_index"));
+      assertEquals(99500L, got.get(i).get("trailbeam.kinesis.entries_dropped"));
+      assertEquals(1L, got.get(i).get("messaging.message.body.size"));
+    }
+    List<Map<String, Object>> exact = Kinesis.putRecordAttrs(Capture.Config.off(), "PutRecords",
+        new String[] {"orders", null}, entries, 500, null, "ValidationException");
+    assertFalse(exact.get(0).containsKey("trailbeam.kinesis.entries_dropped"));
   }
 
   @Test

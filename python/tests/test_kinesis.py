@@ -62,6 +62,9 @@ def _request(case):
         req["Data"] = base64.b64decode(req.pop("data_b64"))
     for r in req.get("Records") or []:
         r["Data"] = r["Data"].encode()
+    if "records_repeat" in case:
+        [entry] = req["Records"]
+        req["Records"] = [copy.deepcopy(entry) for _ in range(case["records_repeat"])]
     if isinstance(req.get("Data"), str):
         req["Data"] = req["Data"].encode()
     return req
@@ -80,12 +83,15 @@ def test_put_record_vectors(hooks, case):
     h.response_hook(span, "kinesis", case["operation"], result)
     assert params == before  # the request is never changed
     got = spans()
-    assert len(got) == len(case["spans"]), [dict(s.attributes) for s in got]
+    assert len(got) == case.get("span_count", len(case["spans"])), [dict(s.attributes) for s in got]
     present, absent = VECTORS["put_record"]["present"], VECTORS["put_record"]["absent"]
-    for s, want in zip(got, case["spans"]):
+    every = case.get("every_span", {})
+    for i, s in enumerate(got):
+        want = case["spans"][i] if i < len(case["spans"]) else {}
         assert s.name == "trailbeam put_record"
         a = dict(s.attributes)
         assert {k: a.get(k) for k in want} == want
+        assert {k: a.get(k) for k in every} == every
         assert set(present) <= set(a)
         capture_on = "capture" in case
         assert not {k for k in absent if not (capture_on and k == "trailbeam.body")} & set(a)
@@ -93,6 +99,23 @@ def test_put_record_vectors(hooks, case):
         assert "trailbeam.kinesis.partition_key" not in a  # K6: never exported
         if not capture_on:  # K6: the data stays in the process
             assert "trailbeam.body" not in a
+
+
+def test_a_put_records_call_gets_spans_for_its_first_500_entries_only():
+    # K3: Kinesis rejects a call of more than 500 entries whole; one span per entry would flood the exporter
+    params = {"StreamName": "orders", "Records": [{"Data": b"x", "PartitionKey": "k"}] * 100000}
+    got = _kinesis.put_record_attrs(_capture.Config(), "PutRecords", params, None, "ValidationException")
+    assert len(got) == _kinesis.MAX_PUT_ENTRIES == 500
+    assert [a["trailbeam.kinesis.entry_index"] for a in got] == list(range(500))
+    assert {a["trailbeam.kinesis.entries_dropped"] for a in got} == {99500}
+    # an emulator that answers more than 500 entries gets no more spans either
+    ok = {"ShardId": "shardId-000000000000", "SequenceNumber": "1"}
+    got = _kinesis.put_record_attrs(_capture.Config(), "PutRecords", {"StreamName": "orders", "Records": [{}] * 501},
+                                    {"Records": [ok] * 501}, None)
+    assert len(got) == 500 and got[0]["trailbeam.kinesis.entries_dropped"] == 1
+    got = _kinesis.put_record_attrs(_capture.Config(), "PutRecords", {"StreamName": "orders", "Records": [{}] * 500},
+                                    {"Records": [ok] * 500}, None)
+    assert len(got) == 500 and "trailbeam.kinesis.entries_dropped" not in got[0]
 
 
 def test_a_call_that_raised_fails_every_entry_with_the_exception_type(hooks):
