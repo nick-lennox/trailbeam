@@ -270,6 +270,12 @@ def test_alert_needs():
     assert (n["events"], n["queues"], n["inQueue"], n["rules"], n["metrics"]) == (
         False, True, True, 3, ["deleted", "oldestS", "sent"])
     assert n["queuesOf"](["orders", "orders-dlq", "billing", "email"]) == ["orders", "orders-dlq", "billing", "email"]
+    # null, NaN or a string sets no limit, as tone_of has it (QV-661): not a rule, nothing to read for it
+    n = needs(_w("dead_lettered", {"warn": None}), _w("processing_errors", {"crit": None, "below": True}),
+              _w("oldest_age", {"warn": float("nan"), "crit": "60"}), _w("sent", "warn"))
+    assert (n["events"], n["queues"], n["rules"]) == (False, False, 0)
+    assert not run.has_rule({"def": {"widgets": [_w("dead_lettered", {"warn": None, "crit": None})]}})
+    assert run.has_rule({"def": {"widgets": [_w("dead_lettered", {"warn": None, "crit": 0})]}})
     n = needs(_w("visibility_headroom", {"warn": 80}, filter_="queue:billing"))
     assert (n["events"], n["sinceMs"], n["queues"]) == (True, H, True)
     assert n["queuesOf"](["orders", "billing"]) == ["billing"]

@@ -42,6 +42,16 @@ TONE = [
     ("below: at warn is not under", 10, {"warn": 10, "crit": 5, "below": True}),
     ("below: over both", 50, {"warn": 10, "crit": 5, "below": True}),
     ("below false is above", 50, {"warn": 10, "below": False}),
+    # a limit is a finite number; anything else sets no limit (QV-661). NaN can't be written in JSON, so its cases are in
+    # each engine's own tests (test_alerts.py, the app's test/alerts.test.ts)
+    ("warn null, crit set: null is no limit", 5, {"warn": None, "crit": 10}),
+    ("warn null, crit set, over crit", 11, {"warn": None, "crit": 10}),
+    ("crit null, over warn", 7, {"warn": 5, "crit": None}),
+    ("warn null only: no rule", 5, {"warn": None}),
+    ("both null: no rule", 5, {"warn": None, "crit": None}),
+    ("crit null, below: no rule", -1, {"crit": None, "below": True}),
+    ("a string limit is no limit", 7, {"warn": "5", "crit": 10}),
+    ("true is no limit", 5, {"crit": True}),
 ]
 
 
