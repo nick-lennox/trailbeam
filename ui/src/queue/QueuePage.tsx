@@ -581,8 +581,13 @@ function Tables({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
       {cCols.last && <td className={`${TD} pr-4 text-right`}>{when(c.lastMs)}</td>}
     </tr>
   );
+  /* With Handled, Failed, p95 and Last receive the Consumers table needs about 720 px. Side by side at xl its panel
+     gets 1.6 / 2.6 of the row, under 700 px in a 1440 px window, and Last receive went under the panel's edge (QV-799).
+     So a wide table sits beside Senders only when the row itself is 80rem wide (Consumers about 780 px), and under it
+     otherwise. The row's width, not the window's, decides, since the hosted and self-hosted shells have different sidebars. */
+  const grid = cSpan > 4 ? "@[80rem]:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]" : "xl:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]";
   return (
-    <div className="grid items-start gap-3 xl:grid-cols-[minmax(0,1fr)_minmax(0,1.6fr)]">
+    <div className="@container"><div className={`grid items-start gap-3 ${grid}`}>
       <Panel title="Senders" id="senders">
         <div className="overflow-x-auto border-t border-line">
           <table className="w-full text-sm">
@@ -631,7 +636,7 @@ function Tables({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
         </div>
         {more(consumers.length, moreC, setMoreC)}
       </Panel>
-    </div>
+    </div></div>
   );
 }
 
