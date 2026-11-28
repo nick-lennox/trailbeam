@@ -54,6 +54,11 @@ test("the pills always carry an icon and a label", () => {
     assert.match(out.replace(/<[^>]+>/g, ""), /\w/);
   }
   assert.equal(stateLook({ state: "x", in_dead_letter_queue: true, deliveries: 2 }).label, "In the DLQ");
+  assert.equal(stateLook({ state: "processing", in_dead_letter_queue: true, deliveries: 2 }).label, "In the DLQ");
+  // deleted or purged from its DLQ (QV-795): no longer "In the DLQ", and the move still said
+  assert.equal(stateLook({ state: "deleted", in_dead_letter_queue: true, deliveries: 2 }).label, "Deleted from the DLQ");
+  assert.equal(stateLook({ state: "deleted_inferred", in_dead_letter_queue: true, deliveries: 2 }).label, "Deleted from the DLQ by Lambda");
+  assert.equal(stateLook({ state: "purged", in_dead_letter_queue: true, deliveries: 2 }).label, "Purged from the DLQ");
   assert.equal(stateLook({ state: "pending", in_dead_letter_queue: false, deliveries: 0 }).label, "Not received");
   assert.equal(stateLook({ state: "pending", in_dead_letter_queue: false, deliveries: 2 }).label, "Not deleted");
   assert.equal(purgeText({ purge: { status: "possibly_purged", start: "2026-11-27T12:00:09.000Z" } }), "Possibly purged: a PurgeQueue call ran at 12:00:09.000 UTC");

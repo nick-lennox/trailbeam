@@ -10,6 +10,7 @@
     queue-live.ts  a queue's figures, and its health from them
     aws.ts         what AWS says about a queue (settings, CloudWatch, triggers) and the figures from it
     in-queue.ts    "In ‹queue› now": the messages in a queue now, from either backend
+    dlq.ts         whether a message is still in its dead-letter queue, or was deleted or purged from it
     timerange.ts   one configurable time range per page: presets, typed ranges, ranges in links
     query.ts       the Event explorer's query language
     triage.ts      triage on a cause: the state a stored row is in now, which row a cause shows, filters, words
@@ -28,6 +29,7 @@ export * from "./overview.ts";
 export * from "./queue-live.ts";
 export * from "./aws.ts";
 export * from "./in-queue.ts";
+export * from "./dlq.ts";
 export * from "./timerange.ts";
 export * from "./query.ts";
 export * from "./format.ts";

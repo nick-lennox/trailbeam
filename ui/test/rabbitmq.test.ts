@@ -87,7 +87,7 @@ test("the steps are named as RabbitMQ names them: published, routed, delivered, 
 test("the headline and the state pill say what happened in RabbitMQ's terms", () => {
   assert.equal(answerFor(byId("m-happy")), "Delivered once by orders-worker and acked.");
   assert.equal(answerFor(byId("m-requeue")), "Returned to the queue after delivery 1 (requeued by the consumer), delivered again by orders-worker and acked.");
-  assert.match(answerFor(byId("m-reject")), /^Dead-lettered to orders\.dlq after 1 delivery on orders\.$/);
+  assert.match(answerFor(byId("m-reject")), /^Dead-lettered to orders\.dlq after 1 delivery on orders\. Then delivered from it and acked\.$/);
   assert.match(answerFor(byId("m-noroute")), /no queue took it: the broker returned it to the publisher with basic\.return\.$/);
   assert.match(answerFor(byId("m-stuck")), /^Delivered 1 time by orders-worker\. No ack seen yet\.$/);
   assert.match(answerFor(byId("m-retry")), /^Published 2 times under one message ID/);
@@ -95,7 +95,8 @@ test("the headline and the state pill say what happened in RabbitMQ's terms", ()
   assert.match(pill(byId("m-happy")), /Done/);
   assert.match(pill(byId("m-stuck")), /No ack seen/);
   assert.match(pill(byId("m-noroute")), /Not delivered/);
-  assert.match(pill(byId("m-reject")), /In the DLQ/);
+  // acked on orders.dlq: handled from the DLQ, not still in it (QV-795)
+  assert.match(pill(byId("m-reject")), /Acked from the DLQ/);
 });
 
 test("a fanout to two queues is one message with two rows, one per queue copy, and not a duplicate", () => {

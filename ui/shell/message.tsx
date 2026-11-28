@@ -13,6 +13,7 @@ import {
   type EmptyStateProps, type MessageBody, type MessageHrefs, type MessageTab, type RedriveGateAnswer, type Timeline,
 } from "../src/index.ts";
 import { RABBITMQ } from "../src/systems.ts";
+import { stillInDlq } from "../src/model/dlq.ts";
 import { MessageFrame, MessagePage, Redrive } from "../src/design/index.ts";
 import { ApiError, bodyAccess, getHealth, getJSON, messageHref, tenantHref, useMe } from "./chrome.tsx";
 import { ShellFrame, ShellSearch } from "./frame.tsx";
@@ -78,8 +79,9 @@ export function MessageShellPage() {
       .catch(() => setBody({ kind: "error", message: "Couldn't reach Trailbeam's API." }));
   }, [id, tab]);
 
-  // its dead-letter queue's gate, with the account and region from its spans, while redrive is on
-  const inDlq = state.kind === "ok" && state.t.in_dead_letter_queue ? state.t.current_queue : null;
+  // its dead-letter queue's gate, with the account and region from its spans, while redrive is on; none once it was
+  // deleted or purged from the DLQ, as there is nothing of it left to redrive (QV-795)
+  const inDlq = state.kind === "ok" && stillInDlq(state.t) ? state.t.current_queue : null;
   useEffect(() => {
     if (!inDlq || !redrive.view?.on) return setGate(null);
     let live = true;

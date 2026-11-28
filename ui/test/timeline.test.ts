@@ -127,11 +127,14 @@ const received = two.events.filter((e) => e.type === "received");
 
 test("a dead-lettered message counts its receives on the source queue, not the receive from the DLQ", () => {
   const dlqReceive = { ...received[1], id: "dlq", queue: "orders-dlq", delivery: 3 } as TimelineEvent;
-  const moved = { ...two, source_queue: two.source_queue, current_queue: "orders-dlq", in_dead_letter_queue: true, dead_letter_queue_move: "observed" as const,
+  const moved = { ...two, state: "not_deleted" as const, source_queue: two.source_queue, current_queue: "orders-dlq", in_dead_letter_queue: true, dead_letter_queue_move: "observed" as const,
     deliveries: 3, events: [...two.events, dlqReceive] };
   assert.equal(answerFor(moved), `Moved to the dead-letter queue orders-dlq after 2 observed receives on ${two.source_queue}.`);
   const none = { ...moved, events: [dlqReceive], deliveries: 1 };
   assert.equal(answerFor(none), `Moved from ${two.source_queue} to the dead-letter queue orders-dlq. No receive on ${two.source_queue} was observed.`);
+  // received and deleted from the DLQ (QV-795): the move is still said, and so is the delete
+  assert.equal(answerFor({ ...moved, state: "deleted" }), `Moved to the dead-letter queue orders-dlq after 2 observed receives on ${two.source_queue}. Then received from it and deleted.`);
+  assert.match(answerFor({ ...moved, state: "purged" }), /Then removed from it by a PurgeQueue call\.$/);
 });
 
 test("maxReceiveCount reached: the DLQ move is marked inferred, and the last receive may still delete it", () => {

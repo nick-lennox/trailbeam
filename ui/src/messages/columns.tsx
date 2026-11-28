@@ -10,6 +10,7 @@ import type { ReactNode } from "react";
 import { StatePill, purgeText, stateLook } from "../design/pills.tsx";
 import { Tooltip } from "../design/Tooltip.tsx";
 import { fmtMs } from "../model/format.ts";
+import { leftDlq, stillInDlq } from "../model/dlq.ts";
 import { HANDLED_TITLE, RECEIVES_TITLE, duplicateWhy, duplicateWhyText, fmtTime, shortId, type MessageSummary } from "./Messages.tsx";
 
 /** A row of the list: a list API's message, with the times the hosted list measures (lib/app/message-times.ts). */
@@ -115,9 +116,11 @@ export const WHY_COLUMN: MessageColumn = {
 };
 
 /* A row's level, on the bar at its left edge as in the Event explorer: red in a dead-letter queue, amber when received more
-   than once or due on the DLQ. */
+   than once, due on the DLQ, or deleted or purged from a DLQ. */
 export function messageLevel(m: MessageRow): { level: "info" | "warn" | "error"; word: string } {
-  if (m.in_dead_letter_queue) return { level: "error", word: "In a dead-letter queue" };
+  if (stillInDlq(m)) return { level: "error", word: "In a dead-letter queue" };
+  // handled from its DLQ (QV-795): not an error now, but the move is still worth seeing
+  if (leftDlq(m)) return { level: "warn", word: m.state === "purged" ? "Purged from a dead-letter queue" : "Deleted from a dead-letter queue" };
   if (m.dead_letter_queue_move === "not_seen_on_dlq_yet") return { level: "warn", word: "Due on the dead-letter queue" };
   if (m.deliveries > 1) return { level: "warn", word: isRabbitMq(m) ? "Delivered more than once" : "Received more than once" };
   return { level: "info", word: "" };

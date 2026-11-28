@@ -21,7 +21,11 @@ import type { Term } from "../model/query.ts";
 /** A field the Messages list can filter on; each is a parameter of the same name, body is the body search's terms. */
 export type ListField = "queue" | "tenant" | "state" | "reason" | "version" | "trace" | "body";
 
-/** What the list's state filter offers, as the hosted list's state filter (lib/app/message-list.ts LIST_STATES) names them. */
+/**
+  What the list's state filter offers, as the hosted list's state filter (lib/app/message-list.ts LIST_STATES) names them.
+  "dlq" is the messages still in a dead-letter queue (model/dlq.ts stillInDlq): one deleted or purged from its DLQ is
+  "deleted", not "dlq" (QV-795).
+*/
 export const LIST_STATES: { key: string; label: string }[] = [
   { key: "open", label: "Not deleted" },
   { key: "processing", label: "Being handled" },

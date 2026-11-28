@@ -1,6 +1,7 @@
 import type { Timeline } from "./timeline/types.ts";
 import { isRabbitMq } from "./systems.ts";
 import { RETURN_CAUSES } from "./timeline/words.ts";
+import { leftDlq } from "./model/dlq.ts";
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const names = (xs: string[]) => (xs.length <= 1 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs[xs.length - 1]}`);
@@ -28,6 +29,14 @@ function againFor(t: Timeline): string | null {
 
 const exchangeName = (x: string) => (x === "" || x === "amq.default" ? "the default exchange" : `exchange ${x}`);
 
+/** What happened on the dead-letter queue after the move, when the message is no longer there (QV-795). */
+function afterDlq(t: Timeline): string {
+  if (!leftDlq(t)) return "";
+  if (t.state === "purged") return " Then removed from it by a PurgeQueue call.";
+  if (t.state === "deleted_inferred") return " Then handled from it; the Lambda trigger deleted it.";
+  return isRabbitMq(t) ? " Then delivered from it and acked." : " Then received from it and deleted.";
+}
+
 /** A RabbitMQ message's sentence (QV-308), in RabbitMQ's terms: published, delivered, acked, requeued, dead-lettered. */
 function amqpAnswer(t: Timeline): string {
   const consumers = consumersOf(t);
@@ -37,9 +46,9 @@ function amqpAnswer(t: Timeline): string {
   const pubs = t.publishes ?? 0;
   if (t.in_dead_letter_queue) {
     const before = t.events.filter((e) => e.type === "received" && e.queue === t.source_queue).length;
-    return before
+    return (before
       ? `Dead-lettered to ${t.current_queue} after ${plural(before, "delivery", "deliveries")} on ${t.source_queue}.`
-      : `Dead-lettered from ${t.source_queue} to ${t.current_queue}. No delivery on ${t.source_queue} was observed.`;
+      : `Dead-lettered from ${t.source_queue} to ${t.current_queue}. No delivery on ${t.source_queue} was observed.`) + afterDlq(t);
   }
   if (t.dead_letter_queue_move === "not_seen_on_dlq_yet") return `Returned to ${t.source_queue} more times than its x-delivery-limit allows, so RabbitMQ dead-letters it, or drops it with no dead-letter exchange. Not seen on a dead-letter queue yet.`;
   if (n === 0) {
@@ -67,9 +76,9 @@ export function answerFor(t: Timeline): string {
   if (t.in_dead_letter_queue) {
     // Receives on the source queue only: the receive from the dead-letter queue is how the move was seen, not one before it.
     const before = t.events.filter((e) => e.type === "received" && e.queue === t.source_queue).length;
-    return before
+    return (before
       ? `Moved to the dead-letter queue ${t.current_queue} after ${plural(before, "observed receive")} on ${t.source_queue}.`
-      : `Moved from ${t.source_queue} to the dead-letter queue ${t.current_queue}. No receive on ${t.source_queue} was observed.`;
+      : `Moved from ${t.source_queue} to the dead-letter queue ${t.current_queue}. No receive on ${t.source_queue} was observed.`) + afterDlq(t);
   }
   if (t.dead_letter_queue_move === "not_seen_on_dlq_yet") return "SQS's receive count reached its queue's maxReceiveCount. Unless the last receive deletes it, SQS moves it to the dead-letter queue (inferred); not seen there yet.";
   if (t.state === "deleted") return n === 1
