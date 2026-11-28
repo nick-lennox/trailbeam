@@ -48,12 +48,31 @@ export const SERVICE_STATE: Record<ServiceState, { word: string; tone: "good" | 
   },
 };
 
-/** The warning above the list, when a service has gone quiet; null when none has. */
-export function goneQuietText(rows: ServiceRow[]): string | null {
+/** The most of a service's name the warning above the list shows (QV-862): ingest stores a name of any length. */
+export const WARNING_NAME_MAX = 80;
+
+/** `name` cut to WARNING_NAME_MAX characters (code points, so an emoji is never split) with "…" after it. */
+export function shortName(name: string): string {
+  const cps = Array.from(name.slice(0, WARNING_NAME_MAX * 2 + 2));
+  return cps.length > WARNING_NAME_MAX ? `${cps.slice(0, WARNING_NAME_MAX - 1).join("")}…` : name;
+}
+
+/** The warning above the list in parts, when a service has gone quiet; null when none has. `name` is the one
+    service's shortened name (null when several have gone quiet), drawn in its own <bdi> so a right-to-left override
+    in it can't reorder the sentence (QV-862); `who` is the sentence's subject in words, `rest` follows it. */
+export function goneQuietWarning(rows: ServiceRow[]): { name: string | null; who: string; rest: string } | null {
   const gone = rows.filter((r) => r.state === "gone_quiet").map((r) => r.name);
   if (gone.length === 0) return null;
-  const who = gone.length === 1 ? `${gone[0]} sent spans` : `${gone.length} services sent spans`;
-  return `${who} in the range before this one and none in this one. If a deploy went out in between, check that it still installs the Trailbeam package and sets its settings.`;
+  const name = gone.length === 1 ? shortName(gone[0]) : null;
+  return { name, who: name ?? `${gone.length} services`,
+    rest: " sent spans in the range before this one and none in this one. If a deploy went out in between, check that it still installs the Trailbeam package and sets its settings." };
+}
+
+/** The warning above the list as plain text, the name shortened and between Unicode isolates (U+2068, U+2069,
+    the plain-text <bdi>); null when no service has gone quiet. */
+export function goneQuietText(rows: ServiceRow[]): string | null {
+  const w = goneQuietWarning(rows);
+  return w && `${w.name === null ? w.who : `\u2068${w.name}\u2069`}${w.rest}`;
 }
 
 /** "just now", "12s ago", "3 min ago", "5h ago", "2 days ago", as the hosted app writes it. */

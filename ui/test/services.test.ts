@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ServicesList } from "../src/design/index.ts";
-import { REPORTING_MS, goneQuietText, serviceState, servicesOf, type ServicesAnswer } from "../src/index.ts";
+import { REPORTING_MS, WARNING_NAME_MAX, goneQuietText, goneQuietWarning, serviceState, shortName, servicesOf, type ServicesAnswer } from "../src/index.ts";
 import { DEFAULT_SERVICES_RANGE, servicesHref, servicesQuery, servicesTime } from "../shell/services.tsx";
 import { shellItems } from "../shell/frame.tsx";
 
@@ -74,4 +74,25 @@ test("Services is in the sidebar for anyone, and the page has one time range", (
   assert.ok(items.some((i) => i.href === "/services" && i.label === "Services"));
   const src = readFileSync(new URL("../shell/services.tsx", import.meta.url), "utf8");
   assert.equal(src.match(/<TimePicker/g)?.length, 1);
+});
+
+test("the warning shortens a long service name, lets it wrap and keeps a right-to-left override inside it (QV-862)", () => {
+  const long = "x".repeat(5000);
+  const row = (name: string) => [{ name, lastSpanMs: NOW - 1500 * MIN, spans: 0, state: "gone_quiet" as const }];
+  const html = renderToStaticMarkup(h(ServicesList, { now: NOW, rows: row(long) }));
+  const bdi = html.match(/<bdi class="([^"]*)">([^<]*)<\/bdi>/);
+  assert.ok(bdi, "the name is its own <bdi>");
+  assert.match(bdi[1], /\bbreak-all\b/, "an unbroken name wraps instead of widening the page");
+  assert.equal(bdi[2], `${"x".repeat(WARNING_NAME_MAX - 1)}…`);
+  assert.match(text(html), /x… sent spans in the range before this one/);
+  // the plain-text warning: the same shortened name, between isolates
+  assert.equal(goneQuietText(row(long))?.split(" sent")[0], `⁨${"x".repeat(WARNING_NAME_MAX - 1)}…⁩`);
+  // a right-to-left override stays inside the <bdi>; a short name is shown whole; an emoji is never split
+  const rlo = renderToStaticMarkup(h(ServicesList, { now: NOW, rows: row("pay‮ments") }));
+  assert.match(rlo, /<bdi class="[^"]*">pay‮ments<\/bdi> sent spans/);
+  assert.equal(shortName("orders-api"), "orders-api");
+  assert.equal(shortName("🚀".repeat(WARNING_NAME_MAX)), "🚀".repeat(WARNING_NAME_MAX));
+  assert.equal(shortName("🚀".repeat(WARNING_NAME_MAX + 1)), `${"🚀".repeat(WARNING_NAME_MAX - 1)}…`);
+  // several gone quiet: counted, no name
+  assert.equal(goneQuietWarning([...row("a"), ...row("b")])?.name, null);
 });
