@@ -5,8 +5,10 @@
   message and a RabbitMQ message whose application set the same ID text are two messages, and every page can tell
   which system a message is on from its key alone, with nothing else from the server.
 
-  An SNS message delivered straight to a Lambda function (contract revision 3.8, section 29) is `~aws.sns~<MessageId>`:
-  it is on no queue.
+  An SNS message delivered straight to a Lambda function (contract revision 3.8, section 29) is one subscription's
+  delivery, `~aws.sns~<subscription ID>:<MessageId>` (else `~aws.sns~<topic ARN>:<function>:<MessageId>`): SNS gives
+  every function on a topic the same MessageId, so each function's delivery is a message of its own (QV-844). It is
+  on no queue, and it is shown by its MessageId, the part after the key's last `:`.
 
   The names are each system's own: "Amazon SQS", "Amazon SNS" and "RabbitMQ". Pure: no React, so a server module can import it.
 */
@@ -47,8 +49,11 @@ export function splitKey(key: string): [MessagingSystem, string] {
 /** The system a message key is on. */
 export const systemOf = (key: string | null | undefined): MessagingSystem => (key ? splitKey(key)[0] : SQS);
 
-/** The message ID as its application or SQS set it: a RabbitMQ key without its system mark. */
-export const shownId = (key: string) => splitKey(key)[1];
+/** The message ID as its application or AWS set it: a key without its system mark, and an SNS delivery's MessageId. */
+export const shownId = (key: string) => {
+  const [system, id] = splitKey(key);
+  return system === SNS ? id.slice(id.lastIndexOf(":") + 1) : id;
+};
 
 /** The system a queue is on, from its URL or flow key: a RabbitMQ queue's is amqp://<host>/<vhost>/<queue> (contract A3). */
 export const systemOfQueueUrl = (url: string | null | undefined): MessagingSystem => (url && /^amqps?:\/\//i.test(url) ? RABBITMQ : SQS);

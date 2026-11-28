@@ -46,7 +46,9 @@ def message(db: Store, message_id: str, now_ns: int, lambda_timeout_s: int,
 def sns_publishes(db: Store, rows) -> list[dict]:
     """The SNS publishes one message's receives join (contract section 21.5), each with how and the SQS messages it
     reached, by queue: what timeline.build takes as ``publishes``. A receiver joined only by publish ID is left out
-    when its message has a send, as the message itself would not join (sns.py)."""
+    when its message has a send, as the message itself would not join (sns.py). A delivery straight to a Lambda
+    function (section 29) is listed under its topic and its function (``function``), one entry per function: they all
+    have the same SNS MessageId (QV-844)."""
     keys = sns.message_keys(rows)
     if not keys:
         return []
@@ -57,16 +59,36 @@ def sns_publishes(db: Store, rows) -> list[dict]:
         env_mids = {r["mid"] for r in receivers if r["by"] == sns.BY_ENVELOPE}
         pid_only = {r["mid"] for r in receivers} - env_mids
         sent = db.sent_messages(pid_only) if pid_only else set()
-        by_queue: dict[str, list[str]] = {}
+        functions = _delivery_functions(db, [r["mid"] for r in receivers if sns.is_delivery(r["mid"])], rows)
+        by_queue: dict[tuple[str, str], list[str]] = {}
         for r in receivers:
             if r["mid"] in sent and r["mid"] not in env_mids:
                 continue
-            q = by_queue.setdefault(r["queue"], [])
+            q = by_queue.setdefault((r["queue"], functions.get(r["mid"], "")), [])
             if r["mid"] not in q:
                 q.append(r["mid"])
         out.append({"publish": p, "joined_by": how,
-                    "reached": [{"queue": q, "message_ids": m} for q, m in sorted(by_queue.items())],
+                    "reached": [{"queue": q, **({"function": f} if f else {}), "message_ids": m}
+                                for (q, f), m in sorted(by_queue.items())],
                     "reached_truncated": len(receivers) >= sns.MAX_REACHED})
+    return out
+
+
+def _delivery_functions(db: Store, mids: list[str], rows) -> dict[str, str]:
+    """message key -> the function (``faas.name``) an SNS delivery's first attempt was made to, for these deliveries.
+    ``rows``: the message being read, whose own rows need no second read."""
+    mids = list(dict.fromkeys(mids))
+    if not mids:
+        return {}
+    own = rows[0]["mid"]
+    found = db.messages_rows([m for m in mids if m != own])
+    if own in mids:
+        found[own] = rows
+    out = {}
+    for mid, rs in found.items():
+        name = next((r["faas_name"] for r in rs if r["kind"] == "receive" and r["faas_name"]), None)
+        if name:
+            out[mid] = name
     return out
 
 

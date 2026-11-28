@@ -21,10 +21,14 @@ const text = (html: string) => html.replace(/<[^>]+>/g, " ").replace(/&#x27;/g, 
 // SQS's words, which a message on no queue never shows
 const SQS_TERMS = /visibility|receive count|Receive count|Queue now|deleted|Deleted|ReceiveMessage|DeleteMessage|SentTimestamp/;
 
-test("the key ~aws.sns~<MessageId> is an Amazon SNS message, shown by its SNS message ID", () => {
+test("the key ~aws.sns~<subscription ID>:<MessageId> is an Amazon SNS message, shown by its SNS message ID", () => {
   const t = byState("processed");
+  assert.equal(t.message_id, "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0");
   assert.equal(systemOf(t.message_id), "aws.sns");
   assert.equal(shownId(t.message_id), "0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0");
+  // without a valid subscription ARN the key is the topic ARN and the function (QV-844); a key before it, the ID alone
+  assert.equal(shownId("~aws.sns~arn:aws:sns:us-east-1:111122223333:alerts-topic:alerts-fn:0f1e2d3c"), "0f1e2d3c");
+  assert.equal(shownId("~aws.sns~0f1e2d3c"), "0f1e2d3c");
   assert.ok(isSnsDelivery(t));
   assert.ok(!isSnsDelivery({ message_id: "sns-orders" }));
 });
@@ -37,9 +41,9 @@ test("publish, SNS delivery and outcome: the publish is the message's send, the 
   assert.match(html, /Published to topic alerts-topic and delivered straight to alerts-fn, whose handler succeeded\./);
   assert.match(html, / Published to topic alerts-topic /);
   assert.match(html, /Publish Joined by the SNS message ID/);
-  assert.match(html, /Reached alerts-topic: 0f1e2d3c…e1f0 \(this message\)/);
+  assert.match(html, /Reached alerts-topic to alerts-fn: 0f1e2d3c…e1f0 \(this message\)/);
   assert.doesNotMatch(html, /~aws\.sns~/);
-  assert.match(html, / Delivered by SNS to the function, attempt 1 /);
+  assert.match(html, / Delivered by SNS to alerts-fn, attempt 1 /);
   assert.match(html, /Attempt 1 Asynchronous invocation Start not observed/);
   assert.match(html, / Handler succeeded /);
   assert.match(html, /Topic alerts-topic/);
@@ -68,7 +72,7 @@ test("the last attempt's failure reads probably dropped unless an on-failure des
   const html = render(t);
   const words = text(html);
   assert.match(words, /whose handler failed all 3 attempts: probably dropped unless an on-failure destination is set\./);
-  assert.match(words, /Delivered by SNS to the function, attempt 3/);
+  assert.match(words, /Delivered by SNS to alerts-fn, attempt 3/);
   assert.match(words, /Probably dropped/);
   // only the last outcome carries it; the earlier ones say Lambda retried
   const notes = [...html.matchAll(/data-sns-note="">([^<]+)</g)].map((m) => m[1]);
@@ -82,4 +86,27 @@ test("the state pill says the SNS states in Lambda's words", () => {
     const t = byState(state);
     assert.equal(stateLook(t).label, label);
   }
+});
+
+// QV-844: SNS gives every function on a topic the same MessageId. Each function's delivery is a message of its own.
+const fanout = (JSON.parse(readFileSync(new URL("./fixtures/sns-lambda-fanout-timelines.json", import.meta.url), "utf8")) as { timelines: Timeline[] }).timelines;
+
+test("two functions on one topic are two messages, each with its own state and attempts", () => {
+  const [alerts, audit] = ["alerts-fn", "audit-fn"].map((fn) => fanout.find((t) => t.events.some((e) => e.type === "received" && e.function === fn))!);
+  assert.notEqual(alerts.message_id, audit.message_id);
+  assert.equal(shownId(alerts.message_id), shownId(audit.message_id)); // the same SNS MessageId
+  assert.equal(alerts.state, "failed");
+  assert.equal(audit.state, "processed");
+  const a = text(render(alerts));
+  assert.match(a, /delivered straight to alerts-fn, whose handler failed the first attempt\. Lambda may retry it\./);
+  assert.match(a, / Delivered by SNS to alerts-fn, attempt 1 /);
+  assert.doesNotMatch(a, /audit-fn, attempt|attempt 2/);
+  assert.match(text(render(audit)), /delivered straight to audit-fn, whose handler succeeded\./);
+});
+
+test("a publish that reached two functions lists one delivery per function, each a link but this one", () => {
+  const t = fanout.find((t) => t.state === "failed")!;
+  const html = renderToStaticMarkup(createElement(TimelineView, { t, answer: answerFor(t), messageHref: (id: string) => `/m/${id}` }));
+  assert.match(text(html), /Reached alerts-topic to alerts-fn: 3c4d5e6f…5e6f \(this message\) ?; alerts-topic to audit-fn: 3c4d5e6f…5e6f/);
+  assert.match(html, /href="\/m\/~aws\.sns~5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f"/);
 });
