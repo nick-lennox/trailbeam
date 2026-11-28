@@ -63,6 +63,23 @@ class ApiError(Exception):
         self.message = message
 
 
+def _by_service(rows: list[tuple]) -> list[tuple]:
+    """service_activity's rows with spans without service.name ('') named queues.NO_SERVICE, as the page shows
+    them, and added to a service that sets that name itself, the OpenTelemetry SDKs' default (QV-861): one row per
+    name, or the page lists unknown_service twice, or as both reporting and gone quiet. The newest span's
+    service.version is kept."""
+    out: dict = {}
+    for name, n, last, version in rows:
+        name = name or queues_mod.NO_SERVICE
+        had = out.get(name)
+        if had is not None:
+            n += had[1]
+            if had[2] >= last:
+                last, version = had[2], had[3]
+        out[name] = (name, n, last, version)
+    return list(out.values())
+
+
 class App:
     """Request handling, independent of the HTTP server so tests can call it directly."""
 
@@ -702,6 +719,7 @@ class App:
             before = self.db.service_activity(ns(before_ms), ns(from_ms)) if before_ms < from_ms else []
         except NotImplementedError as e:
             raise ApiError(501, str(e)) from None
+        now, before = _by_service(now), _by_service(before)
         seen = {r[0] for r in now}
         rows = [(r, False) for r in now] + [(r, True) for r in before if r[0] not in seen]
         # past MAX_SERVICES or SERVICES_BYTES the busiest are kept, by their spans in this window or, gone quiet,
@@ -709,7 +727,7 @@ class App:
         rows.sort(key=lambda x: (-x[0][1], -x[0][2], x[0][0]))
         out, size = [], 0
         for (name, n, last, version), quiet in rows[:MAX_SERVICES]:
-            row = {"service": name or queues_mod.NO_SERVICE, "spans": 0 if quiet else n,
+            row = {"service": name, "spans": 0 if quiet else n,
                    "last_span_ms": last // 1_000_000, "version": version, "gone_quiet": quiet}
             size += len(json.dumps(row)) + 1
             if out and size > SERVICES_BYTES:
