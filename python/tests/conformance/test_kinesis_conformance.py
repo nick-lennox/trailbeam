@@ -5,6 +5,8 @@ keeps failing at the checkpoint as blocking its shard. SQS, SNS and RabbitMQ mes
 import sys
 from pathlib import Path
 
+import pytest
+
 from trailbeam.server import queries
 from trailbeam.server.otlp import decode
 
@@ -75,6 +77,21 @@ def test_put_delivery_and_outcome_are_one_record(new_store):
                                            "state": "processed", "attempts": 1, "failed_in_a_row": 0}]}
     assert rec["function"] == out["function"] == "orders-fn"
     assert listed(s)["state"] == "processed"
+
+
+@pytest.mark.parametrize("arrival_ms, shown", [(253_402_300_799_999, True), (253_402_300_800_000, False),
+                                               (1_700_000_000_500_000, False)])
+def test_an_arrival_time_a_date_cannot_hold_is_left_out_not_an_error(new_store, arrival_ms, shown):
+    # K4: the last millisecond of the year 9999 is the latest the timeline shows. A later one (here a test event's
+    # time in milliseconds, multiplied by 1000 by an older hook) used to fail the record's page with a ValueError.
+    s = new_store()
+    put(s, kinesis_receive(F, T0 + 2 * SEC, SEQ, "req-1", arrival_ms=arrival_ms, order=(None, 10)),
+        kinesis_outcome(F, T0 + 3 * SEC, SEQ, "success", "none", "req-1", order=(11, 11)))
+    t = queries.message(s, KEY, NOW, LT)
+    rec = t["events"][0]
+    assert rec["type"] == "received"
+    assert ("arrival_timestamp_ms" in rec, "arrival_timestamp" in rec) == (shown, shown)
+    assert t["state"] == "processed"
 
 
 def test_a_failed_batch_item_marks_the_records_after_it_will_be_retried(new_store):
