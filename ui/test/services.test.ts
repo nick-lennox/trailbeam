@@ -37,9 +37,11 @@ test("the list shows each service's version, state, last span and spans, and war
   const html = renderToStaticMarkup(h(ServicesList, { rows: servicesOf(answer, NOW), now: NOW, spansWord: "spans in this range" }));
   const t = text(html);
   assert.match(t, /^billing-worker sent spans in the range before this one and none in this one\./);
-  assert.match(t, /billing-worker Version 1\.8\.0 Gone quiet Last span 25h ago No spans in this range/);
-  assert.match(t, /orders-api Version 2\.4\.0 Reporting Last span 2 min ago 1,204 spans in this range/);
-  assert.match(t, /audit No service\.version Quiet Last span 2h ago 3 spans in this range/);
+  // the phone line under the version (QV-853), then the md columns
+  assert.match(t, /billing-worker Version 1\.8\.0 Last span 25h ago , no spans in this range Gone quiet Last span 25h ago No spans in this range/);
+  assert.match(t, /orders-api Version 2\.4\.0 Last span 2 min ago , 1,204 spans in this range Reporting Last span 2 min ago 1,204 spans in this range/);
+  assert.match(t, /audit No service\.version Last span 2h ago , 3 spans in this range Quiet Last span 2h ago 3 spans in this range/);
+  assert.equal(html.match(/md:hidden/g)?.length, 3, "every row has the phone line");
   assert.match(html, /role="note"/, "the warning is the design system's Caution");
   assert.doesNotMatch(html, /\stitle="/, "hover notes are the Tooltip, never title");
   assert.doesNotMatch(t, /[—→·]/);
@@ -52,7 +54,7 @@ test("no warning when nothing has gone quiet; a hosted row shows its line about 
   const html = renderToStaticMarkup(h(ServicesList, { now: NOW,
     rows: [{ name: "orders-api", about: "Python, package 0.4.2", lastSpanMs: NOW - 5000, spans: 12, state: "reporting" }] }));
   assert.doesNotMatch(html, /role="note"/);
-  assert.match(text(html), /orders-api Python, package 0\.4\.2 Reporting Last span just now 12 spans/);
+  assert.match(text(html), /orders-api Python, package 0\.4\.2 Last span just now , 12 spans Reporting Last span just now 12 spans/);
   assert.doesNotMatch(text(html), /service\.version/, "no version line where the host gives none");
   assert.equal(goneQuietText([{ name: "a", lastSpanMs: 0, spans: 0, state: "gone_quiet" }, { name: "b", lastSpanMs: 0, spans: 0, state: "gone_quiet" }])?.split(" in ")[0],
     "2 services sent spans");
