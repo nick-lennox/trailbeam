@@ -10,7 +10,7 @@
   messages, and suggestions come from /api/tenants/search.
 */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Bell, CircleAlert, Copy, KeyRound, LayoutDashboard, ListFilter, LogOut, Search, Settings, Users, UserCog, Workflow } from "lucide-react";
+import { Bell, CircleAlert, Copy, KeyRound, LayoutDashboard, ListFilter, LogOut, Search, Server, Settings, Users, UserCog, Workflow } from "lucide-react";
 import { AppThemeProvider, MessageSearch, Sidebar, Tooltip, UiLink, tenantText, type SidebarItem, type SidebarQueue } from "../src/design/index.ts";
 import { traceIdOf } from "../src/index.ts";
 import { messageHref, suggestTenants, tenantHref, useMe, useTenantSeen, type Me } from "./chrome.tsx";
@@ -29,6 +29,7 @@ export function shellItems(me: Me | null, path: string, dashboards = false, aler
     { href: "/duplicates", label: "Duplicates", icon: Copy },
     { href: "/issues", label: "Issues", icon: CircleAlert },
     { href: "/tenants", label: "Tenants", icon: Users },
+    { href: "/services", label: "Services", icon: Server },
     ...(alerts ? [{ href: "/alerts", label: "Alerts", icon: Bell }] : []),
   ];
   const manage: SidebarItem[] = [

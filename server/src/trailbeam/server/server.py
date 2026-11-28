@@ -147,7 +147,7 @@ class App:
             "stuck": self.stuck, "causes": self.causes, "events": self.events, "tenants": self.tenants, "probes": self.probes,
             "me": self.me, "users": self._not_a_route, "tokens": self._not_a_route,
             "queues": self.queues, "flows": self.flows, "timeline-events": self.timeline_events,
-            "trace-messages": self.trace_messages}
+            "trace-messages": self.trace_messages, "services": self.services}
         # /api/alerts (alerts_api.py): rules, channels and alert state; None (404) while the alert check is off
         self.alerts: alerts_api.AlertsApi | None = alerts_api.for_app(self) if alerts == "auto" else alerts
         # /api/dashboards (dashboards_api.py): dashboards, widgets and their measures; None (404) while
@@ -676,6 +676,28 @@ class App:
         found = self.db.trace_messages(raw.lower(), from_ms * 1_000_000, (to_ms + 1) * 1_000_000, limit) if raw else []
         return {"trace_id": raw.lower() or None, "from_ms": from_ms, "to_ms": to_ms,
                 "messages": [{"message_id": m, "last_seen_ms": ns // 1_000_000} for m, ns in found]}
+
+    def services(self, q: dict, rest: list[str]) -> dict:
+        """``/api/services``: each service with a span ending in [from_ms, to_ms], or the last ``since_s`` seconds
+        (default a day), with its spans in the range, its newest span and that span's service.version (QV-816). A
+        service with spans in the range just before, as long, and none in this one is listed too, ``gone_quiet``,
+        with its newest span from then: a deploy that dropped the package or its settings stops a service's spans
+        without an error anywhere. Gone quiet first, then the most recent span first."""
+        if rest:
+            raise ApiError(404, "no such endpoint")
+        from_ms, to_ms = self._window(q)
+        before_ms = max(0, from_ms - (to_ms - from_ms + 1))
+        try:
+            now = self.db.service_activity(from_ms * 1_000_000, (to_ms + 1) * 1_000_000)
+            before = self.db.service_activity(before_ms * 1_000_000, from_ms * 1_000_000) if before_ms < from_ms else []
+        except NotImplementedError as e:
+            raise ApiError(501, str(e)) from None
+        seen = {r[0] for r in now}
+        rows = [(r, False) for r in now] + [(r, True) for r in before if r[0] not in seen]
+        out = [{"service": name or queues_mod.NO_SERVICE, "spans": 0 if quiet else n, "last_span_ms": last // 1_000_000,
+                "version": version, "gone_quiet": quiet} for (name, n, last, version), quiet in rows]
+        out.sort(key=lambda r: (not r["gone_quiet"], -r["last_span_ms"], r["service"]))
+        return {"from_ms": from_ms, "to_ms": to_ms, "previous_from_ms": before_ms, "services": out}
 
     def queues(self, q: dict, rest: list[str], who: access_mod.Who = access_mod.NOBODY) -> dict:
         """``/api/queues/{queue}/series``: the queue page's charts (QV-360 design 4.3, 9), per bucket of ``step_s``

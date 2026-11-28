@@ -259,6 +259,7 @@ SHELL_ONLY = {
     "/queues": ("Queues", "<code>/api/queues</code>"),
     "/queue": ("Queue", "<code>/api/queues/{queue}/now</code> and <code>/api/queues/{queue}/series</code>"),
     "/events": ("Events", "<code>/api/events</code>"),
+    "/services": ("Services", "<code>/api/services</code>"),
     "/dashboards": ("Dashboards", "<code>/api/dashboards</code>"),
     "/alerts": ("Alerts", "<code>/api/alerts/rules</code> and <code>/api/alerts/channels</code>"),
     "/settings": ("Settings", "<code>/api/settings/aws</code> (an admin can turn the AWS reads on there with a "

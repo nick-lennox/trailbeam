@@ -636,6 +636,13 @@ class SqliteStore(Store):
                           "GROUP BY mid ORDER BY last_ns DESC, mid LIMIT ?", (from_ns, to_ns, trace_id, limit))
         return [(r["mid"], r["last_ns"]) for r in rows]
 
+    def service_activity(self, from_ns: int, to_ns: int) -> list[tuple]:
+        # a range of spans_identity; with MAX(), SQLite takes service_version from the row with the newest time_ns
+        rows = self.query("SELECT COALESCE(service_name, '') AS service, COUNT(*) AS n, MAX(time_ns) AS last_ns, "
+                          "service_version FROM spans INDEXED BY spans_identity "
+                          "WHERE time_ns >= ? AND time_ns < ? GROUP BY 1", (from_ns, to_ns))
+        return [(r["service"], r["n"], r["last_ns"], r["service_version"]) for r in rows]
+
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:
         """The hours events.hour_split says from step_rollup when the buckets are whole hours, plus or minus the spans

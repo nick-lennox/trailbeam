@@ -75,3 +75,5 @@ export {
   CancelRedrive, DlqWhere, Redrive, RedriveLog, RedriveSelect, cancellable as redriveCancellable, entryState as redriveEntryState,
   type RedriveGroup, type RedriveLogProps, type RedriveProps, type RedriveSelectProps,
 } from "../redrive/Redrive.tsx";
+// the Services list (QV-816): the open-source Services page and the hosted Connections page
+export { ServicesList, type ServicesListProps } from "../services/ServicesList.tsx";
