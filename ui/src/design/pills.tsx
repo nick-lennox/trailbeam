@@ -1,8 +1,8 @@
 import type { ElementType } from "react";
-import { AlertTriangle, CheckCircle2, CircleDashed, Eraser, Filter, PauseCircle, RotateCw, Send, Skull, XOctagon } from "lucide-react";
+import { AlertTriangle, Ban, CheckCircle2, CircleDashed, Eraser, Filter, PauseCircle, RotateCw, Send, Skull, XOctagon } from "lucide-react";
 import { POSSIBLY_PURGED_TITLE } from "../messages/Messages.tsx";
 import { Tooltip } from "./Tooltip.tsx";
-import { isRabbitMq } from "../systems.ts";
+import { isKinesisRecord, isRabbitMq } from "../systems.ts";
 import { leftDlq, stillInDlq } from "../model/dlq.ts";
 
 /*
@@ -111,6 +111,10 @@ export function stateLook(m: StateOf): Look {
   if (m.state === "processed") return { label: "Processed", icon: CheckCircle2, cls: GOOD };
   if (m.state === "failed") return { label: "Failed, may be retried", icon: RotateCw, cls: "bg-warning-soft text-warning-text ring-warning-ring" };
   if (m.state === "probably_dropped") return { label: "Probably dropped", icon: XOctagon, cls: "bg-critical-soft text-critical-text ring-critical-ring" };
+  // A Kinesis record (span-contract-kinesis.md K7): on no queue either, its state from its latest attempt
+  if (m.state === "will_be_retried") return { label: "Will be delivered again", icon: RotateCw, cls: "bg-warning-soft text-warning-text ring-warning-ring" };
+  if (m.state === "blocking_shard") return { label: "Blocking its shard", icon: Ban, cls: "bg-critical-soft text-critical-text ring-critical-ring" };
+  if (m.state === "not_delivered" || (isKinesisRecord(m) && m.deliveries === 0)) return { label: "Not delivered", icon: Send, cls: NEUTRAL };
   if (m.state === "deleted") return { label: "Deleted", icon: CheckCircle2, cls: GOOD };
   if (m.state === "deleted_inferred") return { label: "Deleted by Lambda", icon: CheckCircle2, cls: GOOD };
   if (m.state === "purged") return { label: "Purged", icon: Eraser, cls: NEUTRAL };

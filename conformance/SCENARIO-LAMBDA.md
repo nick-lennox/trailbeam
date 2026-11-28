@@ -80,6 +80,28 @@ A Java handler takes one event type, so the Java driver plays step 6 on a second
 own. The checker reads call order (section 2a) per execution environment, that is per log stream: one scope in each,
 and each invocation's ticks after the previous one's in the same environment.
 
+With `--kinesis` (drivers whose wrapper implements [`span-contract-kinesis.md`](../contract/span-contract-kinesis.md):
+Python, Node.js and Java), a step 7 follows, as Lambda's Kinesis event source mapping invokes a function with a batch
+of one shard's records:
+
+| Case | What happens | Outcomes (`trailbeam.outcome`, `trailbeam.kinesis.retry`) |
+|---|---|---|
+| `kinesis-report` | invoke with three `aws:kinesis` records; the handler lists the middle one's sequence number in `batchItemFailures` | `success` `none`, `failed_reported` `from_this_record`, `success` `after_earlier_failure` |
+| `kinesis-throw` | invoke with two later records, the first `kinesis-throw`; the handler throws | `failed_exception` `from_this_record`, `failed_exception` `after_earlier_failure`, `error_type` |
+
+Each record has the shape of [AWS's sample Kinesis event](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html):
+`eventSourceARN` `arn:aws:kinesis:us-east-1:000000000000:stream/<run>-stream`, shard `shardId-000000000000`, a
+sequence number growing along the shard, `eventID` `<shard>:<sequence number>`, a partition key, an arrival time with
+milliseconds, and `data`, the base64 of `{"case": ..., "n": ...}`. The handler returns the `kinesis-report` records'
+sequence numbers and throws on `kinesis-throw`. The truth line has `op` `KinesisInvoke`, `stream_arn`, `shard_id` and
+`records` `[{message_id, sequence_number, data, partition_key, arrival_ms}]`. The checker works out Lambda's checkpoint
+from the response (K5, `kinesis_checkpoint`) and expects a `kinesis.receive` and a `kinesis.outcome` per record with
+schema version 4, K4's attributes (with capture on, the data as the body and the partition key) and none of SQS's, the
+same times and ticks as an SQS invocation's, and fails a truth with step 7 that lacks either case. With steps 6 and 7 a
+run has 10 invocations and 28 spans. The Java driver plays step 7 on a third function from the image
+(`--kinesis-handler`, `--kinesis-env`): `TrailbeamKinesisLambdaWrapper` wrapping the kit's `KinesisHandler`. In Java the
+runtime decodes `data` before the wrapper sees it, so the real deserializer is part of the run.
+
 After `invalid` and `throw` the poller takes the message out of the queue itself (not Lambda behaviour, so
 the next case starts with an empty queue; it makes no span). That is 6 invocations and 7 records: the
 checker expects one `trailbeam receive` and one `trailbeam outcome` per record, 14 spans.

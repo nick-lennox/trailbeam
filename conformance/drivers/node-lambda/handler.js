@@ -4,7 +4,9 @@
 // What it does with a batch is set by each record's body, {"case": ...} (SCENARIO-LAMBDA.md): it throws if
 // any record is `throw`, returns an invalid batchItemFailures if any is `invalid`, and otherwise lists the
 // `report` and `dlq` records as failures. On the dead-letter queue it succeeds. An SNS record (contract 3.8) carries
-// its case in `Sns.Message`: `sns-throw` throws, anything else returns.
+// its case in `Sns.Message`: `sns-throw` throws, anything else returns. A Kinesis batch (span-contract-kinesis.md)
+// carries each record's case in its base64 `kinesis.data`: it throws if any is `kinesis-throw`, and otherwise lists
+// the `kinesis-report` records' sequence numbers in batchItemFailures.
 //
 // Its first act is one log line the poller reads (the "KIT_HANDLER" line): when the handler started, and
 // the request ID and function name the runtime gave it. The checker compares that start time with the
@@ -32,8 +34,13 @@ exports.handler = trailbeam.wrapHandler(async (event, context) => {
   console.log('KIT_HANDLER ' + JSON.stringify({
     started_unix_nano: String(started), request_id: context.awsRequestId,
     function_name: context.functionName, log_stream: process.env.AWS_LAMBDA_LOG_STREAM_NAME || null,
-    message_ids: records.map((r) => (r.EventSource === 'aws:sns' ? r.Sns.MessageId : r.messageId)),
+    message_ids: records.map((r) => (r.EventSource === 'aws:sns' ? r.Sns.MessageId : r.eventSource === 'aws:kinesis' ? r.eventID : r.messageId)),
   }));
+  if (records.length && records[0].eventSource === 'aws:kinesis') {
+    const kcases = records.map((r) => JSON.parse(Buffer.from(r.kinesis.data, 'base64').toString('utf8')).case);
+    if (kcases.includes('kinesis-throw')) throw new Error('conformance kit: the handler threw (case kinesis-throw)');
+    return { batchItemFailures: records.filter((r, i) => kcases[i] === 'kinesis-report').map((r) => ({ itemIdentifier: r.kinesis.sequenceNumber })) };
+  }
   if (records.length && records[0].EventSource === 'aws:sns') {
     if (JSON.parse(records[0].Sns.Message).case === 'sns-throw') throw new Error('conformance kit: the handler threw (case sns-throw)');
     return undefined;

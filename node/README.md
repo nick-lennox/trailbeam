@@ -143,7 +143,17 @@ SNS hooks, so publish, each attempt and its outcome are one message, and says wh
 Lambda makes by default. Error text is turned on for such a function by the topic's name in
 `capture: { errorQueues: [...] }`. The message body is not read.
 
-Events without SQS or SNS records pass straight through. `messaging.client.id` is `AWS_LAMBDA_LOG_STREAM_NAME`, which names one execution
+**A function reading a Kinesis data stream** ([`span-contract-kinesis.md`](../contract/span-contract-kinesis.md))
+needs nothing more either: for each record with `eventSource: aws:kinesis` the wrapper emits a `kinesis.receive`
+before the handler, with the stream, shard and sequence number, and a `kinesis.outcome` after it. The outcome also
+says whether Lambda delivers the record again (`trailbeam.kinesis.retry`). Lambda resumes the shard at the lowest
+sequence number in `batchItemFailures`, or at the batch's first record when the handler throws. Keep
+`reportBatchItemFailures` equal to the mapping's `FunctionResponseTypes`, as for SQS. Trailbeam flags a record that
+keeps failing there as `blocking_shard`, since Lambda holds back the rest of its shard behind it. The record's data is
+decoded and captured only for streams in `capture: { bodyQueues: [...] }`; error text is turned on by the stream's
+name in `errorQueues`.
+
+Events without SQS, SNS or Kinesis records pass straight through. `messaging.client.id` is `AWS_LAMBDA_LOG_STREAM_NAME`, which names one execution
 environment, or the wrapper's `service.instance.id` if that variable is not set. Each flush waits at most `flushTimeoutMs` (default 2000), so an unreachable collector
 cannot use up the function's time.
 
@@ -378,6 +388,21 @@ trailbeam.install({ capture: { bodyQueues: ['photos', 'photo-uploads'] } }); // 
 const s3 = trailbeam.instrument(new S3Client({}));
 ```
 
+### Kinesis Data Streams
+
+[`span-contract-kinesis.md`](../contract/span-contract-kinesis.md) K3. Pass a `KinesisClient` to `instrument` too:
+each entry of a `PutRecord` or `PutRecords` call records a `trailbeam put_record` span (schema version 4). An
+accepted entry carries its shard ID and sequence number, the record's key on the timeline. A failed entry carries
+the error code Kinesis returned (`ProvisionedThroughputExceededException`, `InternalFailure`) and no key. The data's
+size is always recorded. The data itself and the partition key are recorded only for streams named in
+`capture: { bodyQueues: [...] }`, redacted as message bodies are; data that is not UTF-8 text gets
+`trailbeam.body.capture_status: not_text`. The request is never changed.
+
+```js
+const { KinesisClient } = require('@aws-sdk/client-kinesis');
+const kinesis = trailbeam.instrument(new KinesisClient({}));
+```
+
 ### EventBridge and S3 notifications
 
 Contract section 23. A message that an EventBridge rule or an S3 bucket notification sent has no send in your code. When
@@ -395,7 +420,7 @@ The Node.js package does not set `thread.name` (contract section 3).
 | Export | Effect |
 |---|---|
 | `install({ receiptHashKey, spanExporter, spanProcessor, tenant, capture, sns })` | Creates the client hooks for this realm and returns the Trailbeam `BasicTracerProvider`. A second call replaces the first and shuts down its provider. All options are optional. |
-| `instrument(client)` | Adds the middleware `trailbeamSqsMiddleware` to an AWS SDK v3 `SQSClient`, `SNSClient`, `EventBridgeClient` or `S3Client` (and `trailbeamS3Middleware`, which acts only on an `S3Client`) and returns the client. Calls `install()` first if needed. Throws `TypeError` if the argument has no middleware stack. |
+| `instrument(client)` | Adds the middleware `trailbeamSqsMiddleware` to an AWS SDK v3 `SQSClient`, `SNSClient`, `EventBridgeClient`, `S3Client` or `KinesisClient` (and `trailbeamS3Middleware` and `trailbeamKinesisMiddleware`, which act only on an `S3Client` and a `KinesisClient`) and returns the client. Calls `install()` first if needed. Throws `TypeError` if the argument has no middleware stack. |
 | `uninstall()` | Turns the hooks off on every instrumented client, then flushes and shuts down the provider. Returns a promise. |
 | `forceFlush()` | Exports the client-hook spans that are waiting. Returns a promise. |
 | `wrapHandler(handler, { receiptHashKey, spanExporter, spanProcessor, flushTimeoutMs = 2000, reportBatchItemFailures = true })` | Returns an async Lambda handler with a `trailbeamTracerProvider` property. Throws `TypeError` if `handler` is not a function. |

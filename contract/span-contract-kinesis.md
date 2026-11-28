@@ -17,9 +17,10 @@ such record holds back every record after it in its shard, for up to the stream'
 
 Scope of 4.2:
 
-- The Python package: the boto3 hook for `PutRecord` and `PutRecords` (K3) and the Lambda wrapper for events whose
-  records have `eventSource` `aws:kinesis` (K4, K5). The Node.js and Java hooks and wrappers follow (stage 2); until
-  then they emit nothing for Kinesis, as before. .NET and Go have none.
+- The Python, Node.js and Java packages: the hook for `PutRecord` and `PutRecords` (K3; boto3, AWS SDK v3's
+  `KinesisClient`, the AWS SDK for Java v2 interceptor `TrailbeamKinesisExecutionInterceptor`) and the Lambda wrapper
+  for events whose records have `eventSource` `aws:kinesis` (K4, K5; in Java, `TrailbeamKinesisLambdaWrapper` or
+  `TrailbeamKinesisHandler`, since a Java handler takes one event type). .NET and Go have none.
 - Not covered: consumers that read the stream themselves (the Kinesis Client Library, `GetRecords`), records the
   Kinesis Producer Library aggregated (a Lambda record that holds a KPL aggregate is one record here; its user
   records are not split out), DynamoDB Streams, Kinesis Data Firehose, and tumbling windows.
@@ -241,8 +242,10 @@ Not verified (they need a run on AWS):
 
 [`span-contract-kinesis-vectors.json`](span-contract-kinesis-vectors.json): the spans of `PutRecord(s)` calls
 (`put_record`), K5's rule (`outcomes`) and K4's record checks (`lambda_records`). Each package that implements this
-file checks them (Python: `python/tests/test_kinesis.py`). The store's behaviour is in
-`python/tests/conformance/test_kinesis_conformance.py`.
+file checks them (Python: `python/tests/test_kinesis.py`; Node.js: `node/test/kinesis.test.js`; Java:
+`java/src/test/java/app/trailbeam/sqs/KinesisTest.java`). The store's behaviour is in
+`python/tests/conformance/test_kinesis_conformance.py`. The conformance kit plays K4 and K5 against each Lambda
+wrapper in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step 7).
 
 ## K11. Changes in revision 4.2
 

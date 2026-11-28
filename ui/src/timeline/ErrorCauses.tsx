@@ -14,7 +14,9 @@ const OUTCOME: Record<string, string> = {
 const time = (iso: string) => iso.slice(11, 23);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-export function ErrorCauses({ causes }: { causes: ErrorCause[] }) {
+/** `attempts`: the message is on no queue (an SNS delivery straight to a function, a Kinesis record), so its
+ *  deliveries are Lambda's attempts, not receives. */
+export function ErrorCauses({ causes, attempts = false }: { causes: ErrorCause[]; attempts?: boolean }) {
   if (!causes.length) return null;
   const total = causes.reduce((a, c) => a + c.count, 0);
   return (
@@ -31,7 +33,7 @@ export function ErrorCauses({ causes }: { causes: ErrorCause[] }) {
               <span className={`${c.errorType ? "font-mono text-caption" : "text-[13px]"} font-medium text-critical-text`}>{c.errorType ?? OUTCOME[c.outcome] ?? c.outcome}</span>
               <span className="text-xs text-ink-3">
                 {c.count === 1 ? "Once" : <><span className="font-mono tabular-nums">{c.count}</span> times</>}
-                {c.deliveries.length > 0 && <>, {c.deliveries.length === 1 ? "receive" : "receives"} <span className="font-mono tabular-nums">{c.deliveries.join(", ")}</span></>}
+                {c.deliveries.length > 0 && <>, {attempts ? (c.deliveries.length === 1 ? "attempt" : "attempts") : c.deliveries.length === 1 ? "receive" : "receives"} <span className="font-mono tabular-nums">{c.deliveries.join(", ")}</span></>}
                 {", "}{c.first === c.last ? <span className="font-mono tabular-nums">{time(c.first)}</span> : <><span className="font-mono tabular-nums">{time(c.first)}</span> to <span className="font-mono tabular-nums">{time(c.last)}</span></>} UTC
                 {", "}{c.steps.length === 1 ? "step" : "steps"} <span className="font-mono tabular-nums">{c.steps.join(", ")}</span>
               </span>

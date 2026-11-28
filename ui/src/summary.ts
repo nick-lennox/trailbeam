@@ -1,5 +1,5 @@
 import type { Timeline } from "./timeline/types.ts";
-import { isRabbitMq, isSnsDelivery } from "./systems.ts";
+import { isKinesisRecord, isRabbitMq, isSnsDelivery } from "./systems.ts";
 import { RETURN_CAUSES } from "./timeline/words.ts";
 import { leftDlq } from "./model/dlq.ts";
 
@@ -94,10 +94,45 @@ function snsAnswer(t: Timeline): string {
   }
 }
 
+/**
+  A Kinesis Data Streams record (span-contract-kinesis.md K7), in Kinesis's and Lambda's terms: it was put on a shard of
+  a stream and delivered to a function; each attempt either let Lambda checkpoint past it or left it to be delivered
+  again. It is on no queue, so nothing is received, deleted or left in a queue.
+*/
+function kinesisAnswer(t: Timeline): string {
+  const consumers = consumersOf(t);
+  const fn = consumers.length ? names(consumers) : "the function";
+  const stream = t.kinesis?.stream ?? t.current_queue;
+  const shard = t.kinesis?.shard_id ? ` on shard ${t.kinesis.shard_id}` : "";
+  const put = t.send_observed ? `Put on stream ${stream}${shard} and delivered` : `Delivered from stream ${stream}${shard}`;
+  const n = t.deliveries;
+  const last = [...t.events].reverse().find((e) => e.type === "lambda_outcome");
+  switch (t.state) {
+    case "not_delivered":
+      return `Put on stream ${stream}${shard} and not delivered to a function yet.`;
+    case "processed":
+      return n === 1 ? `${put} to ${fn}, whose handler succeeded, so Lambda checkpointed past it.`
+        : `${put} to ${fn} ${plural(n, "time")}. On attempt ${n} Lambda checkpointed past it.`;
+    case "processing":
+      return `${put} to ${fn}, probably being handled now (inferred): attempt ${n} has no outcome yet.`;
+    case "blocking_shard":
+      return `${put} to ${fn}, whose handler failed it ${plural(t.kinesis?.failed_in_a_row ?? n, "time")} in a row. Lambda resumes the shard from this record each time, so it is holding back every later record of the shard.`;
+    case "will_be_retried":
+      if (last?.type === "lambda_outcome" && last.outcome === "success")
+        return `${put} to ${fn}, whose handler succeeded, but a record before it in the batch failed, so Lambda delivers it again.`;
+      if (last?.type === "lambda_outcome")
+        return `${put} to ${fn}, whose handler failed it on attempt ${n}, so Lambda delivers it again.`;
+      return `${put} to ${fn}. Attempt ${n} ended with no outcome, so Lambda delivers it again.`;
+    default:
+      return `${put} to ${fn}.`;
+  }
+}
+
 /** The one sentence at the top of a timeline: what happened to the message, from the timeline itself. */
 export function answerFor(t: Timeline): string {
   if (isRabbitMq(t)) return amqpAnswer(t);
   if (isSnsDelivery(t)) return snsAnswer(t);
+  if (isKinesisRecord(t)) return kinesisAnswer(t);
   const consumers = consumersOf(t);
   const by = consumers.length ? ` by ${names(consumers)}` : "";
   const n = t.deliveries;

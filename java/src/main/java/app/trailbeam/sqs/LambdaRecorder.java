@@ -1,9 +1,11 @@
 package app.trailbeam.sqs;
 
 import com.amazonaws.services.lambda.runtime.Context;
+import com.amazonaws.services.lambda.runtime.events.KinesisEvent;
 import com.amazonaws.services.lambda.runtime.events.SNSEvent;
 import com.amazonaws.services.lambda.runtime.events.SQSBatchResponse;
 import com.amazonaws.services.lambda.runtime.events.SQSEvent;
+import com.amazonaws.services.lambda.runtime.events.StreamsEventResponse;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
 import io.opentelemetry.api.trace.SpanContext;
@@ -29,6 +31,12 @@ import java.util.regex.Pattern;
  * <p>For an SNS event (a function subscribed to a topic, contract revision 3.8, section 29), {@link #invokeSns} emits
  * the same two spans per {@code aws:sns} record, with kinds {@code sns.deliver} and {@code sns.outcome}: SNS invokes
  * the function asynchronously, so there is no receipt handle, no receive count and no {@code batchItemFailures}.
+ *
+ * <p>For a Kinesis event (a function reading a data stream, contract/span-contract-kinesis.md K4, K5),
+ * {@link #invokeKinesis} emits a {@code kinesis.receive} and a {@code kinesis.outcome} per {@code aws:kinesis} record.
+ * The outcome says whether Lambda delivers the record again: Lambda checkpoints a stream batch at the lowest sequence
+ * number in {@code batchItemFailures} (or at the batch's first record when the handler throws) and retries every
+ * record from there.
  */
 final class LambdaRecorder {
   static final String OPERATION = "LambdaEvent";
@@ -123,6 +131,37 @@ final class LambdaRecorder {
       throw err;
     }
     safeSnsOutcomes(tb, deliveries, context, parent, null);
+    return result;
+  }
+
+  /**
+   * K4, K5: runs {@code handler} on a Kinesis event, with one {@code kinesis.receive} before it and one
+   * {@code kinesis.outcome} after it per {@code aws:kinesis} record, and returns what it returned or throws what it
+   * threw.
+   */
+  Object invokeKinesis(Handler<KinesisEvent> handler, KinesisEvent event, Context context,
+                       boolean reportBatchItemFailures) throws Throwable {
+    List<Kinesis.Delivery> records = kinesisRecords(event);
+    if (records.isEmpty()) {
+      return handler.call(event, context);
+    }
+    Trailbeam tb = null;
+    SpanContext parent = null;
+    try {
+      tb = Trailbeam.get();
+      parent = parent(env);
+      kinesisReceives(tb, records, context, parent);
+    } catch (RuntimeException | LinkageError e) {
+      debug("receive spans", e);
+    }
+    Object result;
+    try {
+      result = handler.call(event, context);
+    } catch (Throwable err) {
+      safeKinesisOutcomes(tb, event, records, context, parent, null, reportBatchItemFailures, err);
+      throw err;
+    }
+    safeKinesisOutcomes(tb, event, records, context, parent, result, reportBatchItemFailures, null);
     return result;
   }
 
@@ -306,6 +345,73 @@ final class LambdaRecorder {
     }
   }
 
+  // -- Kinesis Data Streams (contract/span-contract-kinesis.md) -----------------------------------
+
+  private void kinesisReceives(Trailbeam tb, List<Kinesis.Delivery> records, Context context, SpanContext parent) {
+    String clientId = clientId();
+    // Lambda's poller read the shard out of the wrapper's sight, as for an SQS record (section 2).
+    long t = Trailbeam.nowNanos();
+    CallOrder.Tick returned = CallOrder.tick();
+    String thread = Thread.currentThread().getName();
+    int size = records.size();
+    for (int index = 0; index < size; index++) {
+      Kinesis.Delivery d = records.get(index);
+      AttributesBuilder b = Attributes.builder().put("trailbeam.kind", Kinesis.KIND_RECEIVE);
+      d.base(b);
+      if (d.arrivalMs != null) {
+        b.put("trailbeam.kinesis.arrival_timestamp_ms", d.arrivalMs);
+      }
+      faas(b, context);
+      b.put("trailbeam.batch.size", (long) size);
+      b.put("trailbeam.batch.index", (long) index);
+      try {
+        Kinesis.putAll(b, Kinesis.dataAttrs(tb.capture, d.stream, d.data, d.partitionKey));
+      } catch (RuntimeException | StackOverflowError e) {
+        debug("record data attributes", e);
+        b.put("trailbeam.body.capture_status", Capture.STATUS_REDACTION_FAILED);
+      }
+      b.put("trailbeam.start_observed", false);
+      tb.emit(Trailbeam.SPAN_RECEIVE, OPERATION, "lambda", clientId, d.stream, null, b.build(), parent, t, t,
+          thread, null, returned);
+    }
+    flush();
+  }
+
+  private void safeKinesisOutcomes(Trailbeam tb, KinesisEvent event, List<Kinesis.Delivery> records, Context context,
+                                   SpanContext parent, Object result, boolean reportBatchItemFailures, Throwable err) {
+    if (tb == null) {
+      return;
+    }
+    try {
+      Map<String, String[]> decided = Kinesis.decideOutcomes(kinesisSequenceNumbers(event),
+          err != null ? null : streamFailureIdentifiers(result), reportBatchItemFailures, err != null);
+      String clientId = clientId();
+      long t = Trailbeam.nowNanos();
+      CallOrder.Tick tick = CallOrder.tick();
+      String thread = Thread.currentThread().getName();
+      int size = records.size();
+      for (int index = 0; index < size; index++) {
+        Kinesis.Delivery d = records.get(index);
+        String[] o = decided.get(d.sequenceNumber);
+        AttributesBuilder b = Attributes.builder().put("trailbeam.kind", Kinesis.KIND_OUTCOME);
+        d.base(b);
+        b.put("trailbeam.outcome", o[0]).put("trailbeam.kinesis.retry", o[1]);
+        if (err != null) {
+          b.put("trailbeam.error_type", errorType(err));
+          put(b, "trailbeam.error_message", Capture.errorMessage(tb.capture, d.stream, err.getLocalizedMessage()));
+        }
+        faas(b, context);
+        b.put("trailbeam.batch.size", (long) size);
+        b.put("trailbeam.batch.index", (long) index);
+        tb.emit(Trailbeam.SPAN_OUTCOME, OPERATION, "lambda", clientId, d.stream, null, b.build(), parent, t, t,
+            thread, tick, tick);
+      }
+      flush();
+    } catch (RuntimeException | LinkageError e) {
+      debug("outcome spans", e);
+    }
+  }
+
   /** Flush, but never hold the invocation longer than the flush timeout or fail it. */
   private static void flush() {
     try {
@@ -388,6 +494,84 @@ final class LambdaRecorder {
         publishId = a.getValue();
       }
       out.add(new SnsDelivery(arn, mid, sub != null && sub.startsWith(arn + ":") ? sub : null, ts, publishId));
+    }
+    return out;
+  }
+
+  /**
+   * K4: the event's {@code aws:kinesis} records that pass K4's checks; any other record gets no span. The runtime
+   * has decoded each record's base64 {@code data} already; it is read only to count its bytes, unless body capture
+   * is on for the stream.
+   */
+  static List<Kinesis.Delivery> kinesisRecords(KinesisEvent event) {
+    if (event == null || event.getRecords() == null) {
+      return Collections.emptyList();
+    }
+    List<Kinesis.Delivery> out = new ArrayList<>();
+    for (KinesisEvent.KinesisEventRecord r : event.getRecords()) {
+      KinesisEvent.Record k = r == null ? null : r.getKinesis();
+      if (k == null) {
+        continue;
+      }
+      java.util.Date arrival = k.getApproximateArrivalTimestamp();
+      byte[] data = null;
+      java.nio.ByteBuffer buf = k.getData();
+      if (buf != null) {
+        java.nio.ByteBuffer copy = buf.duplicate();
+        data = new byte[copy.remaining()];
+        copy.get(data);
+      }
+      Kinesis.Delivery d = Kinesis.delivery(r.getEventSource(), r.getEventSourceARN(), r.getEventID(),
+          k.getSequenceNumber(), arrival == null ? null : arrival.getTime(), data, k.getPartitionKey());
+      if (d != null) {
+        out.add(d);
+      }
+    }
+    return out;
+  }
+
+  /** The sequence numbers of every {@code aws:kinesis} record, spans or not: what {@code batchItemFailures} may name. */
+  static List<String> kinesisSequenceNumbers(KinesisEvent event) {
+    List<String> out = new ArrayList<>();
+    if (event == null || event.getRecords() == null) {
+      return out;
+    }
+    for (KinesisEvent.KinesisEventRecord r : event.getRecords()) {
+      String seq = r == null || !"aws:kinesis".equals(r.getEventSource()) || r.getKinesis() == null
+          ? null : r.getKinesis().getSequenceNumber();
+      if (Kinesis.validSequence(seq)) {
+        out.add(seq);
+      }
+    }
+    return out;
+  }
+
+  /**
+   * The {@code itemIdentifier}s of what a stream handler returned: a {@link StreamsEventResponse}, an
+   * {@link SQSBatchResponse} (the same JSON), or a {@code Map} of that shape. Null when there is no list; an entry
+   * Lambda can't read (not text, under another key, a list that is not a list) is null.
+   */
+  static List<String> streamFailureIdentifiers(Object result) {
+    List<?> items;
+    if (result instanceof StreamsEventResponse) {
+      items = ((StreamsEventResponse) result).getBatchItemFailures();
+    } else {
+      items = failureItems(result);
+    }
+    if (items == null) {
+      return null;
+    }
+    List<String> out = new ArrayList<>();
+    for (Object item : items) {
+      Object ident = null;
+      if (item instanceof StreamsEventResponse.BatchItemFailure) {
+        ident = ((StreamsEventResponse.BatchItemFailure) item).getItemIdentifier();
+      } else if (item instanceof SQSBatchResponse.BatchItemFailure) {
+        ident = ((SQSBatchResponse.BatchItemFailure) item).getItemIdentifier();
+      } else if (item instanceof Map) {
+        ident = ((Map<?, ?>) item).get("itemIdentifier");
+      }
+      out.add(ident instanceof String ? (String) ident : null);
     }
     return out;
   }

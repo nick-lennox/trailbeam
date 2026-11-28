@@ -1,1 +1,2 @@
 app.trailbeam.sqs.TrailbeamSqsExecutionInterceptor
+app.trailbeam.sqs.TrailbeamKinesisExecutionInterceptor
