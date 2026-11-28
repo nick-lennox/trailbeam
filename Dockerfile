@@ -41,10 +41,18 @@ FROM python:${PYTHON_VERSION}-slim
 ARG TRAILBEAM_EXTRAS
 LABEL org.opencontainers.image.title="trailbeam" \
       org.opencontainers.image.description="Trailbeam: per-message timelines for Amazon SQS from Trailbeam OpenTelemetry spans" \
-      org.opencontainers.image.licenses="Apache-2.0" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
       org.opencontainers.image.source="https://github.com/nick-lennox/trailbeam"
 COPY --from=build /wheels /wheels
+# Third-party notices (QV-645, LICENSING.md): the web UI's bundled packages, and in an image with the Postgres driver
+# the Cyrus SASL acknowledgement that psycopg-binary's bundled libsasl2 needs. Both in /usr/share/doc/trailbeam/;
+# the UI's is also inside the installed package, which serves it at /ui/THIRD_PARTY_NOTICES.txt.
+COPY --from=ui /src/server/src/trailbeam/server/ui/THIRD_PARTY_NOTICES.txt /usr/share/doc/trailbeam/
+COPY notices/psycopg-binary.txt /tmp/psycopg-binary.txt
 RUN pip install --no-cache-dir --no-index --find-links /wheels "trailbeam[aws,${TRAILBEAM_EXTRAS}]" && rm -rf /wheels \
+    && if python -c "import sys, importlib.util; sys.exit(importlib.util.find_spec('psycopg_binary') is None)"; then \
+        mv /tmp/psycopg-binary.txt /usr/share/doc/trailbeam/THIRD_PARTY_NOTICES.psycopg-binary.txt; \
+    else rm /tmp/psycopg-binary.txt; fi \
     && useradd --system --uid 10001 --home-dir /data --no-create-home trailbeam \
     && mkdir /data && chown trailbeam:trailbeam /data
 ENV PYTHONUNBUFFERED=1 \

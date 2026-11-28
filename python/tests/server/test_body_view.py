@@ -179,7 +179,8 @@ def test_api_search(served):
     assert status == 200 and d["body_search"]["stores_bodies"] is True
     assert sorted(m["message_id"] for m in d["messages"]) == ["m-orders-1", "m-orphan"]
     assert d["next_cursor"] is None and d["body_search"]["complete"] is True
-    assert d["body_search"]["from_ms"] == 0 and d["body_search"]["scanned"] >= 3
+    # from_ms=0 reads the longest window, the 400 days that end at to_ms (QV-860)
+    assert d["body_search"]["from_ms"] == d["body_search"]["to_ms"] - 400 * 86_400_000 and d["body_search"]["scanned"] >= 3
     one = search(served, body="body.order.qty:>=2", limit="1")[1]
     assert [m["message_id"] for m in one["messages"]] == [d["messages"][0]["message_id"]]
     rest = search(served, body="body.order.qty:>=2", limit="1", cursor=one["next_cursor"])[1]

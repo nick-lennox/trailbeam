@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Imports the server, so it is under the server's licence (LICENSING.md).
 """Writes aws-figures-parity.json: the cases on AWS reads' figures both engines must agree on (QV-589).
 
 Self-hosted Trailbeam (server/src/trailbeam/server/aws_figures.py, python/tests/server/test_aws_figures.py) and the

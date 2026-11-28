@@ -92,7 +92,7 @@ function amqpTitle(e: TimelineEvent): string | null {
 */
 function snsTitle(e: TimelineEvent): string | null {
   switch (e.type) {
-    case "received": return `Delivered by SNS to the function, attempt ${e.delivery}`;
+    case "received": return `Delivered by SNS to ${e.function ?? "the function"}, attempt ${e.delivery}`;
     case "lambda_outcome": return e.outcome === "success" ? "Handler succeeded" : `Handler failed${e.error_type ? `: ${e.error_type}` : ""}`;
     case "lambda_invocation_ended_without_outcome": return "Attempt ended with no outcome";
     default: return null;
@@ -640,9 +640,9 @@ export function Reached({ e, self, href }: { e: PublishedEvent | PutEventStep; s
     <p className="mt-1.5 max-w-[40rem] text-[13px] leading-[1.5] text-ink-2" data-reached>
       <span className="mr-1.5 text-ink">Reached</span>
       {e.reached.map((r, i) => (
-        <span key={r.queue}>
+        <span key={`${r.queue}\u0000${r.function ?? ""}`}>
           {i > 0 && "; "}
-          {r.queue}:{" "}
+          {r.function ? `${r.queue} to ${r.function}` : r.queue}:{" "}
           {r.message_ids.map((id, j) => (
             <span key={id}>
               {j > 0 && ", "}

@@ -41,6 +41,11 @@ export function ServicesList({ rows, now, spansWord = "spans", empty }: Services
                         {s.version === null ? "No service.version" : <>Version <span className="font-mono text-ink-2">{s.version}</span></>}
                       </div>
                     )}
+                    {/* below md the last span and spans columns are hidden, so they are one more line here (QV-853) */}
+                    <div className="mt-0.5 text-xs text-ink-3 md:hidden">
+                      Last span <span className="text-ink-2">{agoText(s.lastSpanMs, now)}</span>,{" "}
+                      {s.state === "gone_quiet" ? <>no {spansWord}</> : <><span className="font-mono text-ink-2">{s.spans.toLocaleString("en-US")}</span> {spansWord}</>}
+                    </div>
                   </div>
                   <StateMark tone={st.tone} note={st.note}>{st.word}</StateMark>
                   <div className="hidden text-xs text-ink-3 md:block">Last span <span className="text-ink-2">{agoText(s.lastSpanMs, now)}</span></div>

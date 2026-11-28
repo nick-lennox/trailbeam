@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Imports the server, so it is under the server's licence (LICENSING.md).
 """Writes triage-parity.json: the triage rule cases both engines must agree on (QV-593).
 
 Self-hosted Trailbeam (server/src/trailbeam/server/triage.py, python/tests/server/test_triage.py) and the shared

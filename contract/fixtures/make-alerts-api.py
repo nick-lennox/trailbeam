@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Imports the server, so it is under the server's licence (LICENSING.md).
 """Writes alerts-api.json: how an alert rule, a mute and a channel are checked, which both products must agree on
 (QV-642).
 

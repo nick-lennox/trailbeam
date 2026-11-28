@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Imports the server, so it is under the server's licence (LICENSING.md).
 """trailbeam.aws_lambda with SNS records (contract revision 3.8, section 29): one ``sns.deliver`` receive before the
 handler and one ``sns.outcome`` after it, per ``aws:sns`` record; and end to end, a boto3 publish, the function's
 delivery and its outcome on one message timeline in the server."""
@@ -204,7 +206,8 @@ def test_publish_delivery_and_outcome_are_one_timeline(sqs_endpoint):
     fn(copy.deepcopy(ev), ctx("req-2"))  # Lambda's retry of the asynchronous invocation
 
     s = to_store(list(exporter.get_finished_spans()) + list(fn_spans.get_finished_spans()))
-    key = "~aws.sns~" + r["MessageId"]
+    sub = ev["Records"][0]["EventSubscriptionArn"]
+    key = f"~aws.sns~{sub.rsplit(':', 1)[-1]}:{r['MessageId']}"  # one subscription's delivery (section 29.3)
     t = queries.message(s, key, 2 ** 62, 900)
     assert [e["type"] for e in t["events"]] == ["published", "received", "lambda_outcome", "received", "lambda_outcome"]
     pub = t["events"][0]
@@ -222,7 +225,7 @@ def test_sns_timelines_match_the_api_reference():
     import sys
     sys.path.insert(0, str(Path(__file__).parent / "server"))
     from openapi_contract import contract
-    from spans import SEC, T0, Consumer, to_proto
+    from spans import SEC, T0, Consumer, sns_delivery_key, to_proto
     from trailbeam.server import queries
     from trailbeam.server.db import SqliteStore
     from trailbeam.server.otlp import decode
@@ -239,8 +242,8 @@ def test_sns_timelines_match_the_api_reference():
     s.insert(decode(to_proto(spans).SerializeToString(), "application/x-protobuf").records)
     c = contract()
     for k in (1, 2, 3):  # failed after 1 and 2 attempts, probably dropped after 3
-        rows = [r for r in s.message_rows("~aws.sns~" + sid)]
+        rows = [r for r in s.message_rows(sns_delivery_key(sid))]
         cut = sorted(r["time_ns"] for r in rows if r["kind"] == "outcome")[k - 1]
-        t = queries.message(s, "~aws.sns~" + sid, T0 + 3600 * SEC, 900, rows=[r for r in rows if r["time_ns"] <= cut])
+        t = queries.message(s, sns_delivery_key(sid), T0 + 3600 * SEC, 900, rows=[r for r in rows if r["time_ns"] <= cut])
         assert t["state"] == ("probably_dropped" if k == 3 else "failed")
         assert c.errors("/components/schemas/Timeline", t) == []

@@ -63,6 +63,8 @@ export type ReceivedEvent = Observed & {
   /** an SNS delivery straight to a Lambda function: the topic, and the record's EventSubscriptionArn */
   topic_arn?: string | null;
   subscription_arn?: string;
+  /** An SNS delivery to a Lambda function: the function (faas.name) this message's attempts are of (QV-844). */
+  function?: string;
   sent_timestamp?: string;
   first_receive_timestamp?: string;
   dlq_source_arn?: string;
@@ -179,7 +181,7 @@ export type PublishedEvent = Observed & {
    *  trailbeam.publish_id attribute (raw delivery on) */
   joined_by: ("envelope_message_id" | "publish_id")[];
   /** the SQS messages whose receives join this publish, by queue (this message among them) */
-  reached: { queue: string; message_ids: string[] }[];
+  reached: ReachedEntry[];
   reached_truncated: boolean;
   /** SentTimestamp minus the envelope's Timestamp, both AWS clocks; only when joined through the envelope */
   sns_delivery_ms?: number;
@@ -224,7 +226,7 @@ export type PutEventStep = Observed & {
   detail_type?: string;
   joined_by: "event_id";
   /** the SQS messages whose receives join this entry, by queue (this message among them) */
-  reached: { queue: string; message_ids: string[] }[];
+  reached: ReachedEntry[];
   reached_truncated: boolean;
   /** the event's `time` from this message's receive (whole seconds); not used to place the step */
   event_time?: string;
@@ -473,3 +475,11 @@ export type TimelineEvent = SentEvent | ReceivedEvent | DeletedEvent | Visibilit
 
 /** PROPOSED (paid): where a message lives in a multi-account workspace. */
 export type Scope = { account: string; account_name: string; region: string; environment: string; tenant?: string; demo?: boolean };
+
+/** What an SNS publish or a PutEvents entry reached, by queue. `function`: a delivery straight to a Lambda function
+    (contract section 29), listed under its topic, one entry per function (QV-844). */
+export interface ReachedEntry {
+  queue: string;
+  function?: string;
+  message_ids: string[];
+}

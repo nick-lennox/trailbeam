@@ -40,7 +40,7 @@ from urllib.parse import quote
 
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
-from .sns import valid_topic_arn
+from .sns import SUBSCRIPTION_ARN, delivery_key, valid_topic_arn
 from . import eventbridge, kinesis, s3
 from .systems import KINESIS, RABBITMQ, SNS, SQS, message_key
 
@@ -57,7 +57,8 @@ DELETE_OPS = {"DeleteMessage", "DeleteMessageBatch"}
 VISIBILITY_OPS = {"ChangeMessageVisibility", "ChangeMessageVisibilityBatch"}
 OUTCOMES = {"success", "failed_reported", "failed_invalid_response", "failed_exception"}
 # Revision 3.8, section 29: an SNS delivery straight to a Lambda function. ``sns.deliver`` is read as a receive and
-# ``sns.outcome`` as an outcome, of the message ``~aws.sns~<MessageId>`` (systems.py). SNS invokes the function
+# ``sns.outcome`` as an outcome, of one subscription's delivery of the SNS message (sns.delivery_key, QV-844): SNS gives
+# every function on a topic the same MessageId, so the MessageId alone is not the key. SNS invokes the function
 # asynchronously: no receipt handle, no receive count, no batchItemFailures.
 SNS_DELIVERY_KINDS = {"sns.deliver": "receive", "sns.outcome": "outcome"}
 SNS_OUTCOMES = {"success", "failed_exception"}
@@ -364,7 +365,7 @@ def to_record(resource: dict, trace_id: str, span_id: str, start_ns: int, end_ns
 
 def _sns_delivery(rec: dict, attrs: dict) -> tuple[Optional[dict], str]:
     """A ``sns.deliver`` or ``sns.outcome`` span (section 29.3) as a receive or outcome record of the message
-    ``~aws.sns~<MessageId>``: (record, "") or (None, reason)."""
+    sns.delivery_key: (record, "") or (None, reason)."""
     name = attrs["trailbeam.kind"]
     if attrs.get("messaging.system.name") != SNS:
         return None, f"{name} span with messaging.system.name {attrs.get('messaging.system.name')!r}; needs {SNS!r}"
@@ -376,9 +377,13 @@ def _sns_delivery(rec: dict, attrs: dict) -> tuple[Optional[dict], str]:
         return None, f"{name} span without a valid aws.sns.topic.arn naming its topic"
     if rec["kind"] == "outcome" and rec["outcome"] not in SNS_OUTCOMES:
         return None, f"{name} span with trailbeam.outcome {rec['outcome']!r}; not success or failed_exception"
+    key = delivery_key(rec["message_id"], arn, attrs.get(SUBSCRIPTION_ARN), rec["faas_name"])
+    if key is None:
+        return None, (f"{name} span without a valid messaging.message.id, or with neither a valid "
+                      f"{SUBSCRIPTION_ARN} nor a valid faas.name")
     for f in _SQS_ONLY:
         rec[f] = None
-    rec["message_id"] = message_key(SNS, rec["message_id"])
+    rec["message_id"] = key
     rec["attributes"] = attrs
     return rec, ""
 
