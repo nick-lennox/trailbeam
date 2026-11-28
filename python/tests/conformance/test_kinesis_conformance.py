@@ -43,14 +43,14 @@ def listed(s, key=KEY, now=NOW):
     return item
 
 
-def attempt(n, seq, outcome, retry, inv=None, error_type=None):
+def attempt(n, seq, outcome, retry, inv=None, error_type=None, account="111122223333"):
     """Attempt ``n`` of the function at the record, ten seconds apart; ``outcome`` None: no outcome."""
     t = T0 + (2 + 10 * (n - 1)) * SEC
     inv = inv or f"req-{n}"
-    out = [kinesis_receive(F, t, seq, inv, arrival_ms=T0 // 1_000_000 + 500, order=(None, 10 * n))]
+    out = [kinesis_receive(F, t, seq, inv, arrival_ms=T0 // 1_000_000 + 500, order=(None, 10 * n), account=account)]
     if outcome is not None:
         out.append(kinesis_outcome(F, t + SEC // 2, seq, outcome, retry, inv, error_type=error_type,
-                                   order=(10 * n + 1, 10 * n + 1)))
+                                   order=(10 * n + 1, 10 * n + 1), account=account))
     return out
 
 
@@ -169,3 +169,53 @@ def test_ingest_rejects_what_k8_rejects(new_store):
     bad = kinesis_put(P, T0, SEQ)
     del bad.attrs["trailbeam.kinesis.shard_id"]
     assert reason(bad)[0].startswith("kinesis.put_record span with trailbeam.result ok and no valid")
+
+
+ARN_A = "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream"
+ARN_B = "arn:aws:kinesis:us-east-1:999988887777:stream/orders-stream"
+KEY1 = f"~aws.kinesis~orders-stream:{SHARD}:1"
+
+
+def test_streams_of_one_name_in_two_accounts_are_told_apart_by_arn(new_store):
+    """QV-870: two accounts' streams named orders-stream both give sequence number 1. The key is the same, so the
+    rows share one timeline; the state is that of the account whose attempts are worst off, its ARN is shown, and a
+    notice says the key holds more than one record. Either order: the other account's success, before or after,
+    hides nothing."""
+    for b_first in (False, True):
+        s = new_store(name=f"b_first_{b_first}")
+        a = attempt(3 if b_first else 1, "1", "success", "none", inv="a-1")
+        b = [*attempt(1 if b_first else 2, "1", "failed_exception", "from_this_record", inv="b-1",
+                      error_type="ValueError", account="999988887777"),
+             *attempt(2 if b_first else 3, "1", "failed_exception", "from_this_record", inv="b-2",
+                      error_type="ValueError", account="999988887777")]
+        put(s, kinesis_put(P, T0 + SEC, "1", start=T0), *a, *b)
+        t = queries.message(s, KEY1, NOW, LT)
+        assert t["state"] == "blocking_shard", b_first
+        assert t["kinesis"]["stream_arn"] == ARN_B and t["kinesis"]["failed_in_a_row"] == 2
+        assert t["kinesis"]["shard_blocked"] is True
+        assert codes(t) == ["kinesis_shard_blocked", "kinesis_records_merged"]
+        merged = t["notices"][-1]["message"]
+        assert ARN_A in merged and ARN_B in merged and f"The state is that of {ARN_B}" in merged
+        assert sorted({e["stream_arn"] for e in t["events"] if e["type"] == "received"}) == [ARN_A, ARN_B]
+        assert listed(s, KEY1)["state"] == "blocking_shard"
+
+
+def test_one_sequence_number_returned_to_two_puts_is_flagged(new_store):
+    """QV-870: moto numbers each shard's records 1, 2, 3, with one account and region, so a stream created again (a
+    new test run) gives the same key to a new record. Two puts that Kinesis gave one sequence number are two records."""
+    s = new_store()
+    put(s, kinesis_put(P, T0 + SEC, "1", start=T0), *attempt(1, "1", "success", "none"),
+        kinesis_put(P, T0 + 100 * SEC, "1", start=T0 + 99 * SEC))
+    t = queries.message(s, KEY1, NOW, LT)
+    assert t["state"] == "processed" and codes(t) == ["kinesis_records_merged"]
+    assert "returned this shard and sequence number to 2 puts" in t["notices"][0]["message"]
+    assert "The state is that of" not in t["notices"][0]["message"]  # one ARN: nothing to choose
+
+
+def test_one_record_with_one_arn_is_not_flagged(new_store):
+    s = new_store()
+    put(s, kinesis_put(P, T0 + SEC, "1", start=T0), *attempt(1, "1", "failed_exception", "from_this_record",
+                                                              error_type="ValueError"),
+        *attempt(2, "1", "success", "none"))
+    t = queries.message(s, KEY1, NOW, LT)
+    assert t["state"] == "processed" and codes(t) == [] and t["kinesis"]["stream_arn"] == ARN_A

@@ -4947,7 +4947,7 @@ components:
           required: [stream, stream_arn, shard_id, sequence_number, shard_blocked, failed_in_a_row]
           properties:
             stream: {type: string, description: The stream's name.}
-            stream_arn: {type: [string, 'null'], description: The stream's ARN, when a span carried it.}
+            stream_arn: {type: [string, 'null'], description: 'The stream''s ARN, when a span carried it. When the spans name more than one, the ARN whose attempts decide the state (span-contract-kinesis.md K7).'}
             shard_id: {type: [string, 'null']}
             sequence_number: {type: [string, 'null'], description: 'Kinesis''s sequence number, as decimal text (up to 129 digits).'}
             shard_blocked: {type: boolean, description: 'This record is holding back its shard: `state` is `blocking_shard`.'}
@@ -5733,8 +5733,10 @@ components:
             (contract section 29): `sns_attempt_failed`, the latest attempt failed and Lambda may retry it;
             `sns_probably_dropped`, 3 or more attempts failed and the event was probably discarded. A Kinesis record
             (span-contract-kinesis.md K7): `kinesis_will_be_retried`, Lambda delivers it again;
-            `kinesis_shard_blocked`, it keeps failing at the checkpoint and holds back its shard.
-          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped, kinesis_will_be_retried, kinesis_shard_blocked]
+            `kinesis_shard_blocked`, it keeps failing at the checkpoint and holds back its shard;
+            `kinesis_records_merged`, the key's steps are of more than one record (two or more stream ARNs, or two or
+            more puts given this sequence number).
+          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped, kinesis_will_be_retried, kinesis_shard_blocked, kinesis_records_merged]
         message: {type: string, description: The notice in words.}
         queue: {type: string, description: '`requeue_loop`: the queue. `x_death_not_a_move`: the queue x-death names.'}
         vhost: {type: [string, 'null'], description: '`requeue_loop`, `x_death_not_a_move`: the queue''s virtual host.'}

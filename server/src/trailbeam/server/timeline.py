@@ -338,8 +338,10 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         outcomes[latest["faas_invocation_id"]]["outcome"] == "success"
     kfacts = kinesis_mod.facts(rows) if stream_record else None
     if stream_record:
+        klatest = kfacts["latest"]  # the latest attempt of the stream ARN worst off (K7)
         state = kinesis_mod.record_state(kfacts["latest_retry"], kfacts["latest_outcome"] is not None,
-                                         pending_lambda, kfacts["failed_in_a_row"], latest is not None)
+                                         klatest is not None and now_ns - klatest["time_ns"] <= timeout_ns,
+                                         kfacts["failed_in_a_row"], latest is not None)
     elif sns_delivery:
         last_out = attempt_out.get(latest["row"]) if latest is not None else None
         state = sns_mod.delivery_state(len(receives), last_out["outcome"] if last_out is not None else None,
@@ -420,7 +422,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         dlq_move = None
     groups = _groups(evs, n_groups)
     first_ns, first_clock = first_seen_ns(rows)
-    shard = kinesis_mod.shard_of(rows) if stream_record else None
+    shard = kinesis_mod.shard_of(rows, kfacts["stream_arn"]) if stream_record else None
     out = {
         "message_id": mid,
         "state": state,
@@ -443,6 +445,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                    + ([_not_seen_notice(source_queue, src_count, mrc)] if dlq_move == "not_seen_on_dlq_yet" else [])
                    + ([n] if sns_delivery and (n := sns_mod.delivery_notice(state, len(receives))) else [])
                    + ([n] if stream_record and (n := kinesis_mod.notice(state, kfacts["failed_in_a_row"], shard))
+                      else [])
+                   + ([n] if stream_record and (n := kinesis_mod.merged_notice(kfacts["merged"], kfacts["stream_arn"]))
                       else []),
     }
     if stream_record:  # K7: the record's shard, and whether this record is holding it back

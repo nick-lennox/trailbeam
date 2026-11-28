@@ -907,12 +907,15 @@ def _sns_lambda_spans(p):
 
 def _kinesis_spans(p):
     """Kinesis Data Streams records (span-contract-kinesis.md): processed (with its put), will be retried after an
-    earlier record failed, blocking its shard after two failures at the checkpoint, and a put not delivered yet."""
+    earlier record failed, blocking its shard after two failures at the checkpoint, a put not delivered yet, and a
+    sequence number given to two puts (QV-870: two records under one key)."""
     from spans import kinesis_outcome, kinesis_put, kinesis_receive
     f = Consumer("env-kinesis", source="lambda", scope="kinesis-fn-1")
     seqs = ("4959033827149025660855969253836157109592157598913658801", "4959033827149025660855969253836157109592157598913658802",
             "4959033827149025660855969253836157109592157598913658803")
     out = [kinesis_put(p, T0 + SEC, seqs[0], start=T0), kinesis_put(p, T0 + SEC, "4959033827149025660855969253836157109592157598913658899", start=T0)]
+    twice = "4959033827149025660855969253836157109592157598913658898"
+    out += [kinesis_put(p, T0 + SEC, twice, start=T0), kinesis_put(p, T0 + 5 * SEC, twice, start=T0 + 4 * SEC)]
     plans = ([("success", "none")], [("success", "after_earlier_failure")], [("failed_reported", "from_this_record")] * 2)
     for seq, plan in zip(seqs, plans):
         for n, (result, retry) in enumerate(plan):
