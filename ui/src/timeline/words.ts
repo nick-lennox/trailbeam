@@ -65,7 +65,21 @@ export const STATE_WORDS: Record<Timeline["state"], string> = {
   processing: "Being handled (inferred)",
   not_deleted: "No delete seen",
   purged: "Purged",
+  processed: "Processed",
+  failed: "Failed, Lambda may retry",
+  probably_dropped: "Probably dropped",
 };
+
+/** An SNS message delivered straight to a Lambda function (contract section 29): its state's hover note. */
+export const STATE_NOTES_SNS: Partial<Record<Timeline["state"], string>> = {
+  processed: "The handler returned on the latest attempt.",
+  failed: "The latest attempt failed. By default Lambda retries a failed asynchronous invocation twice, about 1 and then 2 minutes later.",
+  probably_dropped: "Every attempt seen failed, 3 or more of them. After its default 2 retries Lambda discards the event, so it was probably dropped unless the function has an on-failure destination or a dead-letter queue. Trailbeam does not read the function's settings.",
+  processing: "The latest attempt has no outcome yet and started less than the Lambda timeout ago.",
+};
+/** What a failed attempt of an SNS delivery leads to: Lambda retries it, or after the last attempt, discards it. */
+export const SNS_RETRY_NOTE = "Lambda retries a failed SNS delivery, by default twice, about 1 and then 2 minutes later.";
+export const SNS_LAST_ATTEMPT_NOTE = "Last attempt: probably dropped unless an on-failure destination is set (or a dead-letter queue).";
 
 /** A RabbitMQ message's state (QV-307's words): done when every queue's copy was acked, refused or dead-lettered. */
 export const STATE_WORDS_RABBITMQ: Record<Timeline["state"], string> = {

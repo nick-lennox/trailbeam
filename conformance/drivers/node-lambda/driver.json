@@ -4,7 +4,7 @@
   "setup": ["{python}", "{kit}/drivers/lambda-poller/poller.py", "build", "--name", "node-lambda",
             "--dockerfile", "{driver_dir}/Dockerfile", "--context", "node", "--context", "conformance/drivers/node-lambda"],
   "command": ["{python}", "{kit}/drivers/lambda-poller/poller.py", "run", "--name", "node-lambda",
-              "--language", "node", "--runtime", "public.ecr.aws/lambda/nodejs:22"],
+              "--language", "node", "--runtime", "public.ecr.aws/lambda/nodejs:22", "--sns"],
   "variants": [
     {"name": "alone", "parent": "any",
      "about": "the wrapper with its defaults: no body capture, no error text"},

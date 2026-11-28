@@ -29,8 +29,8 @@ accepts `4` on them with the same meaning.
 | `trailbeam publish` | `sns.publish` | `send` | client hooks (SNS clients) | once per message that SNS accepted in `Publish` / `PublishBatch` to a topic (3.4, section 21) |
 | `trailbeam put_event` | `eventbridge.put_event` | `send` | client hooks (EventBridge clients) | once per entry of a `PutEvents` call, accepted or failed (3.6, section 25) |
 | `trailbeam s3_upload` | `s3.upload` | `send` | client hooks (S3 clients) | once per `PutObject`, `CompleteMultipartUpload` or `CopyObject` call, ok or failed (3.7, section 27) |
-| `trailbeam receive` | `sns.deliver` | `receive` | Lambda wrapper (Python) | once per `aws:sns` record of a Lambda event, before the handler: SNS delivered a message straight to the function (3.8, section 29) |
-| `trailbeam outcome` | `sns.outcome` | `process` | Lambda wrapper (Python) | once per `aws:sns` record, after the handler returns or throws (3.8, section 29) |
+| `trailbeam receive` | `sns.deliver` | `receive` | Lambda wrapper (Python, Node.js, Java) | once per `aws:sns` record of a Lambda event, before the handler: SNS delivered a message straight to the function (3.8, section 29) |
+| `trailbeam outcome` | `sns.outcome` | `process` | Lambda wrapper (Python, Node.js, Java) | once per `aws:sns` record, after the handler returns or throws (3.8, section 29) |
 
 "Client hooks" are the boto3 hooks (Python), the AWS SDK v3 hooks (Node.js) and the global
 `ExecutionInterceptor` for the AWS SDK for Java v2 (Java, section 20). "Lambda wrapper" is the handler wrapper
@@ -1619,8 +1619,9 @@ it tries twice more, about 1 and then 2 minutes later, and then **discards** the
 on-failure destination or a dead-letter queue ([error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)).
 That loss is what 3.8 makes visible.
 
-The Python Lambda wrapper implements this section. The Node.js and Java wrappers do not yet: they pass an SNS event to
-the handler untouched and emit nothing, as before. .NET and Go have no Lambda wrapper. HTTP/S subscribers and FIFO
+The Python, Node.js and Java Lambda wrappers implement this section. A Java handler takes one event type, so the jar
+has a wrapper of its own for SNS, `TrailbeamSnsLambdaWrapper` (and the base class `TrailbeamSnsHandler`); Python's and
+Node.js's one wrapper handles both. .NET and Go have no Lambda wrapper. HTTP/S subscribers and FIFO
 topics are not covered (Lambda supports SNS triggers for standard topics only).
 
 ### 29.1 `sns.deliver`
@@ -1714,8 +1715,8 @@ Verified (2026-11-28):
   The sample event is `python/tests/fixtures/aws_docs_sns_event.json`.
 - Two retries by default, the waits, and that an event that fails every attempt or expires is discarded unless an
   on-failure destination or a dead-letter queue is set: [error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html).
-- The wrapper on the Lambda base image's Runtime Interface Emulator, with events of that shape: the conformance kit's
-  step 6 ([`SCENARIO-LAMBDA.md`](../conformance/SCENARIO-LAMBDA.md)).
+- The Python, Node.js and Java wrappers on the Lambda base images' Runtime Interface Emulator, with events of that
+  shape: the conformance kit's step 6 ([`SCENARIO-LAMBDA.md`](../conformance/SCENARIO-LAMBDA.md)).
 
 Not verified (they need a run on AWS):
 
@@ -1729,7 +1730,7 @@ Not verified (they need a run on AWS):
 
 | 3.7 | 3.8 |
 |---|---|
-| an SNS message delivered straight to a Lambda function had no span, and its publish joined nothing | the Python wrapper emits `sns.deliver` before the handler and `sns.outcome` after it, per `aws:sns` record (29.1, 29.2) |
+| an SNS message delivered straight to a Lambda function had no span, and its publish joined nothing | the Python, Node.js and Java wrappers emit `sns.deliver` before the handler and `sns.outcome` after it, per `aws:sns` record (29.1, 29.2) |
 | | Trailbeam keys these deliveries `~aws.sns~<MessageId>`, joins the publish as the message's send, and shows `processed`, `failed` or `probably_dropped` from the latest attempt (29.3) |
 
 `trailbeam.schema_version` stays `3`: the two kinds are optional, and nothing else changes. A Trailbeam built before

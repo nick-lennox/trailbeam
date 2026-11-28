@@ -146,6 +146,18 @@ The spans' `messaging.client.id` is the log stream name (`AWS_LAMBDA_LOG_STREAM_
 execution environment. Their parent is the invocation's X-Ray trace header, when the runtime sets one; otherwise
 they are root spans. Each flush waits at most 2 seconds and never fails the invocation.
 
+**A function subscribed to an SNS topic** (contract section 29, revision 3.8). A Java handler takes one event type,
+so SNS has its own wrapper. Set the function's handler to `app.trailbeam.sqs.TrailbeamSnsLambdaWrapper::handleRequest`
+and `TRAILBEAM_LAMBDA_HANDLER` to your `RequestHandler<SNSEvent, ...>` (or `com.example.AlertsHandler::handle` for a
+public method taking `(SNSEvent, Context)` or `(SNSEvent)`), or extend `TrailbeamSnsHandler` and put your code in
+`handleSnsEvent(SNSEvent, Context)`. For each `aws:sns` record it emits a `trailbeam receive` of kind `sns.deliver`,
+exported before your handler runs, with the topic, the SNS `MessageId` and the subscription, and a `trailbeam outcome`
+of kind `sns.outcome` after it: `success`, or `failed_exception` with the exception's class name. Trailbeam joins
+them to a recorded publish, so publish, each attempt and its outcome are one message, and says when the function
+failed the attempts Lambda makes by default. Error text is turned on by the topic's name in
+`TRAILBEAM_CAPTURE_ERROR_QUEUES`. The message body is not read. The jar records no publish itself: the interceptor
+covers SQS calls only, so the publish is on the timeline when the publisher runs the Python or Node.js package.
+
 **SnapStart.** One snapshot becomes many execution environments, so after a restore the jar starts a new
 call-order scope and a new `service.instance.id`, and before the snapshot it flushes. It does this through the
 `org.crac` API that SnapStart runs, when `io.github.crac:org-crac` is on the classpath (AWS's SnapStart guide

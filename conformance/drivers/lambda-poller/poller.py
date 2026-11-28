@@ -28,6 +28,7 @@ import urllib.error
 import urllib.request
 import uuid
 from pathlib import Path
+from typing import Optional
 
 REPO = Path(__file__).resolve().parents[3]
 IGNORE = shutil.ignore_patterns("node_modules", "__pycache__", ".pytest_cache", "*.egg-info", ".venv", "dist",
@@ -79,10 +80,16 @@ def cmd_build(args) -> int:
 
 
 class Function:
-    def __init__(self, name: str, run: str):
+    def __init__(self, name: str, run: str, suffix: str = "fn", cmd: Optional[list[str]] = None,
+                 extra_env: Optional[dict] = None):
+        """``cmd`` replaces the image's CMD, the function's handler; ``extra_env`` adds variables. The kit's Java
+        function for SNS (step 6) is a second function from the same image, with the SNS wrapper as its handler: a Java
+        handler takes one event type."""
         self.image = image_tag(name)
-        self.container = f"{run}-fn"
-        self.function_name = f"{run}-fn"
+        self.container = f"{run}-{suffix}"
+        self.function_name = f"{run}-{suffix}"
+        self.cmd = cmd or []
+        self.extra_env = extra_env or {}
         # One Lambda execution environment = one log stream (contract 5); the format of a real one.
         self.log_stream = time.strftime("%Y/%m/%d") + "/[$LATEST]" + secrets.token_hex(16)
         self.url = ""
@@ -97,6 +104,7 @@ class Function:
             "AWS_REGION": os.environ.get("AWS_REGION", "elasticmq"), "AWS_DEFAULT_REGION": os.environ.get("AWS_REGION", "elasticmq"),
             "AWS_ACCESS_KEY_ID": "x", "AWS_SECRET_ACCESS_KEY": "x",
         })
+        env.update(self.extra_env)
         out = []
         for k, v in sorted(env.items()):
             out += ["-e", f"{k}={v}"]
@@ -105,7 +113,7 @@ class Function:
     def start(self) -> None:
         docker("rm", "-f", self.container, check=False)
         docker("run", "-d", "--rm", "--name", self.container, "--network", os.environ["KIT_DOCKER_NETWORK"],
-               "-p", "127.0.0.1::8080", *self.env(), self.image)
+               "-p", "127.0.0.1::8080", *self.env(), self.image, *self.cmd)
         port = int(docker("port", self.container, "8080/tcp").splitlines()[0].rsplit(":", 1)[1])
         self.url = f"http://127.0.0.1:{port}{RIE_PATH}"
         # Wait for an HTTP answer from the RIE itself: Docker's port proxy accepts connections on the host port
@@ -274,7 +282,7 @@ class Poller:
             raise SystemExit(f"[poller] cleanup: {sorted(ids)} did not come back")
 
 
-def scenario(p: Poller, run: str, sns: bool = False) -> None:
+def scenario(p: Poller, run: str, sns: bool = False, sns_fn: Optional[Function] = None) -> None:
     sqs = p.sqs
     dlq = sqs.create_queue(QueueName=f"{run}-dlq")["QueueUrl"]
     q = sqs.create_queue(QueueName=run, Attributes={
@@ -308,7 +316,10 @@ def scenario(p: Poller, run: str, sns: bool = False) -> None:
     if sns:
         # 6. SNS delivered straight to the function (contract 3.8, section 29; --sns, for wrappers that implement
         #    it): one record that succeeds, one whose handler throws.
+        #    With sns_fn (--sns-handler), on that function instead.
         topic = f"arn:aws:sns:us-east-1:000000000000:{run}-topic"
+        if sns_fn is not None:
+            p.fn = sns_fn
         p.sns(topic, "sns-success", 6)
         p.sns(topic, "sns-throw", 7)
 
@@ -329,15 +340,26 @@ def cmd_run(args) -> int:
     truth = Path(os.environ["KIT_TRUTH_FILE"])
     sqs = boto3.client("sqs", endpoint_url=os.environ["KIT_SQS_ENDPOINT"], region_name=os.environ.get("AWS_REGION", "elasticmq"))
     fn = Function(args.name, run)
-    fn.start()
+    fns = [fn]
+    sns_fn = None
+    if args.sns_handler:
+        sns_fn = Function(args.name, run, "sns-fn", cmd=[args.sns_handler],
+                          extra_env=dict(kv.split("=", 1) for kv in args.sns_env))
+        fns.append(sns_fn)
     p = Poller(sqs, fn)
+    logs = ""
     try:
-        scenario(p, run, sns=args.sns)
+        for f in fns:
+            f.start()
+        scenario(p, run, sns=args.sns, sns_fn=sns_fn)
         time.sleep(0.5)  # the RIE writes the last log lines after it answers
     finally:
-        logs = fn.logs()
-        Path(os.environ.get("KIT_WORKDIR", ".")).joinpath(f"{run}.function.log").write_text(logs)
-        fn.stop()
+        # The SNS function's invocations come last (step 6), so its log follows the first function's.
+        for f in fns:
+            out = f.logs()
+            Path(os.environ.get("KIT_WORKDIR", ".")).joinpath(f"{f.container}.log" if f is not fn else f"{run}.function.log").write_text(out)
+            logs += out
+            f.stop()
     lines = handler_lines(logs)
     if len(lines) != len(p.invocations):
         raise SystemExit(f"[poller] {len(p.invocations)} invocations but {len(lines)} KIT_HANDLER lines in the function log")
@@ -371,6 +393,10 @@ def main(argv=None) -> int:
     r.add_argument("--language", default="")
     r.add_argument("--runtime", default="")
     r.add_argument("--sns", action="store_true", help="also play section 29's SNS deliveries (contract 3.8)")
+    r.add_argument("--sns-handler", default="",
+                   help="play them on a second function from the image, with this handler (its CMD)")
+    r.add_argument("--sns-env", action="append", default=[], metavar="NAME=VALUE",
+                   help="a variable for that second function")
     r.set_defaults(fn=cmd_run)
     args = ap.parse_args(argv)
     return args.fn(args)

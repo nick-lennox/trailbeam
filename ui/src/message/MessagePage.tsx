@@ -22,7 +22,7 @@ import { Tooltip } from "../design/Tooltip.tsx";
 import { CopyText } from "../design/CopyText.tsx";
 import { StatePill } from "../design/pills.tsx";
 import { SystemBadge } from "../design/SystemBadge.tsx";
-import { shownId, systemOf } from "../systems.ts";
+import { isSnsDelivery, shownId, systemOf } from "../systems.ts";
 import { Notices, TimelineView } from "../timeline/Timeline.tsx";
 import { answerFor, consumersOf } from "../summary.ts";
 import type { Notice, Timeline } from "../timeline/types.ts";
@@ -114,7 +114,8 @@ export function MessagePage(p: MessagePageProps) {
       <TopBar search={p.search} fresh={p.fresh} />
       <div className="px-8 pt-6 pb-12">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-          <Crumbs href={href} queue={t.source_queue} id={id} Link={Link} />
+          {/* an SNS delivery straight to a Lambda function is on no queue: its source_queue is the topic's name */}
+          <Crumbs href={href} queue={isSnsDelivery(t) ? undefined : t.source_queue} id={id} Link={Link} />
           {/* the message page has no time range: its link is the message (and the tab open), the same for anyone who can see it */}
           <span className="ml-auto flex items-center gap-4 text-xs">
             <CopyText value={id} label="Copy message ID" />
@@ -129,7 +130,7 @@ export function MessagePage(p: MessagePageProps) {
           <StatePill m={t} />
           <SystemBadge system={systemOf(t.message_id)} />
           <span className="text-ink-3">Message <span className={`${mono} text-caption break-all text-ink-2`}>{id}</span></span>
-          {consumers.length > 0 && <span>{systemOf(t.message_id) === "rabbitmq" ? "Delivered to" : "Received by"} <span className={`${mono} text-caption text-ink`}>{consumers.join(", ")}</span></span>}
+          {consumers.length > 0 && <span>{systemOf(t.message_id) === "rabbitmq" || isSnsDelivery(t) ? "Delivered to" : "Received by"} <span className={`${mono} text-caption text-ink`}>{consumers.join(", ")}</span></span>}
           {p.tenant && (
             p.href.tenant
               ? <Link href={p.href.tenant(p.tenant)} className="rounded-full border border-line bg-surface px-2.5 py-0.5 hover:border-line-strong">Tenant <span className={`${mono} text-caption text-ink`}>{p.tenant}</span></Link>

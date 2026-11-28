@@ -5,24 +5,29 @@
   message and a RabbitMQ message whose application set the same ID text are two messages, and every page can tell
   which system a message is on from its key alone, with nothing else from the server.
 
-  The names are each system's own: "Amazon SQS" and "RabbitMQ". Pure: no React, so a server module can import it.
+  An SNS message delivered straight to a Lambda function (contract revision 3.8, section 29) is `~aws.sns~<MessageId>`:
+  it is on no queue.
+
+  The names are each system's own: "Amazon SQS", "Amazon SNS" and "RabbitMQ". Pure: no React, so a server module can import it.
 */
 
-export type MessagingSystem = "aws.sqs" | "rabbitmq";
+export type MessagingSystem = "aws.sqs" | "rabbitmq" | "aws.sns";
 
 export const SQS: MessagingSystem = "aws.sqs";
 export const RABBITMQ: MessagingSystem = "rabbitmq";
+export const SNS: MessagingSystem = "aws.sns";
 
 const MARK = "~";
-const NAMED: readonly MessagingSystem[] = [RABBITMQ, SQS];
+const NAMED: readonly MessagingSystem[] = [RABBITMQ, SQS, SNS];
 
 /** Each system's name, as a badge and a sentence write it. */
-export const SYSTEM_NAME: Record<MessagingSystem, string> = { "aws.sqs": "Amazon SQS", rabbitmq: "RabbitMQ" };
+export const SYSTEM_NAME: Record<MessagingSystem, string> = { "aws.sqs": "Amazon SQS", rabbitmq: "RabbitMQ", "aws.sns": "Amazon SNS" };
 
 /** A system's badge note: what the badge says about where the message's steps come from. */
 export const SYSTEM_NOTE: Record<MessagingSystem, string> = {
   "aws.sqs": "An Amazon SQS message. Its steps are SQS calls: SendMessage, ReceiveMessage, DeleteMessage.",
   rabbitmq: "A RabbitMQ message. Its steps are AMQP 0-9-1 methods: basic.publish, basic.deliver, basic.ack. Each queue an exchange routed it to holds its own copy.",
+  "aws.sns": "An Amazon SNS message that a topic delivered straight to a Lambda function, with no queue in between. Its steps are the publish, each attempt Lambda made, and the handler's outcome.",
 };
 
 /** (system, message ID) of a message key, as systems.split reads it. A key it could not have written is an SQS ID. */
@@ -51,3 +56,7 @@ export const systemOfQueueUrl = (url: string | null | undefined): MessagingSyste
 /** Whether a message (a timeline or a list row) is a RabbitMQ message: its `system`, else its key. */
 export const isRabbitMq = (m: { message_id?: string | null; system?: string | null }) =>
   m.system === RABBITMQ || systemOf(m.message_id) === RABBITMQ;
+
+/** Whether a message is an SNS message delivered straight to a Lambda function (contract section 29): on no queue. */
+export const isSnsDelivery = (m: { message_id?: string | null; system?: string | null }) =>
+  m.system === SNS || systemOf(m.message_id) === SNS;

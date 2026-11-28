@@ -676,9 +676,15 @@ def _sources_of(rows, i, j) -> list[str]:
     return order_mod._edge_sources(rows[i], rows[j])
 
 
-def _label(ev: dict) -> str:
+def _label(ev: dict, sns_delivery: bool = False) -> str:
+    """How the order's words name a step. ``sns_delivery``: the message is an SNS delivery straight to a Lambda
+    function (contract section 29), whose receives are SNS's attempts, not SQS receives."""
     t = ev["type"]
     d = ev.get("delivery")
+    if sns_delivery and t == "received":
+        return f"attempt {d}" if d is not None else "an attempt"
+    if sns_delivery and t == "lambda_outcome":
+        return f"the outcome of attempt {d}" if d is not None else "the handler's outcome"
     of = f" of delivery {d}" if d is not None else ""  # a RabbitMQ settle
     of_receive = f" of receive {d}" if d is not None else ""  # an SQS step: SQS's word is receive (QV-746)
     if t == "sent":
@@ -715,7 +721,7 @@ def _ms(ms: int) -> str:
 def _after_entry(rows, events, order, i: int, j: int, ev_id: str) -> dict:
     """Why observed event j is shown after observed event i, in plain words, per proving source."""
     a, b = rows[i], rows[j]
-    who = _label(events[i])
+    who = _label(events[i], "mid" in a.keys() and sns_mod.is_delivery(a["mid"]))
     why = []
     sources = order.edges[(i, j)]
     for src in sources:

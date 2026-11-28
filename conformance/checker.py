@@ -1135,17 +1135,25 @@ def check_lambda(header: dict, calls: list[dict], spans: list[Span], *, run: str
 
 def lambda_order(expected: list[Expected]) -> list[Problem]:
     """Contract 2 and 2a: the spans of one invocation share a moment and a tick, the outcome's tick comes after
-    the receive's, and invocations (made one after the other) are ordered by both."""
+    the receive's, and invocations (made one after the other) are ordered by both, within one execution environment
+    (one log stream, section 5). The Java kit plays step 6 on a second function: its SNS wrapper is another handler."""
     problems = []
     by_call: dict[int, dict[str, list[Expected]]] = defaultdict(lambda: defaultdict(list))
     for e in expected:
         if e.span is not None:
             by_call[e.call["call"]][e.op].append(e)
-    scopes = {e.span.get("trailbeam.order.scope") for e in expected if e.span is not None}
-    if len(scopes) > 1:
-        problems.append(Problem("run", f"{len(scopes)} different trailbeam.order.scope values in one execution "
-                                f"environment: {', '.join(sorted(map(str, scopes)))}", rule="2a"))
-    prev = None
+    def env(c: dict) -> str:
+        return (c.get("handler") or {}).get("log_stream") or ""
+
+    scopes: dict[str, set] = defaultdict(set)
+    for e in expected:
+        if e.span is not None:
+            scopes[env(e.call)].add(e.span.get("trailbeam.order.scope"))
+    for s in scopes.values():
+        if len(s) > 1:
+            problems.append(Problem("run", f"{len(s)} different trailbeam.order.scope values in one execution "
+                                    f"environment: {', '.join(sorted(map(str, s)))}", rule="2a"))
+    prevs: dict[str, tuple] = {}
     for n in sorted(by_call):
         ops = by_call[n]
         c = (ops.get("receive") or ops.get("outcome"))[0].call
@@ -1172,11 +1180,12 @@ def lambda_order(expected: list[Expected]) -> list[Problem]:
                 problems.append(Problem(where, f"clock: the receive ({rcv[0].span.end}) is after the outcome "
                                         f"({out[0].span.end})", rule="2"))
         first = (rcv or out)[0].span
+        prev = prevs.get(env(c))
         if prev is not None:
             pn, last = prev
             r, i = last.get("trailbeam.order.returned"), first.get("trailbeam.order.returned")
             if isinstance(r, int) and isinstance(i, int) and not r < i:
                 problems.append(Problem(where, f"call order: invocation {pn} ended at tick {r}, but this later one "
                                         f"starts at tick {i}", rule="2a"))
-        prev = (n, (out or rcv)[0].span)
+        prevs[env(c)] = (n, (out or rcv)[0].span)
     return problems

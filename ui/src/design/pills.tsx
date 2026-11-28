@@ -106,6 +106,11 @@ export function stateLook(m: StateOf): Look {
     if (m.deliveries === 0) return { label: "Not delivered", icon: Send, cls: NEUTRAL };
     if (m.state === "not_deleted") return { label: "No ack seen", icon: PauseCircle, cls: "bg-serious-soft text-serious-text ring-serious-ring" };
   }
+  // An SNS message delivered straight to a Lambda function (contract section 29): on no queue, so its state is its
+  // latest attempt's, in Lambda's words
+  if (m.state === "processed") return { label: "Processed", icon: CheckCircle2, cls: GOOD };
+  if (m.state === "failed") return { label: "Failed, may be retried", icon: RotateCw, cls: "bg-warning-soft text-warning-text ring-warning-ring" };
+  if (m.state === "probably_dropped") return { label: "Probably dropped", icon: XOctagon, cls: "bg-critical-soft text-critical-text ring-critical-ring" };
   if (m.state === "deleted") return { label: "Deleted", icon: CheckCircle2, cls: GOOD };
   if (m.state === "deleted_inferred") return { label: "Deleted by Lambda", icon: CheckCircle2, cls: GOOD };
   if (m.state === "purged") return { label: "Purged", icon: Eraser, cls: NEUTRAL };

@@ -66,7 +66,7 @@ public class LambdaHandler implements RequestHandler<SQSEvent, SQSBatchResponse>
     return new SQSBatchResponse(failures);
   }
 
-  private static String json(String s) {
+  static String json(String s) {
     if (s == null) {
       return "null";
     }

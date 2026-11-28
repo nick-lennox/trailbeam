@@ -1,6 +1,7 @@
 package app.trailbeam.sqs;
 
 import com.amazonaws.services.lambda.runtime.Context;
+import com.amazonaws.services.lambda.runtime.events.SNSEvent;
 import com.amazonaws.services.lambda.runtime.events.SQSBatchResponse;
 import com.amazonaws.services.lambda.runtime.events.SQSEvent;
 import io.opentelemetry.api.common.Attributes;
@@ -16,6 +17,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
+import java.util.regex.Pattern;
 
 /**
  * The Lambda wrapper's spans (contract sections 4.2, 4.4 and 15.2), shared by {@link TrailbeamSqsHandler} and
@@ -23,6 +25,10 @@ import java.util.function.Function;
  * before the handler runs, so a timeout or out-of-memory kill cannot lose it. After the handler returns or
  * throws it emits one {@code trailbeam outcome} per record. A killed invocation has no outcome; Trailbeam infers
  * it.
+ *
+ * <p>For an SNS event (a function subscribed to a topic, contract revision 3.8, section 29), {@link #invokeSns} emits
+ * the same two spans per {@code aws:sns} record, with kinds {@code sns.deliver} and {@code sns.outcome}: SNS invokes
+ * the function asynchronously, so there is no receipt handle, no receive count and no {@code batchItemFailures}.
  */
 final class LambdaRecorder {
   static final String OPERATION = "LambdaEvent";
@@ -32,9 +38,18 @@ final class LambdaRecorder {
   static final String FAILED_EXCEPTION = "failed_exception";
   static final long FLUSH_TIMEOUT_MS = 2000;
 
+  static final String KIND_SNS_DELIVER = "sns.deliver";
+  static final String KIND_SNS_OUTCOME = "sns.outcome";
+  static final String SYSTEM_SNS = "aws.sns";
+  static final String PUBLISH_ID_ATTRIBUTE = "trailbeam.publish_id";
+  // Section 21.3's checks on an envelope's fields, as the Python and Node.js packages make them.
+  static final Pattern SNS_MESSAGE_ID = Pattern.compile("^[A-Za-z0-9-]{1,100}$");
+  static final Pattern TOPIC_ARN = Pattern.compile("^arn:[a-z0-9-]+:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}(?:[.]fifo)?$");
+  static final Pattern PUBLISH_ID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
+
   /** The user's handler, called once per invocation. */
-  interface Handler {
-    Object call(SQSEvent event, Context context) throws Throwable;
+  interface Handler<E> {
+    Object call(E event, Context context) throws Throwable;
   }
 
   private final Function<String, String> env;
@@ -47,7 +62,7 @@ final class LambdaRecorder {
    * Runs {@code handler} on {@code event}, with the spans around it, and returns what it returned or throws what
    * it threw. Nothing the recorder does can fail the invocation: a failure to emit is logged at debug level.
    */
-  Object invoke(Handler handler, SQSEvent event, Context context, boolean reportBatchItemFailures) throws Throwable {
+  Object invoke(Handler<SQSEvent> handler, SQSEvent event, Context context, boolean reportBatchItemFailures) throws Throwable {
     List<SQSEvent.SQSMessage> records = sqsRecords(event);
     if (records.isEmpty()) {
       return handler.call(event, context);
@@ -77,6 +92,37 @@ final class LambdaRecorder {
       throw err;
     }
     safeOutcomes(tb, records, context, decideOutcomes(ids, result, reportBatchItemFailures), parent, null);
+    return result;
+  }
+
+  /**
+   * 3.8 (section 29): runs {@code handler} on an SNS event, with one {@code sns.deliver} before it and one
+   * {@code sns.outcome} after it per {@code aws:sns} record, and returns what it returned or throws what it threw.
+   * Lambda ignores what an asynchronous invocation returns, so the outcome is {@code success} or
+   * {@code failed_exception}.
+   */
+  Object invokeSns(Handler<SNSEvent> handler, SNSEvent event, Context context) throws Throwable {
+    List<SnsDelivery> deliveries = snsRecords(event);
+    if (deliveries.isEmpty()) {
+      return handler.call(event, context);
+    }
+    Trailbeam tb = null;
+    SpanContext parent = null;
+    try {
+      tb = Trailbeam.get();
+      parent = parent(env);
+      snsReceives(tb, deliveries, context, parent);
+    } catch (RuntimeException | LinkageError e) {
+      debug("receive spans", e);
+    }
+    Object result;
+    try {
+      result = handler.call(event, context);
+    } catch (Throwable err) {
+      safeSnsOutcomes(tb, deliveries, context, parent, err);
+      throw err;
+    }
+    safeSnsOutcomes(tb, deliveries, context, parent, null);
     return result;
   }
 
@@ -177,6 +223,89 @@ final class LambdaRecorder {
     flush();
   }
 
+  /** One {@code aws:sns} record that passed section 21.3's checks, with what both of its spans carry. */
+  static final class SnsDelivery {
+    final String topic;
+    final String topicArn;
+    final String messageId;
+    final String subscriptionArn;
+    final Long timestampMs;
+    final String publishId;
+
+    SnsDelivery(String topicArn, String messageId, String subscriptionArn, Long timestampMs, String publishId) {
+      this.topicArn = topicArn;
+      this.topic = topicArn.substring(topicArn.lastIndexOf(':') + 1);
+      this.messageId = messageId;
+      this.subscriptionArn = subscriptionArn;
+      this.timestampMs = timestampMs;
+      this.publishId = publishId;
+    }
+
+    /** 29.1's attributes that the delivery and its outcome both carry. */
+    AttributesBuilder base() {
+      AttributesBuilder b = Attributes.builder()
+          // These two replace the span name's sqs.* kind and aws.sqs system, which Trailbeam.emit puts first.
+          .put("messaging.system.name", SYSTEM_SNS)
+          .put("messaging.message.id", messageId)
+          .put("aws.sns.topic.arn", topicArn);
+      put(b, "trailbeam.sns.subscription_arn", subscriptionArn);
+      return b;
+    }
+  }
+
+  private void snsReceives(Trailbeam tb, List<SnsDelivery> deliveries, Context context, SpanContext parent) {
+    String clientId = clientId();
+    // SNS invoked the function through Lambda's asynchronous queue: as for an SQS record, the wrapper sees only that
+    // the delivery happened no later than now (section 2), so the start is not observed.
+    long t = Trailbeam.nowNanos();
+    CallOrder.Tick returned = CallOrder.tick();
+    String thread = Thread.currentThread().getName();
+    for (SnsDelivery d : deliveries) {
+      AttributesBuilder b = d.base()
+          .put("trailbeam.kind", KIND_SNS_DELIVER)
+          // 21.3's attributes: the Sns object is the envelope, so 21.5's join applies unchanged
+          .put("trailbeam.sns.message_id", d.messageId)
+          .put("trailbeam.sns.topic_arn", d.topicArn);
+      if (d.timestampMs != null) {
+        b.put("trailbeam.sns.timestamp_ms", d.timestampMs);
+      }
+      put(b, "trailbeam.sns.publish_id", d.publishId);
+      faas(b, context);
+      b.put("trailbeam.start_observed", false);
+      tb.emit(Trailbeam.SPAN_RECEIVE, OPERATION, "lambda", clientId, d.topic, null, b.build(), parent, t, t,
+          thread, null, returned);
+    }
+    flush();
+  }
+
+  private void safeSnsOutcomes(Trailbeam tb, List<SnsDelivery> deliveries, Context context, SpanContext parent,
+                               Throwable err) {
+    if (tb == null) {
+      return;
+    }
+    try {
+      String clientId = clientId();
+      long t = Trailbeam.nowNanos();
+      CallOrder.Tick tick = CallOrder.tick();
+      String thread = Thread.currentThread().getName();
+      for (SnsDelivery d : deliveries) {
+        AttributesBuilder b = d.base()
+            .put("trailbeam.kind", KIND_SNS_OUTCOME)
+            .put("trailbeam.outcome", err == null ? SUCCESS : FAILED_EXCEPTION);
+        if (err != null) {
+          b.put("trailbeam.error_type", errorType(err));
+          put(b, "trailbeam.error_message", Capture.errorMessage(tb.capture, d.topic, err.getLocalizedMessage()));
+        }
+        faas(b, context);
+        tb.emit(Trailbeam.SPAN_OUTCOME, OPERATION, "lambda", clientId, d.topic, null, b.build(), parent, t, t,
+            thread, tick, tick);
+      }
+      flush();
+    } catch (RuntimeException | LinkageError e) {
+      debug("outcome spans", e);
+    }
+  }
+
   /** Flush, but never hold the invocation longer than the flush timeout or fail it. */
   private static void flush() {
     try {
@@ -223,6 +352,42 @@ final class LambdaRecorder {
       if (r != null && "aws:sqs".equals(r.getEventSource()) && !empty(r.getMessageId())) {
         out.add(r);
       }
+    }
+    return out;
+  }
+
+  /**
+   * 3.8 (section 29.1): the event's {@code aws:sns} records whose {@code Sns} object has a {@code Type} of
+   * {@code Notification} and a valid {@code MessageId} and {@code TopicArn}; any other record gets no span. Nothing
+   * else ({@code Message}, {@code Subject}, the signature) is read.
+   */
+  static List<SnsDelivery> snsRecords(SNSEvent event) {
+    if (event == null || event.getRecords() == null) {
+      return Collections.emptyList();
+    }
+    List<SnsDelivery> out = new ArrayList<>();
+    for (SNSEvent.SNSRecord r : event.getRecords()) {
+      SNSEvent.SNS sns = r == null || !"aws:sns".equals(r.getEventSource()) ? null : r.getSNS();
+      if (sns == null || !"Notification".equals(sns.getType())) {
+        continue;
+      }
+      String mid = sns.getMessageId();
+      String arn = sns.getTopicArn();
+      if (mid == null || arn == null || !SNS_MESSAGE_ID.matcher(mid).matches() || !TOPIC_ARN.matcher(arn).matches()) {
+        continue;
+      }
+      String sub = r.getEventSubscriptionArn();
+      Long ts = null;
+      // The runtime parsed Sns.Timestamp (ISO 8601, UTC) into a Joda DateTime; 21.3 reads it from 1970 on.
+      if (sns.getTimestamp() != null && sns.getTimestamp().getMillis() >= 0) {
+        ts = sns.getTimestamp().getMillis();
+      }
+      String publishId = null;
+      SNSEvent.MessageAttribute a = sns.getMessageAttributes() == null ? null : sns.getMessageAttributes().get(PUBLISH_ID_ATTRIBUTE);
+      if (a != null && "String".equals(a.getType()) && a.getValue() != null && PUBLISH_ID.matcher(a.getValue()).matches()) {
+        publishId = a.getValue();
+      }
+      out.add(new SnsDelivery(arn, mid, sub != null && sub.startsWith(arn + ":") ? sub : null, ts, publishId));
     }
     return out;
   }

@@ -443,3 +443,29 @@ def test_an_sns_run_needs_both_sns_cases(sns_run):
 def test_sns_timestamps():
     assert checker.sns_timestamp_ms("2019-01-02T12:45:07.000Z") == 1546433107000
     assert checker.sns_timestamp_ms("2026-11-28T10:00:00.123Z") == 1795860000123
+
+
+JAVA_SNS_FIXTURE = "java-lambda-sns-alone"  # Java: step 6 on a second function (--sns-handler), its SNS wrapper
+
+
+def test_the_recorded_java_sns_run_passes_with_two_execution_environments():
+    settings, header, calls, spans = load(JAVA_SNS_FIXTURE)
+    streams = {c["handler"]["log_stream"] for c in calls}
+    assert len(streams) == 2 and len({s.get("trailbeam.order.scope") for s in ours(spans, "receive")}) == 2
+    report = run_check(settings, header, calls, spans)
+    assert report.ok, checker.render(report)
+    assert report.expected == report.matched == report.spans == 18
+
+
+def test_call_order_is_checked_per_execution_environment():
+    """Two scopes, or ticks that go back, within one log stream still fail the run (contract 2a)."""
+    run = load(JAVA_SNS_FIXTURE)
+    first = run[2][0]["handler"]["log_stream"]
+
+    def m(spans, calls):
+        for c in calls:
+            c["handler"]["log_stream"] = first
+
+    text = broken(run, m)
+    assert "2 different trailbeam.order.scope values in one execution environment" in text
+    assert "call order: invocation 6 ended at tick" in text
