@@ -110,6 +110,14 @@
       <artifactId>opentelemetry-exporter-sender-jdk</artifactId>
     </dependency>
 
+    <!-- TrailbeamKinesisExecutionInterceptor reads Kinesis requests through the SDK's generic SdkPojo fields, so it
+         needs no Kinesis class at run time; the tests use the real client. -->
+    <dependency>
+      <groupId>software.amazon.awssdk</groupId>
+      <artifactId>kinesis</artifactId>
+      <version>${aws.sdk.version}</version>
+      <scope>test</scope>
+    </dependency>
     <dependency>
       <groupId>org.junit.jupiter</groupId>
       <artifactId>junit-jupiter</artifactId>
