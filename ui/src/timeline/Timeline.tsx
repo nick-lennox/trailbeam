@@ -1031,7 +1031,7 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
       <ol className="px-3 pt-5 pb-2 md:px-6" aria-label="Steps, in proven order">
         {items}
       </ol>
-      <ErrorCauses causes={errorCauses(t)} attempts={!!sns || !!kin} />
+      <ErrorCauses causes={errorCauses(t)} via={sns ? "sns" : kin ? "kinesis" : "sqs"} />
     </article>
   );
 }

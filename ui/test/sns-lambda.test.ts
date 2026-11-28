@@ -110,3 +110,18 @@ test("a publish that reached two functions lists one delivery per function, each
   assert.match(text(html), /Reached alerts-topic to alerts-fn: 3c4d5e6f…5e6f \(this message\) ?; alerts-topic to audit-fn: 3c4d5e6f…5e6f/);
   assert.match(html, /href="\/m\/~aws\.sns~5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f"/);
 });
+
+test("the Handler errors box counts Lambda's attempts, with no SQS receive or queue (QV-854)", () => {
+  let boxes = 0;
+  for (const t of timelines) {
+    const html = text(render(t));
+    const at = html.indexOf("Handler errors, by cause");
+    if (at < 0) continue;
+    boxes++;
+    const box = html.slice(at);
+    assert.doesNotMatch(box, /receive|queue/i, t.message_id);
+    assert.match(box, /attempts? \d/, t.message_id);
+    assert.match(box, /for a function SNS delivers to only when the SNS topic's name is listed in their error text setting/, t.message_id);
+  }
+  assert.ok(boxes >= 2, "the fixtures have failed SNS deliveries");
+});
