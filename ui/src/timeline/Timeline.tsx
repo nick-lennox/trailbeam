@@ -134,6 +134,13 @@ function title(e: TimelineEvent, amqp = false, sns = false): string {
   }
 }
 
+/** Each step's title on this message's timeline, as the step list names it (the message page's lanes use it, QV-773). */
+export function stepTitles(t: Timeline): (e: TimelineEvent) => string {
+  const amqp = isRabbitMq(t);
+  const sns = isSnsDelivery(t);
+  return (e) => title(e, amqp, sns);
+}
+
 /** A RabbitMQ step's short label, as the server's page names it (web.py _ref). */
 function amqpShort(e: TimelineEvent): string | null {
   const d = "delivery" in e && e.delivery ? ` of ${e.delivery}` : "";
