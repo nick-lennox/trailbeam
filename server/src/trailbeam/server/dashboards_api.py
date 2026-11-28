@@ -153,7 +153,8 @@ def _iso_ms(text: Any) -> float:
     if not isinstance(text, str):
         return math.nan
     try:
-        return datetime.fromisoformat(text).timestamp() * 1000
+        # timeline's times end in Z, which Python 3.10's fromisoformat doesn't read (3.11 does)
+        return datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp() * 1000
     except ValueError:
         return math.nan
 
