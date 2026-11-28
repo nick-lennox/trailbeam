@@ -6,7 +6,7 @@ import { Button } from "../design/Button.tsx";
 import { UiLink, useNav } from "../design/nav.tsx";
 import { TH } from "../explorer/columns.ts";
 import { useDashboardsEnv } from "./env.tsx";
-import { fmtLimit, TONE_WORD, type Alert, type Tone } from "./measures.ts";
+import { fmtLimit, isLimit, TONE_WORD, type Alert, type Tone } from "./measures.ts";
 import { makeStarter, STARTERS, type Dashboard, type Widget } from "./types.ts";
 import { Mini } from "./Mini.tsx";
 import { DeleteDashboard, FIELD, IconBtn, Labeled, Menu, MenuItem, Modal, StateMark, TONE_TEXT, TONE_VAR } from "./ui.tsx";
@@ -99,8 +99,8 @@ export function DashboardsPage({ dashboards, server }: { dashboards: Dashboard[]
                     const cell = "border-b border-line px-2.5 py-3 group-hover:bg-sunken";
                     const facts: [string, ReactNode][] = [
                       ["Severity", TONE_WORD[a.tone]],
-                      ...(rule?.warn !== undefined && m ? [["Warning", <>{rule.below ? "below" : "above"} <span className="font-mono text-caption">{fmtLimit(rule.warn, m.unit)}</span></>] as [string, ReactNode]] : []),
-                      ...(rule?.crit !== undefined && m ? [["Critical", <>{rule.below ? "below" : "above"} <span className="font-mono text-caption">{fmtLimit(rule.crit, m.unit)}</span></>] as [string, ReactNode]] : []),
+                      ...(rule && isLimit(rule.warn) && m ? [["Warning", <>{rule.below ? "below" : "above"} <span className="font-mono text-caption">{fmtLimit(rule.warn, m.unit)}</span></>] as [string, ReactNode]] : []),
+                      ...(rule && isLimit(rule.crit) && m ? [["Critical", <>{rule.below ? "below" : "above"} <span className="font-mono text-caption">{fmtLimit(rule.crit, m.unit)}</span></>] as [string, ReactNode]] : []),
                       ...(m ? [["Measure", m.label] as [string, string]] : []),
                       ...(a.widget.filter ? [["Filter", <span className="font-mono text-caption">{a.widget.filter}</span>] as [string, ReactNode]] : []),
                       ["Time window", <span className="font-mono text-caption">{a.widget.time ?? "1h"}</span>],
