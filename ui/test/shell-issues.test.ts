@@ -22,7 +22,9 @@ function withLocation<T>(pathname: string, search: string, run: () => Promise<T>
 
 test("a link's age, queue and range; with none, the server's age and the list's own range", async () => {
   const { readIssuesUrl } = await import("../shell/issues.tsx");
-  assert.deepEqual(readIssuesUrl("", NOW), { age: null, badAge: false, queue: null, range: null });
+  assert.deepEqual(readIssuesUrl("", NOW), { age: null, badAge: false, queue: null, range: null, status: "open" });
+  assert.equal(readIssuesUrl("?status=resolved", NOW).status, "resolved", "the triage filter");
+  assert.equal(readIssuesUrl("?status=nope", NOW).status, "open", "a filter it has no name for is Open");
   const u = readIssuesUrl("?age=15m&queue=orders&range=4h", NOW);
   assert.equal(u.age, 900);
   assert.equal(u.queue, "orders");
@@ -46,6 +48,8 @@ test("an issue's page is /issues/<cause ID>, as the hosted app's is", async () =
   assert.equal(issueIdOf("/issues/a/b"), null);
   assert.equal(issuesHref({ age: null, range: null }, null, "a b"), "/issues/a%20b");
   assert.equal(issuesHref({ age: 3600, range: null }, "orders"), "/issues?age=1h&queue=orders");
+  assert.equal(issuesHref({ age: null, range: null, status: "mine" }, null, "abc"), "/issues/abc?status=mine", "an issue keeps the list's filter");
+  assert.equal(issuesHref({ age: null, range: null, status: "open" }, null), "/issues", "Open is the default, so not in the link");
 });
 
 test("/stuck goes to Issues with its queue, age, range and cause", async () => {

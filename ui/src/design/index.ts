@@ -77,3 +77,10 @@ export {
 } from "../redrive/Redrive.tsx";
 // the Services list (QV-816): the open-source Services page and the hosted Connections page
 export { ServicesList, type ServicesListProps } from "../services/ServicesList.tsx";
+// triage (QV-833): the row control and menu, the cause panel and its notes, the status tag and filters, for both products
+export {
+  CausePanel, NoteBox, NoteText, StatusFilters, TRIAGE_EMPTY, TriageButtons, TriageControl, TriageProvider, TriageRowTag, TriageTag,
+  fullTime as triageFullTime, menuItems as triageMenuItems, useLocalTime, useTriage,
+  type CauseLite, type CausePanelProps, type Member as TriageMember, type MenuItemOf as TriageMenuItem, type StatusForm, type TriageActions,
+  type TriageCtxValue, type TriageDone, type TriageProviderProps, type TriageResult,
+} from "../triage/index.ts";
