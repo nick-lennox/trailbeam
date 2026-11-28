@@ -23,8 +23,9 @@ const WHICH: Record<"sqs" | "sns" | "kinesis", string> = {
 };
 
 /** `via`: an SNS delivery straight to a function or a Kinesis record is on no queue, so its deliveries are
- *  Lambda's attempts, not receives. */
-export function ErrorCauses({ causes, via = "sqs" }: { causes: ErrorCause[]; via?: "sqs" | "sns" | "kinesis" }) {
+ *  Lambda's attempts, not receives. `attemptOf`: how the timeline names the attempt an outcome step is of, when it
+ *  numbers them its own way (a Kinesis record: per function, QV-892). */
+export function ErrorCauses({ causes, via = "sqs", attemptOf }: { causes: ErrorCause[]; via?: "sqs" | "sns" | "kinesis"; attemptOf?: (step: string) => string | undefined }) {
   if (!causes.length) return null;
   const attempts = via !== "sqs";
   const total = causes.reduce((a, c) => a + c.count, 0);
@@ -36,13 +37,13 @@ export function ErrorCauses({ causes, via = "sqs" }: { causes: ErrorCause[]; via
         it before it leaves the function.
       </p>
       <ul className="mt-3 grid max-w-[48rem] gap-2">
-        {causes.map((c) => (
+        {causes.map((c) => ({ c, which: attemptOf ? [...new Set(c.steps.flatMap((s) => attemptOf(s) ?? []))] : c.deliveries.map(String) })).map(({ c, which }) => (
           <li key={c.steps[0]} className="grid gap-1 rounded-card border border-line bg-surface px-4 py-3 shadow-card">
             <div className="flex flex-wrap items-baseline gap-x-3 gap-y-1">
               <span className={`${c.errorType ? "font-mono text-caption" : "text-[13px]"} font-medium text-critical-text`}>{c.errorType ?? OUTCOME[c.outcome] ?? c.outcome}</span>
               <span className="text-xs text-ink-3">
                 {c.count === 1 ? "Once" : <><span className="font-mono tabular-nums">{c.count}</span> times</>}
-                {c.deliveries.length > 0 && <>, {attempts ? (c.deliveries.length === 1 ? "attempt" : "attempts") : c.deliveries.length === 1 ? "receive" : "receives"} <span className="font-mono tabular-nums">{c.deliveries.join(", ")}</span></>}
+                {which.length > 0 && <>, {attempts ? (which.length === 1 ? "attempt" : "attempts") : which.length === 1 ? "receive" : "receives"} <span className="font-mono tabular-nums">{which.join(", ")}</span></>}
                 {", "}{c.first === c.last ? <span className="font-mono tabular-nums">{time(c.first)}</span> : <><span className="font-mono tabular-nums">{time(c.first)}</span> to <span className="font-mono tabular-nums">{time(c.last)}</span></>} UTC
                 {", "}{c.steps.length === 1 ? "step" : "steps"} <span className="font-mono tabular-nums">{c.steps.join(", ")}</span>
               </span>

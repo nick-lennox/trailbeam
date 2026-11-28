@@ -112,7 +112,7 @@ export function stateLook(m: StateOf): Look {
   if (m.state === "failed") return { label: "Failed, may be retried", icon: RotateCw, cls: "bg-warning-soft text-warning-text ring-warning-ring" };
   if (m.state === "probably_dropped") return { label: "Probably dropped", icon: XOctagon, cls: "bg-critical-soft text-critical-text ring-critical-ring" };
   // A Kinesis record (span-contract-kinesis.md K7): on no queue either, its state from its latest attempt
-  if (m.state === "will_be_retried") return { label: "Will be delivered again", icon: RotateCw, cls: "bg-warning-soft text-warning-text ring-warning-ring" };
+  if (m.state === "will_be_retried") return { label: "Lambda may deliver again", icon: RotateCw, cls: "bg-warning-soft text-warning-text ring-warning-ring" };
   if (m.state === "blocking_shard") return { label: "Blocking its shard", icon: Ban, cls: "bg-critical-soft text-critical-text ring-critical-ring" };
   if (m.state === "not_delivered" || (isKinesisRecord(m) && m.deliveries === 0)) return { label: "Not delivered", icon: Send, cls: NEUTRAL };
   if (m.state === "deleted") return { label: "Deleted", icon: CheckCircle2, cls: GOOD };

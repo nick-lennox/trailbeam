@@ -41,7 +41,7 @@ test("put, delivery and outcome: a processed record reads as one timeline in Kin
   assert.match(words, /Put on stream orders-stream on shard shardId-000000000000 and delivered to orders-fn, whose handler succeeded, so Lambda checkpointed past it\./);
   assert.match(words, /State Processed Stream orders-stream Shard shardId-000000000000 Attempts 1 /);
   assert.match(words, / Put on stream orders-stream /);
-  assert.match(words, / Delivered to the function, attempt 1 /);
+  assert.match(words, / Delivered to orders-fn, attempt 1 /);
   assert.match(words, / Handler succeeded /);
   assert.match(words, /Stream ARN arn:aws:kinesis:us-east-1:111122223333:stream\/orders-stream/);
   assert.match(words, new RegExp(`Sequence number ${SEQ}1`));
@@ -60,7 +60,7 @@ test("the record that keeps failing at the checkpoint says it blocks its shard, 
   assert.match(words, /whose handler failed it 2 times in a row\. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back the later records of the shard \(with a ParallelizationFactor above 1, only those with its partition key\)\./);
   assert.match(words, /State Blocking its shard/);
   assert.match(words, / Handler reported this record failed /);
-  assert.match(words, /Delivered to the function, attempt 2/);
+  assert.match(words, /Delivered to orders-fn, attempt 2/);
   // attempt 1's outcome says what Lambda does next; the latest one carries the blocked-shard note
   const notes = [...html.matchAll(/data-kinesis-note="(\w+)">([^<]+)</g)].map((m) => [m[1], m[2]]);
   assert.deepEqual(notes.map(([k]) => k), ["retry", "blocked"]);
@@ -76,7 +76,7 @@ test("a record the handler did not fail is delivered again after an earlier reco
   const html = render(t);
   const words = text(html);
   assert.match(words, /whose handler succeeded, but a record before it in the batch failed, so Lambda delivers it again unless the retries have run out\./);
-  assert.match(words, /State Will be delivered again/);
+  assert.match(words, /State Lambda may deliver again/);
   const notes = [...html.matchAll(/data-kinesis-note="(\w+)">([^<]+)</g)].map((m) => m[2]);
   assert.equal(notes.length, 2);
   for (const n of notes) assert.match(n, /^A record before this one in the batch failed, so Lambda delivers this one again/);
@@ -94,7 +94,7 @@ test("a record put and not delivered yet", () => {
 });
 
 test("the state pill says the Kinesis states, always with an icon and a label", () => {
-  for (const [state, label] of [["processed", "Processed"], ["will_be_retried", "Will be delivered again"],
+  for (const [state, label] of [["processed", "Processed"], ["will_be_retried", "Lambda may deliver again"],
     ["blocking_shard", "Blocking its shard"], ["not_delivered", "Not delivered"]] as const) {
     const look = stateLook(byState(state));
     assert.equal(look.label, label);

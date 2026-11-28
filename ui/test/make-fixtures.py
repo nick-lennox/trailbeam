@@ -17,6 +17,8 @@ is tested on what Trailbeam really returns.
   publish whose delivery succeeded, one whose only attempt failed so far, and one whose 3 attempts all failed
 - test/fixtures/kinesis-lambda-timelines.json: span-contract-kinesis.md: records of one shard put to a Kinesis stream
   and delivered to a Lambda function: processed, blocking_shard, will_be_retried and not_delivered
+- test/fixtures/kinesis-two-functions-timelines.json: records read by two Lambda functions on one stream (QV-892),
+  each with its own attempts: blocking_shard (twice) and will_be_retried by search-fn, and processed by both
 
     pip install -e ./python -e ./server   # from the repository root
     python ui/test/make-fixtures.py
@@ -209,3 +211,41 @@ write("kinesis-lambda-timelines.json",
       "record that failed at the checkpoint twice in a row (blocking_shard), the record after it that Lambda delivers "
       "again (will_be_retried), and a record put and not delivered yet (not_delivered).",
       timelines([(to_proto(kspans).SerializeToString(), "application/x-protobuf")]))
+
+# QV-892: one record read by two functions on one stream (QV-869), each with its own event source mapping and
+# checkpoint, and so its own attempts. Three records on shard 1 of search-stream: search-fn fails record 1 twice at the
+# checkpoint, then billing-fn processes it (blocking_shard, decided by search-fn); search-fn reports record 2 failed
+# once, then billing-fn processes it (will_be_retried, to search-fn); both functions process record 3 once (processed);
+# billing-fn processes record 4 between search-fn's two failures (blocking_shard, search-fn's attempts 1 and 2).
+KS = Consumer("2026/11/28/[$LATEST]6a7b8c", service="search-fn", scope="55555555-5555-4555-8555-555555555555")
+KB = Consumer("2026/11/28/[$LATEST]9d0e1f", service="billing-fn", scope="66666666-6666-4666-8666-666666666666")
+TWO = "search-stream"
+TSEQ = ["49670000000000000000000000000000000000000000000000000001",
+        "49670000000000000000000000000000000000000000000000000002",
+        "49670000000000000000000000000000000000000000000000000003",
+        "49670000000000000000000000000000000000000000000000000004"]
+fail = ("failed_exception", "from_this_record", "ValueError")
+plans = [(TSEQ[0], [("search-fn", *fail), ("search-fn", *fail), ("billing-fn", "success", "none", None)]),
+         (TSEQ[1], [("search-fn", "failed_reported", "from_this_record", None),
+                    ("billing-fn", "success", "none", None)]),
+         (TSEQ[2], [("search-fn", "success", "none", None), ("billing-fn", "success", "none", None)]),
+         (TSEQ[3], [("search-fn", *fail), ("billing-fn", "success", "none", None), ("search-fn", *fail)])]
+TT = T0 + 200 * SEC
+tspans = []
+for r, (seq, plan) in enumerate(plans):
+    t0 = TT + 100 * r * SEC
+    tspans.append(kinesis_put(K, t0 + SEC, seq, stream=TWO, start=t0, order=(1, 2)))
+    for n, (fn, outcome, retry, err) in enumerate(plan, 1):
+        c, t, inv = (KS if fn == "search-fn" else KB), t0 + (2 + 10 * n) * SEC, f"{fn}-{r + 1}-{n}"
+        tspans.append(kinesis_receive(c, t, seq, inv, stream=TWO, arrival_ms=(t0 + SEC) // 10**6,
+                                      order=(None, 10 * n), function=fn))
+        tspans.append(kinesis_outcome(c, t + SEC // 2, seq, outcome, retry, inv, stream=TWO, error_type=err,
+                                      order=(10 * n + 1, 10 * n + 1), function=fn))
+
+write("kinesis-two-functions-timelines.json",
+      "GET /api/messages/{id} for Kinesis Data Streams records read by two Lambda functions on one stream (QV-869, "
+      "QV-892), made by Trailbeam itself (ui/test/make-fixtures.py) from python/tests/server/spans.py: search-fn fails "
+      "the first record twice at the checkpoint, then billing-fn processes it (blocking_shard); search-fn reports the "
+      "second failed once, then billing-fn processes it (will_be_retried); both process the third (processed); "
+      "billing-fn processes the fourth between search-fn's two failures at the checkpoint (blocking_shard).",
+      timelines([(to_proto(tspans).SerializeToString(), "application/x-protobuf")]))
