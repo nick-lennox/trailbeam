@@ -97,6 +97,8 @@ test("the headline and the state pill say what happened in RabbitMQ's terms", ()
   assert.match(pill(byId("m-noroute")), /Not delivered/);
   // acked on orders.dlq: handled from the DLQ, not still in it (QV-795)
   assert.match(pill(byId("m-reject")), /Acked from the DLQ/);
+  // a consumer tag is one unbroken string: it wraps rather than running past its card at phone width (QV-822)
+  assert.match(view(byId("m-happy")), /Consumer tag <span class="[^"]*break-all[^"]*">ctag-1</);
 });
 
 test("a fanout to two queues is one message with two rows, one per queue copy, and not a duplicate", () => {
@@ -258,6 +260,8 @@ test("the Messages list shows a RabbitMQ message's ID as set, with its badge and
   assert.equal(col("state").text(fan), "Done");
   assert.equal(col("state").text(items.find((m) => m.message_id === "~rabbitmq~m-stuck")!), "No ack seen");
   assert.equal(messageLevel(items.find((m) => m.message_id === "~rabbitmq~m-loop")!).word, "Delivered more than once");
+  // the row's level bar says what its badge says: acked from the DLQ, not deleted (QV-822)
+  assert.deepEqual(messageLevel(items.find((m) => m.message_id === "~rabbitmq~m-reject")!), { level: "warn", word: "Acked from a dead-letter queue" });
 });
 
 /* ── the queue page and "In ‹queue› now" (QV-800) ──────────────────── */
