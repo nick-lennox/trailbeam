@@ -103,21 +103,25 @@ function snsTitle(e: TimelineEvent): string | null {
   A Kinesis Data Streams record (span-contract-kinesis.md K7): on no queue either. Its put wrote it to a shard of a
   stream, each receive is one delivery Lambda made, and each outcome says whether Lambda delivers it again.
 */
-function kinesisTitle(e: TimelineEvent): string | null {
+function kinesisTitle(e: TimelineEvent, kin: KinesisView): string | null {
+  const a = kin.attempts.get(e.id);
+  // With two or more functions on the stream, an outcome names its function too: their attempts interleave (QV-892)
+  const whose = kin.many && a?.fn ? `${a.fn}'s handler` : "Handler";
   switch (e.type) {
     case "sent": return `Put on stream ${e.queue}`;
-    case "received": return `Delivered to the function, attempt ${e.delivery}`;
+    case "received": return `Delivered to ${a?.fn ?? "the function"}, attempt ${a?.n ?? e.delivery}`;
     case "lambda_outcome":
-      if (e.outcome === "success") return "Handler succeeded";
-      if (e.outcome === "failed_reported") return "Handler reported this record failed";
-      if (e.outcome === "failed_invalid_response") return "Handler's batchItemFailures was invalid, so the batch failed";
-      return `Handler failed${e.error_type ? `: ${e.error_type}` : ""}`;
-    case "lambda_invocation_ended_without_outcome": return "Attempt ended with no outcome";
+      if (e.outcome === "success") return `${whose} succeeded`;
+      if (e.outcome === "failed_reported") return `${whose} reported this record failed`;
+      if (e.outcome === "failed_invalid_response") return `${whose}'s batchItemFailures was invalid, so the batch failed`;
+      return `${whose} failed${e.error_type ? `: ${e.error_type}` : ""}`;
+    case "lambda_invocation_ended_without_outcome":
+      return kin.many && a?.fn ? `${a.fn}'s attempt ${a.n} ended with no outcome` : "Attempt ended with no outcome";
     default: return null;
   }
 }
 
-function title(e: TimelineEvent, amqp = false, sns = false, kin = false): string {
+function title(e: TimelineEvent, amqp = false, sns = false, kin?: KinesisView): string {
   if (amqp || isAmqpStep(e)) {
     const t = amqpTitle(e);
     if (t !== null) return t;
@@ -127,7 +131,7 @@ function title(e: TimelineEvent, amqp = false, sns = false, kin = false): string
     if (t !== null) return t;
   }
   if (kin) {
-    const t = kinesisTitle(e);
+    const t = kinesisTitle(e, kin);
     if (t !== null) return t;
   }
   switch (e.type) {
@@ -161,7 +165,7 @@ function title(e: TimelineEvent, amqp = false, sns = false, kin = false): string
 export function stepTitles(t: Timeline): (e: TimelineEvent) => string {
   const amqp = isRabbitMq(t);
   const sns = isSnsDelivery(t);
-  const kin = isKinesisRecord(t);
+  const kin = kinesisViewOf(t);
   return (e) => title(e, amqp, sns, kin);
 }
 
@@ -185,13 +189,19 @@ function amqpShort(e: TimelineEvent): string | null {
 }
 
 /** Short label for an event, as the concurrent box names its members ("e2 receive 1"). */
-function shortLabel(e: TimelineEvent, amqp = false, sns = false, kin = false): string {
+function shortLabel(e: TimelineEvent, amqp = false, sns = false, kin?: KinesisView): string {
   if (amqp || isAmqpStep(e)) {
     const t = amqpShort(e);
     if (t !== null) return t;
   }
-  if ((sns || kin) && e.type === "received") return `attempt ${e.delivery}`;
-  if ((sns || kin) && e.type === "lambda_outcome") return e.delivery ? `outcome of attempt ${e.delivery}` : "handler outcome";
+  if (kin && (e.type === "received" || e.type === "lambda_outcome")) {
+    const a = kin.attempts.get(e.id);
+    const which = a ? `${kin.many && a.fn ? `${a.fn}'s ` : ""}attempt ${a.n}` : null;
+    if (e.type === "received") return which ?? `attempt ${e.delivery}`;
+    return which ? `outcome of ${which}` : "handler outcome";
+  }
+  if (sns && e.type === "received") return `attempt ${e.delivery}`;
+  if (sns && e.type === "lambda_outcome") return e.delivery ? `outcome of attempt ${e.delivery}` : "handler outcome";
   if (kin && e.type === "sent") return "the put";
   switch (e.type) {
     case "sent": return e.deduplicated ? "the deduplicated send" : "the send";
@@ -218,7 +228,7 @@ function shortLabel(e: TimelineEvent, amqp = false, sns = false, kin = false): s
 }
 
 /** How the record names an earlier step ("After e3 (the visibility change on receive 1)"). */
-function refLabel(e: TimelineEvent, amqp = false, sns = false, kin = false): string {
+function refLabel(e: TimelineEvent, amqp = false, sns = false, kin?: KinesisView): string {
   if (sns || kin) return shortLabel(e, amqp, sns, kin);
   if (amqp || isAmqpStep(e)) {
     const d = "delivery" in e && e.delivery ? ` of delivery ${e.delivery}` : "";
@@ -380,7 +390,7 @@ function OrderLink({ entries }: { entries: Link[] }) {
 /** One fact about a step: a label in words, and its value in the mono face; a fact that is only words has no value. */
 type Fact = [label: string, value?: string];
 
-function facts(e: TimelineEvent, sns = false, kin = false): Fact[] {
+function facts(e: TimelineEvent, sns = false, kin?: KinesisView): Fact[] {
   const out: Fact[] = [];
   if ("consumer" in e) {
     const c = e.consumer;
@@ -393,8 +403,13 @@ function facts(e: TimelineEvent, sns = false, kin = false): Fact[] {
   if (e.type === "sent" && e.deduplicated) out.push(["Deduplicated, so it enqueued nothing"]);
   if (isAmqpStep(e)) return [...out, ...amqpFacts(e)];
   if (kin && e.type === "sent") { if (e.shard_id) out.push(["Shard", e.shard_id]); }
-  else if (kin && e.type === "received") { out.push(["Attempt", String(e.delivery)]); if (e.shard_id) out.push(["Shard", e.shard_id]); }
-  else if (kin && e.type === "lambda_outcome") { if (e.delivery) out.push(["Attempt", String(e.delivery)]); }
+  else if (kin && (e.type === "received" || e.type === "lambda_outcome")) {
+    // The attempt number is the function's own: each function on the stream has its own checkpoint (QV-892)
+    const a = kin.attempts.get(e.id);
+    if (a?.fn) out.push(["Function", a.fn]);
+    if (a) out.push(["Attempt", String(a.n)]);
+    if (e.type === "received" && e.shard_id) out.push(["Shard", e.shard_id]);
+  }
   else if (sns && e.type === "received") out.push(["Attempt", String(e.delivery)], ["Asynchronous invocation"]);
   else if (sns && e.type === "lambda_outcome") { if (e.delivery) out.push(["Attempt", String(e.delivery)]); }
   else if (e.type === "received") {
@@ -523,7 +538,7 @@ function OrderTag({ s, amqp = false }: { s: string; amqp?: boolean }) {
   return <SourceTag kind={s === "inferred_from" ? "inferred" : "recorded"} note={words?.long}>{words?.label ?? s}</SourceTag>;
 }
 
-function Why({ e, byId, amqp = false, sns = false, kin = false }: { e: TimelineEvent; byId: ById; amqp?: boolean; sns?: boolean; kin?: boolean }) {
+function Why({ e, byId, amqp = false, sns = false, kin }: { e: TimelineEvent; byId: ById; amqp?: boolean; sns?: boolean; kin?: KinesisView }) {
   const rows: { label: string; entry: AfterEntry }[] = [
     ...e.after.map((a) => ({ label: `After ${a.event} (${refLabel(byId.get(a.event)!, amqp, sns, kin)})`, entry: a })),
     ...("before" in e && e.before ? [{ label: `Before ${e.before.event} (${refLabel(byId.get(e.before.event)!, amqp, sns, kin)})`, entry: e.before }] : []),
@@ -683,18 +698,54 @@ function snsNote(e: TimelineEvent, sns: SnsView | undefined): string | null {
 }
 
 /**
-  A Kinesis record (span-contract-kinesis.md K7): `blocked` is the outcome of its latest attempt when the record holds
-  back its shard, the step that carries the blocked-shard note.
+  A Kinesis record (span-contract-kinesis.md K7). Every function reading the stream has its own event source mapping
+  and checkpoint, so its own attempts (QV-869): `attempts` gives each attempt's steps (its delivery, its outcome) the
+  function they are of and the attempt's number among that function's. `blocked` is the latest outcome of the function
+  whose state is the record's (`kinesis.function`) when the record holds back its shard: the step that carries the
+  blocked-shard note. `many`: two or more functions' attempts are shown.
 */
-type KinesisView = { blocked: string | null; note: string };
+type KinesisAttempt = { fn: string | null; arn: string | null; n: number };
+type KinesisView = { blocked: string | null; note: string; attempts: Map<string, KinesisAttempt>; many: boolean };
+
+/** Whose attempts a delivery is, as the server counts them (kinesis.py _lane): its stream ARN and function. */
+const laneOf = (arn: string | null | undefined, fn: string | null | undefined) => `${arn ?? ""} ${fn ?? ""}`;
 
 export function kinesisViewOf(t: Timeline): KinesisView | undefined {
   if (!isKinesisRecord(t)) return undefined;
-  const outs = t.events.filter((e) => e.type === "lambda_outcome");
   const k = t.kinesis;
+  const attempts = new Map<string, KinesisAttempt>();
+  const byDelivery = new Map<number, KinesisAttempt>();
+  const counts = new Map<string, number>();
+  for (const e of t.events) {
+    if (e.type !== "received") continue;
+    const lane = laneOf(e.stream_arn, e.function);
+    const a = { fn: e.function ?? null, arn: e.stream_arn ?? null, n: (counts.get(lane) ?? 0) + 1 };
+    counts.set(lane, a.n);
+    attempts.set(e.id, a);
+    byDelivery.set(e.delivery, a);
+  }
+  // An outcome, or an attempt that ended without one, is of the delivery it names
+  for (const e of t.events) {
+    if ((e.type === "lambda_outcome" || e.type === "lambda_invocation_ended_without_outcome") && e.delivery !== undefined) {
+      const a = byDelivery.get(e.delivery);
+      if (a) attempts.set(e.id, a);
+    }
+  }
+  // The deciding function's outcomes (on the record's stream ARN, when the spans name two); with no function named
+  // (an older server), every outcome, as before
+  const deciding = k?.function ?? null;
+  const decides = (e: TimelineEvent & { type: "lambda_outcome" }) => {
+    if (deciding === null) return true;
+    const a = attempts.get(e.id);
+    return (e.function ?? a?.fn) === deciding && (!k?.stream_arn || !a?.arn || a.arn === k.stream_arn);
+  };
+  const outs = t.events.filter((e) => e.type === "lambda_outcome" && decides(e));
+  const fns = new Set([...attempts.values()].map((a) => a.fn));
   return {
     blocked: t.state === "blocking_shard" && outs.length ? outs[outs.length - 1].id : null,
     note: kinesisBlockedNote(k?.shard_id ?? null, k?.failed_in_a_row ?? 2),
+    attempts,
+    many: fns.size > 1 || (k?.functions?.length ?? 0) > 1,
   };
 }
 
@@ -719,7 +770,7 @@ function Step({ e, byId, self, href, open = false, compact = false, last = false
   const blocked = kin !== undefined && e.id === kin.blocked;
   const lastAttempt = note !== null && note === SNS_LAST_ATTEMPT_NOTE;
   const spots: BlindSpot[] = e.type === "aws_step" ? e.blind_spots : e.type === "moved_to_dead_letter_queue" && e.source === "sqs_dlq_source" ? ["dlq_not_verified_on_real_sqs"] : [];
-  const attempt = e.type === "received" && (e.receive_count ?? e.delivery) > 1 && !e.dlq_source_arn && !e.dead_letter;
+  const attempt = e.type === "received" && (kin?.attempts.get(e.id)?.n ?? e.receive_count ?? e.delivery) > 1 && !e.dlq_source_arn && !e.dead_letter;
   const failed = tone(e) === "lost";
   return (
     <li className={`grid grid-cols-[1.5rem_1fr] gap-x-3 ${compact ? "" : "md:grid-cols-[8.5rem_1.5rem_1fr]"}`}>
@@ -739,11 +790,11 @@ function Step({ e, byId, self, href, open = false, compact = false, last = false
         </div>
         <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1.5">
           <span className={`${mono} text-micro text-ink-3`}>{e.id}</span>
-          <h4 className={`text-[15px] leading-[1.45] font-medium ${attempt ? "text-warning-text" : failed ? "text-critical-text" : "text-ink"}`}>{title(e, amqp, !!sns, !!kin)}</h4>
+          <h4 className={`text-[15px] leading-[1.45] font-medium ${attempt ? "text-warning-text" : failed ? "text-critical-text" : "text-ink"}`}>{title(e, amqp, !!sns, kin)}</h4>
           {sourceTags(e)}
           <TraceLink e={e} />
         </div>
-        <Facts items={facts(e, !!sns, !!kin)} />
+        <Facts items={facts(e, !!sns, kin)} />
         {reason && <p className="mt-1.5 max-w-[38rem] text-sm leading-[1.5] text-ink-2">{reason}</p>}
         {note && <p className={`mt-1.5 max-w-[38rem] text-sm leading-[1.5] ${lastAttempt ? "font-medium text-critical-text" : "text-ink-2"}`} data-sns-note="">{note}</p>}
         {kNote && <p className={`mt-1.5 max-w-[38rem] text-sm leading-[1.5] ${blocked ? "font-medium text-critical-text" : "text-ink-2"}`} data-kinesis-note={blocked ? "blocked" : "retry"}>{kNote}</p>}
@@ -755,7 +806,7 @@ function Step({ e, byId, self, href, open = false, compact = false, last = false
             Why it&rsquo;s here, and the record
           </summary>
           <div className="mt-2 grid max-w-[40rem] gap-3 border-l border-line py-1 pl-4">
-            {e.after.length > 0 || ("before" in e && e.before) ? <Why e={e} byId={byId} amqp={amqp} sns={!!sns} kin={!!kin} /> : <p className="text-[13px] text-ink-2">The first step seen for this message.</p>}
+            {e.after.length > 0 || ("before" in e && e.before) ? <Why e={e} byId={byId} amqp={amqp} sns={!!sns} kin={kin} /> : <p className="text-[13px] text-ink-2">The first step seen for this message.</p>}
             <Detail e={e} />
           </div>
         </details>
@@ -819,7 +870,7 @@ function ConcurrentBox({ g, members, byId, self, href, amqp = false, sns, kin }:
             {marks.map(([m, k]) => (
               <li key={m.id} className="grid grid-cols-1 gap-x-3 gap-y-1 sm:grid-cols-[10.5rem_1fr] sm:items-center">
                 <span className="flex items-center gap-1.5 truncate text-xs text-ink-2">
-                  <Node e={m} size={10} /> <span className={`${mono} text-micro text-ink-3`}>{m.id}</span> {shortLabel(m, amqp, !!sns, !!kin)}
+                  <Node e={m} size={10} /> <span className={`${mono} text-micro text-ink-3`}>{m.id}</span> {shortLabel(m, amqp, !!sns, kin)}
                 </span>
                 <span className="relative block h-4">
                   <span className="absolute inset-x-0 top-1/2 h-px -translate-y-1/2 bg-line" />
@@ -989,7 +1040,7 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
     ...(kin && t.kinesis?.shard_id ? [["Shard", <span key="sh" className={mono}>{t.kinesis.shard_id}</span>] as [string, ReactNode]] : []),
     ...(amqp && (t.publishes ?? 0) > 1 ? [["Publishes", <span key="p" className={mono}>{t.publishes}</span>] as [string, ReactNode]] : []),
     kin
-      ? ["Attempts", <span key="r" className={mono}>{t.deliveries}</span>]
+      ? ["Attempts", <span key="r"><span className={mono}>{t.deliveries}</span>{kin.many && t.kinesis?.functions?.length ? <span className="text-ink-3"> ({t.kinesis.functions.map((f, i) => <span key={i}>{i ? ", " : ""}{f.function ?? "unnamed function"} <span className={mono}>{f.attempts}</span></span>)})</span> : null}</span>]
       : sns
       ? ["Attempts", <span key="r"><span className={mono}>{t.deliveries}</span> <span className="text-ink-3">(<span className={mono}>{t.successful_deliveries}</span> succeeded)</span></span>]
       : amqp
@@ -1031,7 +1082,7 @@ export function TimelineView({ t, answer, openSteps = [], messageHref, inPage = 
       <ol className="px-3 pt-5 pb-2 md:px-6" aria-label="Steps, in proven order">
         {items}
       </ol>
-      <ErrorCauses causes={errorCauses(t)} via={sns ? "sns" : kin ? "kinesis" : "sqs"} />
+      <ErrorCauses causes={errorCauses(t)} via={sns ? "sns" : kin ? "kinesis" : "sqs"} attemptOf={kin ? (id) => { const a = kin.attempts.get(id); return a && (kin.many && a.fn ? `${a.fn} ${a.n}` : String(a.n)); } : undefined} />
     </article>
   );
 }

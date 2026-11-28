@@ -1,4 +1,4 @@
-import type { Timeline } from "./timeline/types.ts";
+import type { KinesisFunctionFacts, Timeline } from "./timeline/types.ts";
 import { isKinesisRecord, isRabbitMq, isSnsDelivery } from "./systems.ts";
 import { RETURN_CAUSES } from "./timeline/words.ts";
 import { leftDlq } from "./model/dlq.ts";
@@ -100,23 +100,43 @@ function snsAnswer(t: Timeline): string {
   again. It is on no queue, so nothing is received, deleted or left in a queue.
 */
 function kinesisAnswer(t: Timeline): string {
-  const consumers = consumersOf(t);
-  const fn = consumers.length ? names(consumers) : "the function";
-  const stream = t.kinesis?.stream ?? t.current_queue;
-  const shard = t.kinesis?.shard_id ? ` on shard ${t.kinesis.shard_id}` : "";
+  const k = t.kinesis;
+  const stream = k?.stream ?? t.current_queue;
+  const shard = k?.shard_id ? ` on shard ${k.shard_id}` : "";
   const put = t.send_observed ? `Put on stream ${stream}${shard} and delivered` : `Delivered from stream ${stream}${shard}`;
-  const n = t.deliveries;
-  const last = [...t.events].reverse().find((e) => e.type === "lambda_outcome");
-  switch (t.state) {
-    case "not_delivered":
-      return `Put on stream ${stream}${shard} and not delivered to a function yet.`;
+  if (t.state === "not_delivered") return `Put on stream ${stream}${shard} and not delivered to a function yet.`;
+  // Each function reading the stream has its own checkpoint and attempts (QV-869). The record's state is that of
+  // kinesis.function, so the sentence is about its attempts; the others' are named after it (QV-892).
+  const lanes = k?.functions ?? [];
+  const deciding = k?.function ?? null;
+  const lane = deciding === null ? undefined
+    : lanes.find((f) => f.function === deciding && (!k?.stream_arn || f.stream_arn === k.stream_arn)) ?? lanes.find((f) => f.function === deciding);
+  const consumers = consumersOf(t);
+  const fn = deciding ?? (consumers.length ? names(consumers) : "the function");
+  const n = lane?.attempts ?? t.deliveries;
+  const outs = t.events.filter((e) => e.type === "lambda_outcome" && (deciding === null || e.function === undefined || e.function === deciding));
+  const last = outs[outs.length - 1];
+  const others = lanes.filter((f) => f !== lane);
+  const fnNames = [...new Set(lanes.map((f) => f.function ?? "an unnamed function"))];
+  if (t.state === "processed" && others.length && lanes.every((f) => f.state === "processed")) {
+    return lanes.every((f) => f.attempts === 1)
+      ? `${put} once to each of ${names(fnNames)}. Each handler succeeded, so Lambda checkpointed past it for every function.`
+      : `${put} to ${names(fnNames)}. Lambda checkpointed past it for every function: ${lanes.map((f) => `${f.function ?? "an unnamed function"} on attempt ${f.attempts}`).join(", ")}.`;
+  }
+  return decidingSentence(t.state, put, fn, n, last, k?.failed_in_a_row, others.length > 0) + othersSentence(others);
+}
+
+/** The sentence about the deciding function's attempts at a Kinesis record. `shared`: other functions read the stream. */
+function decidingSentence(state: Timeline["state"], put: string, fn: string, n: number, last: Timeline["events"][number] | undefined,
+                          failedInARow: number | undefined, shared: boolean): string {
+  switch (state) {
     case "processed":
       return n === 1 ? `${put} to ${fn}, whose handler succeeded, so Lambda checkpointed past it.`
         : `${put} to ${fn} ${plural(n, "time")}. On attempt ${n} Lambda checkpointed past it.`;
     case "processing":
       return `${put} to ${fn}, probably being handled now (inferred): attempt ${n} has no outcome yet.`;
     case "blocking_shard":
-      return `${put} to ${fn}, whose handler failed it ${plural(t.kinesis?.failed_in_a_row ?? n, "time")} in a row. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back the later records of the shard (with a ParallelizationFactor above 1, only those with its partition key).`;
+      return `${put} to ${fn}, whose handler failed it ${plural(failedInARow ?? n, "time")} in a row. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back ${shared ? `${fn}'s processing of ` : ""}the later records of the shard (with a ParallelizationFactor above 1, only those with its partition key).`;
     case "will_be_retried":
       if (last?.type === "lambda_outcome" && last.outcome === "success")
         return `${put} to ${fn}, whose handler succeeded, but a record before it in the batch failed, so Lambda delivers it again unless the retries have run out.`;
@@ -126,6 +146,19 @@ function kinesisAnswer(t: Timeline): string {
     default:
       return `${put} to ${fn}.`;
   }
+}
+
+/** What the other functions on the stream did with the record, each from its own attempts (QV-892). */
+const OTHER_STATE: Partial<Record<Timeline["state"], string>> = {
+  processed: "processed it",
+  processing: "is probably handling it now",
+  will_be_retried: "may get it again, unless its retries have run out",
+  blocking_shard: "failed it at its checkpoint too",
+};
+function othersSentence(others: KinesisFunctionFacts[]): string {
+  if (!others.length) return "";
+  const parts = others.map((f) => `${f.function ?? "an unnamed function"} ${OTHER_STATE[f.state as Timeline["state"]] ?? "read it too"}`);
+  return ` ${others.length === 1 ? "Reading" : "Each reading"} the stream with its own checkpoint, ${names(parts)}.`;
 }
 
 /** The one sentence at the top of a timeline: what happened to the message, from the timeline itself. */

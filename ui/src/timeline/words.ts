@@ -68,7 +68,7 @@ export const STATE_WORDS: Record<Timeline["state"], string> = {
   processed: "Processed",
   failed: "Failed, Lambda may retry",
   probably_dropped: "Probably dropped",
-  will_be_retried: "Will be delivered again",
+  will_be_retried: "Lambda may deliver again",
   blocking_shard: "Blocking its shard",
   not_delivered: "Not delivered yet",
 };

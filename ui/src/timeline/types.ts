@@ -103,6 +103,8 @@ export type LambdaOutcomeEvent = Observed & {
    *  the shard from it; after_earlier_failure: a record before it in the batch failed, so it is delivered again */
   retry?: "none" | "from_this_record" | "after_earlier_failure";
   will_be_retried?: boolean;
+  /** a Kinesis record: the function (faas.name) this attempt is of; each has its own checkpoint (QV-869) */
+  function?: string;
 };
 
 type Windowed = {
