@@ -671,9 +671,11 @@ def check_deps(app, api: AlertsApi):
     - ``causes``: the stuck messages grouped as Stuck (``/api/causes``) groups them, with each message's cause;
     - ``channels`` and ``deliver``: the workspaces with a channel, and each change sent to every channel that wants
       it (alert_delivery.deliver), its outcome noted on the channel as a test send's is. A channel that fails is
-      noted, not retried: as the hosted app's deliverChanges, the next change goes out at the next check.
-
-    No triage yet: no rule is held while its cause is ignored."""
+      noted, not retried: as the hosted app's deliverChanges, the next change goes out at the next check;
+    - ``triage``: the triage of the rules' causes (triage_store.TriageTables.rules_triage on the triage API's store,
+      with each cause's messages as the check read them), so a rule is held while its cause is ignored, sends "Back
+      from ignored" when the ignore ends while it fires, and "Regressed" once when a resolved cause fails again
+      (QV-837). Nothing is held when the server has no triage (app.triage is None)."""
     from . import alerts_run, causes as causes_mod, dashboards_api
 
     store, ws = api.store, api.ws
@@ -696,7 +698,22 @@ def check_deps(app, api: AlertsApi):
                                           app.stuck_after_s)
         assign: dict = {}
         groups = causes_mod.in_range(read["classified"], read["first_seen"], None, None, assign)
-        return {"groups": [causes_mod.public(g) for g in groups], "causeOf": assign, "capped": read["capped"]}
+        # each group's messages, which only triage reads (causes.SERVER_ONLY), by group ID
+        arrivals = {g["id"]: g.get("arrivals") or [] for g in groups}
+        return {"groups": [causes_mod.public(g) for g in groups], "causeOf": assign, "capped": read["capped"],
+                "arrivals": arrivals}
+
+    def triage(ws_id, keys, read, at):
+        t = getattr(app, "triage", None)
+        if t is None or ws_id != api.ws_id:
+            return {}
+        arrivals = read.get("arrivals") or {}
+        groups = [{**g, "arrivals": arrivals.get(g["id"]) or []} for g in read["groups"]]
+
+        def names(ids):
+            users = t.people()[1]
+            return {i: users[i].get("name") or users[i].get("email") or "someone" for i in ids if i in users}
+        return t.store.rules_triage(keys, groups, at, names)
 
     def deliver(ws_id, changes):
         for o in alert_delivery.deliver(store.list_channels(ws_id), ws, changes, api.delivery):
@@ -706,7 +723,7 @@ def check_deps(app, api: AlertsApi):
                 log.warning("alert check: could not note a delivery on channel %s", o["channel"], exc_info=True)
 
     return alerts_run.Deps(store=store, dashboards=dashboards, data=data, causes=causes,
-                           channels=store.workspaces_with_channels, deliver=deliver,
+                           channels=store.workspaces_with_channels, deliver=deliver, triage=triage,
                            now=lambda: app.now() // ns)
 
 

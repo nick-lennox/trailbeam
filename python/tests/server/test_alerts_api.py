@@ -596,6 +596,54 @@ def test_the_check_in_the_server_reads_stuck_causes_and_sends_to_the_channels(mo
         s.close()
 
 
+def test_the_check_in_the_server_holds_an_ignored_causes_rule_and_sends_back_from_ignored_and_regressed(monkeypatch):
+    """QV-837, the repro: check_deps reads the triage API's store. While the cause is ignored its rule sends nothing;
+    taking the ignore off while it fires sends one "Back from ignored"; a failure after a resolve, one "Regressed"."""
+    from spans import SEC
+    s = Server(monkeypatch, accounts=False)
+    try:
+        now = time.time_ns()
+        _post_failure(s.url, "m-1", now - 600 * SEC, "Stripe timed out after 10000 ms")
+        cause = s("GET", "/api/causes")[1]["groups"][0]
+        ch = s("POST", "/api/alerts/channels", {"kind": "email", "name": "Ops", "target": "ops@example.com"})[1]["channel"]
+        assert s("POST", "/api/alerts/rules", {"causeId": cause["id"], "channels": [ch["id"]], "mode": "quiet",
+                                               "quietS": 1800})[0] == 201
+        deps = api.check_deps(s.app, s.app.alerts)
+        sent: list = []
+        deps.deliver = lambda ws, changes: sent.extend(changes)
+
+        def check():
+            deps.store.checked("local", 0, None)  # as if the last check were long ago, so this one isn't skipped
+            r = run.run_alerts(deps)
+            assert r["failed"] == []
+            out = list(sent)
+            sent.clear()
+            return [(c["kind"], sorted(k for k in ("backFromIgnored", "regressed", "afterSnooze")
+                                       if c["alert"].get("rule", {}).get(k))) for c in out]
+
+        assert check() == []
+        # as if the last new message were two hours ago, so the next one fires and the rule then stays firing
+        [x] = deps.store.rules_with_memory("local")
+        deps.store.remember("local", x["rule"]["id"], {**x["memory"], "lastNewAt": now // 1_000_000 - 2 * 3_600_000},
+                            None)
+        assert s("POST", f"/api/triage/causes/{cause['id']}/status", {"status": "ignored", "forS": 3600})[0] == 200
+        assert [g for g in s("GET", "/api/triage?status=ignored")[1]["listed"]] == [cause["id"]]
+        _post_failure(s.url, "m-2", now - 300 * SEC, "Stripe timed out after 10077 ms")
+        assert check() == [], "held while its cause is ignored"
+        assert s("GET", "/api/alerts/rules")[1]["rules"][0]["state"]["tone"] == "critical"
+        assert s("POST", f"/api/triage/causes/{cause['id']}/status", {"status": "open"})[0] == 200
+        assert check() == [("fired", ["backFromIgnored"])]
+        assert check() == [], "once"
+        assert s("POST", f"/api/triage/causes/{cause['id']}/status", {"status": "resolved", "mode": "now"})[0] == 200
+        # stuck (older than the server's 5 minutes) and not a late export (newer than 10 minutes before the resolve)
+        _post_failure(s.url, "m-3", time.time_ns() - 420 * SEC, "Stripe timed out after 10100 ms")
+        assert check() == [("fired", ["regressed"])]
+        assert s("GET", "/api/triage")[1]["causes"][cause["id"]]["regressed"]
+        assert check() == [], "once"
+    finally:
+        s.close()
+
+
 def test_the_check_starts_with_the_server_only_when_it_is_on(monkeypatch):
     off = Server(monkeypatch, check=None, accounts=False)
     try:
