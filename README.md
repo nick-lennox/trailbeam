@@ -1055,7 +1055,7 @@ networks:
       config: [{subnet: 172.30.0.0/24}]
 ```
 
-Then create the first admin (`trailbeam users create --email you@example.com --role admin`, add `--proxy` to sign
+Then create the first admin (`trailbeam users create --accounts --email you@example.com --role admin`, add `--proxy` to sign
 in only through oauth2-proxy), and everyone else is a member the first time they open Trailbeam. Don't use
 oauth2-proxy's `skip_auth_routes` setting for Trailbeam's pages; if you route anything past it with that setting,
 keep `skip_auth_strip_headers` on (the default), so a client can't send its own `X-Forwarded-Email` there.

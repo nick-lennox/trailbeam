@@ -12,7 +12,7 @@
 #
 # Personal sign-ins instead of the shared token for the web screen (a preview, off by default): set
 # TRAILBEAM_ACCOUNTS: "1" under the server's environment, then create the first admin with
-#   docker compose exec trailbeam trailbeam users create --email you@example.com --role admin
+#   docker compose exec trailbeam trailbeam users create --accounts --email you@example.com --role admin
 # (README: The first admin). The token then keeps working for ingest and /metrics only.
 #
 # The server image is built from this checkout with the Postgres driver. Releases from 0.4.0 also publish it as
