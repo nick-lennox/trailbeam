@@ -231,6 +231,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                     ev["function"] = r["faas_name"]
             if stream_record:
                 _kinesis_fields(ev, r)
+                if r["faas_name"]:  # the function this attempt is of: each has its own checkpoint (QV-869)
+                    ev["function"] = r["faas_name"]
         elif k in ("delete", "change_visibility"):
             ev = {"type": "deleted" if k == "delete" else "visibility_changed", **base,
                   "delivery": by_row.get(r["receive_row"]), "result": r["result"]}
@@ -256,6 +258,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                     retry = kinesis_mod.attributes(r).get(kinesis_mod.RETRY)
                     ev["retry"] = retry
                     ev["will_be_retried"] = retry != kinesis_mod.RETRY_NONE
+                    if r["faas_name"]:
+                        ev["function"] = r["faas_name"]
             else:
                 rec = next((x for x in receives if x["faas_invocation_id"] == r["faas_invocation_id"]), None)
                 if rec is not None:
@@ -338,10 +342,15 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         outcomes[latest["faas_invocation_id"]]["outcome"] == "success"
     kfacts = kinesis_mod.facts(rows) if stream_record else None
     if stream_record:
-        klatest = kfacts["latest"]  # the latest attempt of the stream ARN worst off (K7)
-        state = kinesis_mod.record_state(kfacts["latest_retry"], kfacts["latest_outcome"] is not None,
-                                         klatest is not None and now_ns - klatest["time_ns"] <= timeout_ns,
-                                         kfacts["failed_in_a_row"], latest is not None)
+        # Each (stream ARN, function) lane has its own state; the record's is that of the lane worst off (K7, QV-869)
+        def lane_state(f) -> str:
+            return kinesis_mod.record_state(f["latest_retry"], f["latest_outcome"] is not None,
+                                            f["latest"] is not None and now_ns - f["latest"]["time_ns"] <= timeout_ns,
+                                            f["failed_in_a_row"], f["latest"] is not None)
+        state = lane_state(kfacts)
+        kfunctions = [{"function": f["function"], "stream_arn": f["stream_arn"], "state": lane_state(f),
+                       "attempts": f["attempts"], "failed_in_a_row": f["failed_in_a_row"]} for f in kfacts["lanes"]]
+        kothers = len({f["function"] for f in kfacts["lanes"]} - {kfacts["function"]})
     elif sns_delivery:
         last_out = attempt_out.get(latest["row"]) if latest is not None else None
         state = sns_mod.delivery_state(len(receives), last_out["outcome"] if last_out is not None else None,
@@ -444,7 +453,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         "notices": _notices(rows, receives, order, bool(publishes or put_events or s3_uploads))
                    + ([_not_seen_notice(source_queue, src_count, mrc)] if dlq_move == "not_seen_on_dlq_yet" else [])
                    + ([n] if sns_delivery and (n := sns_mod.delivery_notice(state, len(receives))) else [])
-                   + ([n] if stream_record and (n := kinesis_mod.notice(state, kfacts["failed_in_a_row"], shard))
+                   + ([n] if stream_record and (n := kinesis_mod.notice(state, kfacts["failed_in_a_row"], shard,
+                                                                         kfacts["function"], kothers))
                       else [])
                    + ([n] if stream_record and (n := kinesis_mod.merged_notice(kfacts["merged"], kfacts["stream_arn"]))
                       else []),
@@ -453,7 +463,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         out["kinesis"] = {**(shard or {"stream": source_queue, "stream_arn": None, "shard_id": None,
                                        "sequence_number": None}),
                           "shard_blocked": state == kinesis_mod.BLOCKING_SHARD,
-                          "failed_in_a_row": kfacts["failed_in_a_row"]}
+                          "failed_in_a_row": kfacts["failed_in_a_row"], "function": kfacts["function"],
+                          "functions": kfunctions}
     return out
 
 

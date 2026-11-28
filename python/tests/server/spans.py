@@ -326,10 +326,10 @@ def kinesis_put(c: "Consumer", t, seq, shard=KINESIS_SHARD, stream=KINESIS_STREA
 
 
 def kinesis_receive(c: "Consumer", t, seq, invocation, shard=KINESIS_SHARD, stream=KINESIS_STREAM,
-                    arrival_ms=None, order=None, account="111122223333") -> S:
+                    arrival_ms=None, order=None, account="111122223333", function="orders-fn") -> S:
     """A kinesis.receive (K4) from the Lambda wrapper."""
     a = _kinesis(c, "kinesis.receive", "receive", "LambdaEvent", seq, shard, stream)
-    a.update({"trailbeam.source": "lambda", "trailbeam.start_observed": False, "faas.name": "orders-fn",
+    a.update({"trailbeam.source": "lambda", "trailbeam.start_observed": False, "faas.name": function,
               "faas.invocation_id": invocation, "trailbeam.kinesis.stream_arn": kinesis_arn(stream, account)})
     if arrival_ms is not None:
         a["trailbeam.kinesis.arrival_timestamp_ms"] = arrival_ms
@@ -337,10 +337,10 @@ def kinesis_receive(c: "Consumer", t, seq, invocation, shard=KINESIS_SHARD, stre
 
 
 def kinesis_outcome(c: "Consumer", t, seq, outcome, retry, invocation, shard=KINESIS_SHARD, stream=KINESIS_STREAM,
-                    error_type=None, order=None, account="111122223333") -> S:
+                    error_type=None, order=None, account="111122223333", function="orders-fn") -> S:
     """A kinesis.outcome (K5)."""
     a = _kinesis(c, "kinesis.outcome", "process", "LambdaEvent", seq, shard, stream)
-    a.update({"trailbeam.source": "lambda", "faas.name": "orders-fn", "faas.invocation_id": invocation,
+    a.update({"trailbeam.source": "lambda", "faas.name": function, "faas.invocation_id": invocation,
               "trailbeam.kinesis.stream_arn": kinesis_arn(stream, account), "trailbeam.outcome": outcome,
               "trailbeam.kinesis.retry": retry})
     if error_type:

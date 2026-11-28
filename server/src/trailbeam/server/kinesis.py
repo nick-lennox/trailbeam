@@ -100,10 +100,12 @@ def _retry_of(outcome_row) -> Optional[str]:
     return v if v in RETRIES else None
 
 
-def _lane(r) -> Optional[str]:
-    """The stream ARN a receive came from (K4 requires a valid one): attempts of one key from two ARNs are attempts
-    at two different records (K7), so each ARN's attempts are counted apart."""
-    return attributes(r).get(STREAM_ARN)
+def _lane(r) -> tuple:
+    """Whose attempts a receive is: (stream ARN, function, ``faas.name``). Attempts of one key from two ARNs are
+    attempts at two different records (K7), and every Lambda function reading a stream has its own event source
+    mapping, with its own checkpoint in each shard, and receives the record with the same eventID (QV-869). So each
+    (ARN, function) lane's attempts are counted apart."""
+    return attributes(r).get(STREAM_ARN), r["faas_name"]
 
 
 def _lane_facts(receives, attempt_out) -> dict:
@@ -119,32 +121,38 @@ def _lane_facts(receives, attempt_out) -> dict:
     # How bad the lane is, whatever the time: blocking > Lambda will retry > no outcome yet (processing, or retried
     # once the timeout passes) > processed. Ties go to the lane seen last.
     rank = 3 if n >= BLOCKED_AFTER else 2 if last is not None and retry != RETRY_NONE else 1 if last is None else 0
+    arn, function = _lane(latest)
     return {"latest": latest, "latest_outcome": last["outcome"] if last is not None else None,
-            "latest_retry": retry, "failed_in_a_row": n, "stream_arn": _lane(latest), "rank": rank}
+            "latest_retry": retry, "failed_in_a_row": n, "stream_arn": arn, "function": function,
+            "attempts": len(receives), "rank": rank}
 
 
 def facts(rows) -> dict:
     """What the state rests on, from the record's rows sorted by (time_ns, row): ``attempt_out`` (receive row ->
-    its outcome row, sns.attempt_outcomes: each attempt is paired with its own outcome), and, for the stream ARN whose
-    attempts are worst off (``stream_arn``), its ``latest`` receive, that attempt's outcome and retry, and
-    ``failed_in_a_row``: how many of its attempts, counted back from its latest, ended with Lambda resuming the shard
-    at this record (retry ``from_this_record``). ``merged``: why the rows are more than one record (None if not)."""
+    its outcome row, sns.attempt_outcomes: each attempt is paired with its own outcome); ``lanes``, one per stream ARN
+    and consuming function (``_lane``) in the order first seen, each with its ``latest`` receive, that attempt's
+    outcome and retry, ``attempts`` and ``failed_in_a_row``: how many of its attempts, counted back from its latest,
+    ended with Lambda resuming the shard at this record (retry ``from_this_record``); and, at the top level, those
+    facts of the lane worst off, whose state is the record's. ``merged``: why the rows are more than one record
+    (None if not)."""
     receives = [r for r in rows if r["kind"] == "receive"]
     attempt_out = sns.attempt_outcomes(rows)
-    lanes: dict = {}
+    by_lane: dict = {}
     for r in receives:
-        lanes.setdefault(_lane(r), []).append(r)
+        by_lane.setdefault(_lane(r), []).append(r)
+    lanes = [_lane_facts(lane, attempt_out) for lane in by_lane.values()]
     worst = None
-    for lane in lanes.values():
-        f = _lane_facts(lane, attempt_out)
+    for f in lanes:
         if worst is None or (f["rank"], f["latest"]["time_ns"], f["latest"]["row"]) >= (
                 worst["rank"], worst["latest"]["time_ns"], worst["latest"]["row"]):
             worst = f
-    if worst is None:
-        worst = {"latest": None, "latest_outcome": None, "latest_retry": None, "failed_in_a_row": 0,
-                 "stream_arn": None}
+    worst = dict(worst) if worst is not None else {
+        "latest": None, "latest_outcome": None, "latest_retry": None, "failed_in_a_row": 0, "stream_arn": None,
+        "function": None, "attempts": 0}
     worst.pop("rank", None)
-    return {"attempt_out": attempt_out, **worst, "merged": merged(rows)}
+    for f in lanes:
+        f.pop("rank")
+    return {"attempt_out": attempt_out, **worst, "lanes": lanes, "merged": merged(rows)}
 
 
 def merged(rows) -> Optional[dict]:
@@ -188,22 +196,30 @@ def shard_of(rows, stream_arn: Optional[str] = None) -> Optional[dict]:
     return None
 
 
-def notice(state: str, failed_in_a_row: int, shard: Optional[Mapping]) -> Optional[dict]:
+def notice(state: str, failed_in_a_row: int, shard: Optional[Mapping], function: Optional[str] = None,
+           others: int = 0) -> Optional[dict]:
+    """The notice of a record's state. ``function``: the function whose attempts the state is (facts' ``function``);
+    ``others``: how many other functions' attempts the record has (QV-869)."""
     where = f"shard {shard['shard_id']} of stream {shard['stream']}" if shard else "its shard"
+    fn = f"Function {function}" if function else "The function"
+    own = (f" Each function on a stream has its own event source mapping and checkpoint: this holds back "
+           f"{function or 'this function'}'s processing of the shard, not that of the {others} other "
+           f"function{'s' if others > 1 else ''} whose attempts are shown." if others else "")
     if state == BLOCKING_SHARD:
         return {"code": "kinesis_shard_blocked", "message":
-                f"The function failed this record {failed_in_a_row} times in a row, and each time Lambda resumed "
+                f"{fn} failed this record {failed_in_a_row} times in a row, and each time Lambda resumed "
                 f"{where} from it. Lambda processes a shard in order, so no record after this one is processed until it "
                 f"succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record expires "
                 f"(MaximumRecordAgeInSeconds, or the stream's retention period). By default Lambda retries until the "
                 f"record expires, then discards it unless the mapping has an on-failure destination. Trailbeam does not "
-                f"read those settings."}
+                f"read those settings.{own}"}
     if state == WILL_BE_RETRIED:
+        to = f" to {function}" if function else ""
         return {"code": "kinesis_will_be_retried", "message":
-                f"Lambda will deliver this record again: its latest attempt left it at or after the checkpoint of "
+                f"Lambda will deliver this record again{to}: its latest attempt left it at or after the checkpoint of "
                 f"{where} (this record or one before it in the batch failed, or the invocation ended without an "
                 f"outcome). Lambda retries unless the event source mapping's retries have run out or the record "
-                f"has expired, which Trailbeam can't see."}
+                f"has expired, which Trailbeam can't see.{own}"}
     return None
 
 
