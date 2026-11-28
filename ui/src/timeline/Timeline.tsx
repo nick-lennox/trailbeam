@@ -421,7 +421,7 @@ function Facts({ items }: { items: Fact[] }) {
   return (
     <p className="mt-1 flex flex-wrap gap-x-4 gap-y-0.5 text-xs text-ink-3" data-facts="">
       {items.map(([k, v], i) => (
-        <span key={i}>{k}{v !== undefined && <> <span className={`${mono} text-caption text-ink-2`}>{v}</span></>}</span>
+        <span key={i} className="min-w-0">{k}{v !== undefined && <> <span className={`${mono} text-caption break-all text-ink-2`}>{v}</span></>}</span>
       ))}
     </p>
   );

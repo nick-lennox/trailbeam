@@ -120,7 +120,8 @@ export const WHY_COLUMN: MessageColumn = {
 export function messageLevel(m: MessageRow): { level: "info" | "warn" | "error"; word: string } {
   if (stillInDlq(m)) return { level: "error", word: "In a dead-letter queue" };
   // handled from its DLQ (QV-795): not an error now, but the move is still worth seeing
-  if (leftDlq(m)) return { level: "warn", word: m.state === "purged" ? "Purged from a dead-letter queue" : "Deleted from a dead-letter queue" };
+  if (leftDlq(m)) return { level: "warn", word: m.state === "purged" ? "Purged from a dead-letter queue"
+    : isRabbitMq(m) ? "Acked from a dead-letter queue" : "Deleted from a dead-letter queue" }; // as the badge says (QV-822)
   if (m.dead_letter_queue_move === "not_seen_on_dlq_yet") return { level: "warn", word: "Due on the dead-letter queue" };
   if (m.deliveries > 1) return { level: "warn", word: isRabbitMq(m) ? "Delivered more than once" : "Received more than once" };
   return { level: "info", word: "" };
