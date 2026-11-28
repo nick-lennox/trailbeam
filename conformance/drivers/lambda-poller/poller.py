@@ -221,6 +221,37 @@ class Poller:
             f"{'error ' + error['type'] if error else 'response ' + json.dumps(response)[:120]}, deleted {len(done)}")
         return inv
 
+    def sns(self, topic_arn: str, case: str, n: int) -> dict:
+        """Contract 3.8 (section 29): SNS invokes a subscribed function asynchronously with one ``aws:sns`` record,
+        in the shape of AWS's sample event (https://docs.aws.amazon.com/lambda/latest/dg/with-sns.html). There is
+        no queue: nothing is received or deleted, and Lambda ignores what the function returns."""
+        mid = str(uuid.uuid4())
+        sub = f"{topic_arn}:{uuid.uuid4()}"
+        now = time.time_ns()
+        ts = time.strftime("%Y-%m-%dT%H:%M:%S", time.gmtime(now // 10**9)) + f".{(now // 10**6) % 1000:03d}Z"
+        message = json.dumps({"case": case, "n": n})
+        record = {"EventVersion": "1.0", "EventSubscriptionArn": sub, "EventSource": "aws:sns",
+                  "Sns": {"SignatureVersion": "1", "Timestamp": ts, "Signature": "kit-unsigned",
+                          "SigningCertURL": "https://sns.invalid/kit.pem", "MessageId": mid, "Message": message,
+                          "MessageAttributes": {}, "Type": "Notification",
+                          "UnsubscribeUrl": f"https://sns.invalid/?Action=Unsubscribe&SubscriptionArn={sub}",
+                          "TopicArn": topic_arn, "Subject": None}}
+        request_id = str(uuid.uuid4())
+        sent = time.time_ns()
+        response = self.fn.invoke({"Records": [record]}, request_id)
+        returned = time.time_ns()
+        error = None
+        if isinstance(response, dict) and "errorType" in response:
+            error = {"type": response.get("errorType"), "message": response.get("errorMessage")}
+        inv = {"op": "SnsInvoke", "case": case, "topic_arn": topic_arn, "subscription_arn": sub,
+               "request_id": request_id, "invoke_sent_unix_nano": sent, "invoke_returned_unix_nano": returned,
+               "records": [{"message_id": mid, "timestamp": ts, "message": message}],
+               "response": response if not error else None, "function_error": error, "deleted": []}
+        self.invocations.append(inv)
+        log(f"invoke {len(self.invocations)} ({case}) from topic {topic_arn.rsplit(':', 1)[-1]}: "
+            f"{'error ' + error['type'] if error else 'response ' + json.dumps(response)[:120]}")
+        return inv
+
     def until(self, url: str, case: str, want: set[str], tries: int = 10) -> None:
         seen: set[str] = set()
         for _ in range(tries):
@@ -243,7 +274,7 @@ class Poller:
             raise SystemExit(f"[poller] cleanup: {sorted(ids)} did not come back")
 
 
-def scenario(p: Poller, run: str) -> None:
+def scenario(p: Poller, run: str, sns: bool = False) -> None:
     sqs = p.sqs
     dlq = sqs.create_queue(QueueName=f"{run}-dlq")["QueueUrl"]
     q = sqs.create_queue(QueueName=run, Attributes={
@@ -274,6 +305,12 @@ def scenario(p: Poller, run: str) -> None:
     thrown = send("throw", 5)
     p.until(q, "throw", {thrown})
     p.cleanup(q, {thrown})
+    if sns:
+        # 6. SNS delivered straight to the function (contract 3.8, section 29; --sns, for wrappers that implement
+        #    it): one record that succeeds, one whose handler throws.
+        topic = f"arn:aws:sns:us-east-1:000000000000:{run}-topic"
+        p.sns(topic, "sns-success", 6)
+        p.sns(topic, "sns-throw", 7)
 
 
 def handler_lines(text: str) -> list[dict]:
@@ -295,7 +332,7 @@ def cmd_run(args) -> int:
     fn.start()
     p = Poller(sqs, fn)
     try:
-        scenario(p, run)
+        scenario(p, run, sns=args.sns)
         time.sleep(0.5)  # the RIE writes the last log lines after it answers
     finally:
         logs = fn.logs()
@@ -333,6 +370,7 @@ def main(argv=None) -> int:
     r.add_argument("--name", required=True)
     r.add_argument("--language", default="")
     r.add_argument("--runtime", default="")
+    r.add_argument("--sns", action="store_true", help="also play section 29's SNS deliveries (contract 3.8)")
     r.set_defaults(fn=cmd_run)
     args = ap.parse_args(argv)
     return args.fn(args)

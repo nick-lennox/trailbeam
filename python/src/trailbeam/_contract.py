@@ -41,6 +41,12 @@ KINDS = {
     SPAN_S3_UPLOAD: ("s3.upload", "send"),
 }
 
+# Revision 3.8, section 29: an SNS delivery to a Lambda function. Its spans are a trailbeam receive and a trailbeam
+# outcome with these kinds, and messaging.system.name aws.sns.
+KIND_SNS_DELIVER = "sns.deliver"
+KIND_SNS_OUTCOME = "sns.outcome"
+SYSTEM_SNS = "aws.sns"
+
 # messaging.system.name per span name; aws.sqs for every span not listed.
 SYSTEMS = {SPAN_PUBLISH: "aws.sns", SPAN_PUT_EVENT: "aws.eventbridge", SPAN_S3_UPLOAD: "aws.s3"}
 

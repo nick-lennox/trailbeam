@@ -174,6 +174,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     latest = receives[-1] if receives else None
     source_queue = source_queue_of(mid, sends, receives, fallback_queue)
     outcomes = {(r["faas_invocation_id"]): r for r in rows if r["kind"] == "outcome"}
+    # SNS delivered straight to a Lambda function (contract section 29): each receive is one attempt, paired with
+    # its own outcome (sns.attempt_outcomes), and there is no queue and no delete.
+    sns_delivery = sns_mod.is_delivery(mid)
+    attempt_out = sns_mod.attempt_outcomes(rows) if sns_delivery else {}
+    attempt_of = {o["row"]: rec for rec, o in attempt_out.items()}
     # Proven order between the observed rows (row list index = position in ``rows``).
     order = order_mod.Order(rows)
     idx = {r["row"]: i for i, r in enumerate(rows)}
@@ -210,6 +215,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                 ev["first_receive_timestamp_ms"] = r["first_receive_ts_ms"]
             if r["dlq_source_arn"]:  # a receive on a dead-letter queue: the queue SQS moved it from (3.1, 9b)
                 ev["dlq_source_arn"] = r["dlq_source_arn"]
+            if sns_delivery:  # section 29: SNS invoked the function; the topic and subscription, no queue
+                a = sns_mod.attributes(r)
+                ev["topic_arn"] = a.get(sns_mod.TOPIC_ARN)
+                if isinstance(a.get(SUBSCRIPTION_ARN), str):
+                    ev["subscription_arn"] = a[SUBSCRIPTION_ARN]
         elif k in ("delete", "change_visibility"):
             ev = {"type": "deleted" if k == "delete" else "visibility_changed", **base,
                   "delivery": by_row.get(r["receive_row"]), "result": r["result"]}
@@ -227,10 +237,15 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                 ev["error_type"] = r["error_type"]
             if r["outcome"] != "success" and (text := _error_message(r)) is not None:
                 ev["error_message"] = text
-            rec = next((x for x in receives if x["faas_invocation_id"] == r["faas_invocation_id"]), None)
-            if rec is not None:
-                ev["delivery"] = by_row[rec["row"]]
-            if r["outcome"] == "success":
+            if sns_delivery:
+                rec = attempt_of.get(r["row"])
+                if rec is not None:
+                    ev["delivery"] = by_row[rec]
+            else:
+                rec = next((x for x in receives if x["faas_invocation_id"] == r["faas_invocation_id"]), None)
+                if rec is not None:
+                    ev["delivery"] = by_row[rec["row"]]
+            if r["outcome"] == "success" and not sns_delivery:
                 infer(r, None, 0, _inferred(
                     "deleted_by_lambda", r["time_ns"], None,
                     "The handler succeeded for this record, so Lambda's event source mapping deletes the "
@@ -289,7 +304,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     timeout_ns = lambda_timeout_s * 1_000_000_000
     pending_lambda = False
     for r in receives:
-        if r["source"] != "lambda" or r["faas_invocation_id"] in outcomes:
+        if r["source"] != "lambda" or (r["row"] in attempt_out if sns_delivery
+                                       else r["faas_invocation_id"] in outcomes):
             continue
         if now_ns - r["time_ns"] > timeout_ns:
             infer(r, None, 0, _inferred(
@@ -305,7 +321,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     lambda_ok = latest is not None and latest["source"] == "lambda" and \
         outcomes.get(latest["faas_invocation_id"]) is not None and \
         outcomes[latest["faas_invocation_id"]]["outcome"] == "success"
-    if final:
+    if sns_delivery:
+        last_out = attempt_out.get(latest["row"]) if latest is not None else None
+        state = sns_mod.delivery_state(len(receives), last_out["outcome"] if last_out is not None else None,
+                                       pending_lambda)
+    elif final:
         state = "deleted"
     elif lambda_ok:
         state = "deleted_inferred"
@@ -319,7 +339,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     # The purge is observed and placed like any observed step, by the proven order; that it removed this
     # message is what SQS's documentation says a purge does, and the event says so.
     verdict = (purge_mod.classify(rows[-1]["time_ns"], current_key_of(sends, receives, rows), purges)
-               if state in purge_mod.APPLIES_TO else None)
+               if state in purge_mod.APPLIES_TO and not sns_delivery else None)
     steps = rows
     if verdict is not None:
         prow = purge_mod.as_row(verdict.purge)
@@ -339,7 +359,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     if publishes:
         prows = [sns_mod.as_row(x["publish"]) for x in publishes]
         steps = steps + prows
-        observed.extend(_publish_event(prow, x, delivery) for prow, x in zip(prows, publishes))
+        observed.extend(_publish_event(prow, x, delivery, sns_delivery) for prow, x in zip(prows, publishes))
         order = order_mod.Order(steps)
         idx = {r["row"]: i for i, r in enumerate(steps)}
     elif put_events:
@@ -388,7 +408,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         "current_queue": current_queue,
         "in_dead_letter_queue": current_queue in dlqs,
         "dead_letter_queue_move": dlq_move,
-        "send_observed": bool(sends),
+        "send_observed": bool(sends) or (sns_delivery and bool(publishes)),  # 29.3: the publish is its send
         "deliveries": len(receives),
         "successful_deliveries": successful_deliveries(rows),
         "first_seen": iso(first_ns),
@@ -400,7 +420,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         "events": evs,
         "order": order_doc,
         "notices": _notices(rows, receives, order, bool(publishes or put_events or s3_uploads))
-                   + ([_not_seen_notice(source_queue, src_count, mrc)] if dlq_move == "not_seen_on_dlq_yet" else []),
+                   + ([_not_seen_notice(source_queue, src_count, mrc)] if dlq_move == "not_seen_on_dlq_yet" else [])
+                   + ([n] if sns_delivery and (n := sns_mod.delivery_notice(state, len(receives))) else []),
     }
 
 
@@ -430,8 +451,13 @@ PUBLISH_SOURCE = "sns_publish"    # a recorded SNS publish this message's receiv
 SNS_ENVELOPE_SOURCE = "sns_envelope"  # SNS delivered the message: its receive's envelope names the topic
 
 
-def _publish_event(prow, joined: dict, delivery: Optional[int]) -> dict:
-    """A recorded SNS publish this message's receives join, as a step of its timeline."""
+SUBSCRIPTION_ARN = "trailbeam.sns.subscription_arn"  # on an SNS delivery to a Lambda function (section 29.1)
+
+
+def _publish_event(prow, joined: dict, delivery: Optional[int], sends_this: bool = False) -> dict:
+    """A recorded SNS publish this message's receives join, as a step of its timeline. ``sends_this``: the message is
+    an SNS delivery straight to a Lambda function (section 29.3), so the publish is its own send, not the topic's
+    step before an SQS queue's."""
     a = sns_mod.attributes(prow)
     arn = a.get(sns_mod.TOPIC_ARN)
     topic = sns_mod.topic_name(arn)
@@ -444,6 +470,13 @@ def _publish_event(prow, joined: dict, delivery: Optional[int]) -> dict:
           "process_order": _ticks(prow), "topic": topic, "topic_arn": arn, "sns_message_id": prow["message_id"],
           "joined_by": by, "reached": joined["reached"], "reached_truncated": joined["reached_truncated"],
           "reason": f"Published to topic {topic}. This message is joined to the publish by {how}."}
+    if sends_this:
+        ev["sends_this_message"] = True
+        how = ("the SNS message ID" if by == [sns_mod.BY_ENVELOPE] else
+               "the trailbeam.publish_id attribute" if by == [sns_mod.BY_PUBLISH_ID] else
+               "the SNS message ID and the trailbeam.publish_id attribute")
+        ev["reason"] = (f"Published to topic {topic}, which delivered this message straight to a Lambda function: this "
+                        f"publish is its send. The function's attempts are joined to it by {how} in the event.")
     if isinstance(a.get(sns_mod.PUBLISH_ID), str):
         ev["publish_id"] = a[sns_mod.PUBLISH_ID]
     if prow["batch_entry_id"]:

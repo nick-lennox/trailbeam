@@ -674,6 +674,23 @@ def sns_receive_attrs(config: Config, queue_name: str, body: Any, attributes: An
     return out
 
 
+def sns_delivery_attrs(sns: Any) -> Optional[dict]:
+    """3.8 (section 29.1): the section 21.3 attributes of one ``aws:sns`` record of a Lambda event, read from its
+    ``Sns`` object, which has the envelope's fields: ``MessageId``, ``TopicArn`` and ``Timestamp``, and the publish ID
+    from ``MessageAttributes`` (``{"Type": "String", "Value": ...}`` in a Lambda record). None if the object has no
+    valid message ID and topic ARN. Nothing else (``Message``, ``Subject``, the signature) is read."""
+    out = _sns_fields(sns)
+    if out is None:
+        return None
+    attrs = sns.get("MessageAttributes")
+    a = attrs.get(PUBLISH_ID_ATTRIBUTE) if isinstance(attrs, Mapping) else None
+    if isinstance(a, Mapping) and a.get("Type") == "String":
+        v = a.get("Value")
+        if isinstance(v, str) and _PUBLISH_ID_RE.match(v):
+            out["trailbeam.sns.publish_id"] = v
+    return out
+
+
 def receive_body_attrs(config: Config, queue_name: str, body: Any, attributes: Any, lambda_record: bool = False) -> dict:
     """Sections 21.3 and 23 together, as the receive hooks record them: the publish ID, then the SNS envelope's
     fields or, when the body is not one, the EventBridge or S3 origin's. The body is parsed at most once."""

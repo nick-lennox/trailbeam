@@ -886,7 +886,23 @@ def _scenario_spans():
                                                               key="red+flower.jpg",
                      etag="9dd4e461268c8034f5c8564e155c67a6", version_id="v1",
                      event_time_ms=T0 // ms + 800, sent_ms=T0 // ms + 1000, start=T0 + 2 * SEC),
-    ]
+    ] + _sns_lambda_spans(p)
+
+
+def _sns_lambda_spans(p):
+    """SNS delivered straight to a Lambda function (contract section 29): processed (with its publish), failed after
+    one attempt, and probably dropped after three."""
+    f = Consumer("env-sns", source="lambda", scope="sns-fn-1")
+    ids = ("b6a1e1f6-0d0f-4a41-9d51-6e3a3b1c0001", "b6a1e1f6-0d0f-4a41-9d51-6e3a3b1c0002",
+           "b6a1e1f6-0d0f-4a41-9d51-6e3a3b1c0003")
+    out = [p.publish(T0 + SEC, ids[0], topic="alerts-topic", start=T0)]
+    for mid, results in zip(ids, (["success"], ["failed_exception"], ["failed_exception"] * 3)):
+        for n, result in enumerate(results):
+            t, inv, tick = T0 + (2 + 3 * n) * SEC, f"{mid[-4:]}-req-{n}", 10 * n + 1
+            out += [f.sns_deliver(t, mid, inv, topic="alerts-topic", sns_ts_ms=T0 // 1_000_000 + 900, order=(None, tick)),
+                    f.sns_outcome(t + SEC, mid, result, inv, topic="alerts-topic",
+                                  error_type="RuntimeError" if result != "success" else None, order=(tick + 1,) * 2)]
+    return out
 
 
 def _enum(c: Contract, name, *path):

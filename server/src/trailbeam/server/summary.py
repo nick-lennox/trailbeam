@@ -56,7 +56,7 @@ from __future__ import annotations
 import json
 from typing import Any, Mapping, Optional
 
-from . import purge, queues, rabbitmq, systems, timeline
+from . import purge, queues, rabbitmq, sns, systems, timeline
 from .store import TENANT_ATTR, TENANT_KINDS, TENANT_MAX_CHARS
 
 Summary = Mapping[str, Any]
@@ -123,6 +123,11 @@ def summarize(rows) -> dict:
                  and outcomes[latest["faas_invocation_id"]]["outcome"] == "success")
     lambda_wait = (latest["time_ns"] if latest is not None and latest["source"] == "lambda"
                    and latest["faas_invocation_id"] not in outcomes else None)
+    sns_delivery = sns.is_delivery(rows[0]["mid"])
+    if sns_delivery and latest is not None:  # contract section 29: each attempt has its own outcome
+        own = sns.attempt_outcomes(rows).get(latest["row"])
+        lambda_ok = own is not None and own["outcome"] == "success"
+        lambda_wait = latest["time_ns"] if own is None else None
     consumers = sorted({(r["service_name"], r["client_id"], timeline.span_version(r)) for r in receives}, key=str)
     first_ns, first_clock = timeline.first_seen_ns(rows)
 
@@ -144,6 +149,8 @@ def summarize(rows) -> dict:
         stuck_first, on_sqs = None, False
     latest_inv = latest["faas_invocation_id"] if latest is not None else None
     stuck_open = not final_delete and not (latest_inv is not None and latest_inv in ok_invocations)
+    if sns_delivery:  # on no queue: a failed delivery shows in its state (failed, probably_dropped), not as stuck
+        stuck_open = False
     dup_received = len(receives) > 1
     dup_succeeded = len(ok_deliveries) + len(ok_invocations) > 1
     if systems.system_of(rows[0]["mid"]) == systems.RABBITMQ:
@@ -222,6 +229,10 @@ def summarize(rows) -> dict:
 def state(s: Summary, now_ns: int, lambda_timeout_s: int, purges=()) -> str:
     """timeline.build's ``state``. ``purges``: purge rows (Store.purges, best purge.keyed) of the message's queue,
     if any."""
+    if sns.is_delivery(s["mid"]):  # contract section 29
+        waiting = (s["lambda_wait_ns"] is not None
+                   and now_ns - s["lambda_wait_ns"] <= lambda_timeout_s * 1_000_000_000)
+        return sns.delivery_state(s["deliveries"], "success" if s["lambda_ok"] else None, waiting)
     if s["final_delete"]:
         return "deleted"
     if s["lambda_ok"]:
@@ -271,7 +282,7 @@ def item(s: Summary, now_ns: int, lambda_timeout_s: int, max_receive_counts: Opt
 def purge_of(s: Summary, st: str, purges) -> dict:
     """``{"purge": purge.describe(...)}`` for a message in state ``st`` that a purge applies to, else ``{}``: the
     field is left out when there is no purge to tell of."""
-    if st != purge.PURGED and st not in purge.APPLIES_TO:
+    if (st != purge.PURGED and st not in purge.APPLIES_TO) or sns.is_delivery(s["mid"]):  # section 29: no queue
         return {}
     v = purge.classify(s["last_ns"], s["current_key"], purges)
     return {} if v is None else {"purge": purge.describe(v)}
