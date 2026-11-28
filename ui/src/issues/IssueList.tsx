@@ -77,10 +77,12 @@ type Picked = Record<string, string[]>;
   kept in the link), and each row's triage tag and actions (triage, alert, copy link). An empty list says
   why from emptyText, which follows the status filter.
 */
-export function IssueList({ rows, now, filters, filterName, emptyText, tags = {}, actions = {}, hrefs = {}, issueHref = defaultHref, defaultRange, initialRange = null, initialQueue = null, note }: {
+export function IssueList({ rows, now, filters, controls, filterName, emptyText, tags = {}, actions = {}, hrefs = {}, issueHref = defaultHref, defaultRange, initialRange = null, initialQueue = null, onRange, note }: {
   rows: Row[];
   now: number;
   filters?: ReactNode;
+  /* after the time range, on the same row: the host's own controls for the whole list (Copy link) */
+  controls?: ReactNode;
   /* the status filter's name, for the list's label: "Open", "Resolved" */
   filterName: string;
   emptyText: { title: string; body: string };
@@ -94,6 +96,8 @@ export function IssueList({ rows, now, filters, filterName, emptyText, tags = {}
   /* the range the page's link named (?range=, or ?from= and ?to=), opened on in place of defaultRange */
   initialRange?: TimeRange | null;
   initialQueue?: string | null;
+  /* told when the range changes (the picker, a drag across the chart, "Show the past ..."), so a host can keep it in the page's link */
+  onRange?: (t: TimeRange) => void;
   note?: string;
 }) {
   /* the time picker's ranges end at the sample data's clock; these end at this page's */
@@ -105,7 +109,11 @@ export function IssueList({ rows, now, filters, filterName, emptyText, tags = {}
     const oldest = rows.reduce<number | null>((o, r) => r.points.reduce((a, p) => (a === null || p.at < a ? p.at : a), o), null);
     return rangeCovering(defaultRange, oldest, nowHere);
   });
-  const setTime = (t: TimeRange) => setTimeState(anchor(t));
+  const setTime = (t: TimeRange) => {
+    const next = anchor(t);
+    setTimeState(next);
+    onRange?.(next);
+  };
   const [picked, setPicked] = useState<Picked>(initialQueue ? { queue: [initialQueue] } : {});
   const [text, setText] = useState("");
   const [sort, setSort] = useState<Sort>("worst");
@@ -196,7 +204,11 @@ export function IssueList({ rows, now, filters, filterName, emptyText, tags = {}
               {text && <button type="button" onClick={() => setText("")} aria-label="Clear" className="cursor-pointer text-ink-3 hover:text-ink"><X size={13} /></button>}
             </label>
             {filters}
-            <TimePicker time={time} setTime={setTime} now={nowHere} />
+            {/* the range and the host's controls wrap together, so the range never sits alone on a row */}
+            <div className="ml-auto flex items-center gap-2">
+              <TimePicker time={time} setTime={setTime} now={nowHere} />
+              {controls}
+            </div>
           </div>
 
           <section aria-label="Failing messages over time">
