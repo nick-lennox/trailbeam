@@ -42,6 +42,8 @@ export function stamp(ms: number, opts: { date?: boolean; seconds?: boolean } = 
   const t = parts(ms);
   return `${opts.date ? `${t.date}, ` : ""}${t.hm}${opts.seconds ? `:${t.s}` : ""}`;
 }
+/* Nov 13, the day alone. */
+export const day = (ms: number) => parts(ms).date;
 export const sameDay = (a: number, b: number) => parts(a).date === parts(b - 1).date;
 export function rangeLabel(from: number, to: number) {
   const secs = from % MIN !== 0 || to % MIN !== 0;

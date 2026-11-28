@@ -2,7 +2,7 @@
  "note": "GET /api/messages/{id} for SNS messages delivered straight to a Lambda function (contract 3.8, section 29), made by Trailbeam itself (ui/test/make-fixtures.py) from python/tests/server/spans.py: one publish to alerts-topic whose delivery to alerts-fn succeeded (processed), one whose first attempt failed (failed), and one whose 3 attempts all failed (probably_dropped).",
  "timelines": [
   {
-   "message_id": "~aws.sns~0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0",
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0",
    "state": "processed",
    "source_queue": "alerts-topic",
    "current_queue": "alerts-topic",
@@ -60,7 +60,7 @@
       "thread_name": "worker-1"
      },
      "span": {
-      "trace_id": "f96810a7dd92bc15f35a867972004423",
+      "trace_id": "47aa5a7a5fe6ffc1df690afae01f2fdf",
       "span_id": "0000000000000017"
      },
      "process_order": null,
@@ -74,8 +74,9 @@
      "reached": [
       {
        "queue": "alerts-topic",
+       "function": "alerts-fn",
        "message_ids": [
-        "~aws.sns~0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0"
+        "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0"
        ]
       }
      ],
@@ -104,11 +105,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-0f1e-1"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-0f1e-alerts-fn-1"
      },
      "span": {
-      "trace_id": "8e7fb72f8510bccf801b5415308d5a90",
+      "trace_id": "653e8fd208d02ccad195a8837776951c",
       "span_id": "0000000000000018"
      },
      "process_order": {
@@ -120,6 +121,7 @@
      "receive_count": null,
      "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
      "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+     "function": "alerts-fn",
      "after": []
     },
     {
@@ -141,11 +143,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-0f1e-1"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-0f1e-alerts-fn-1"
      },
      "span": {
-      "trace_id": "536e1d8625660fa5e5c31efa9fef8120",
+      "trace_id": "bc1544aeaaca33684871721c23d65ee8",
       "span_id": "0000000000000019"
      },
      "process_order": {
@@ -207,7 +209,7 @@
    "notices": []
   },
   {
-   "message_id": "~aws.sns~1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d",
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d",
    "state": "failed",
    "source_queue": "alerts-topic",
    "current_queue": "alerts-topic",
@@ -265,7 +267,7 @@
       "thread_name": "worker-1"
      },
      "span": {
-      "trace_id": "248dabf90a7dd53d674a0e3ab9b42974",
+      "trace_id": "e5bec5ebe15665f8f66dd8eecee52b77",
       "span_id": "000000000000001a"
      },
      "process_order": null,
@@ -279,8 +281,9 @@
      "reached": [
       {
        "queue": "alerts-topic",
+       "function": "alerts-fn",
        "message_ids": [
-        "~aws.sns~1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d"
+        "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d"
        ]
       }
      ],
@@ -309,11 +312,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-1a2b-1"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-1a2b-alerts-fn-1"
      },
      "span": {
-      "trace_id": "00efb0e39f958c80464a84d2d9d93146",
+      "trace_id": "279ed2950c1e60343f3d9bebedef4f78",
       "span_id": "000000000000001b"
      },
      "process_order": {
@@ -325,6 +328,7 @@
      "receive_count": null,
      "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
      "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+     "function": "alerts-fn",
      "after": []
     },
     {
@@ -346,11 +350,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-1a2b-1"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-1a2b-alerts-fn-1"
      },
      "span": {
-      "trace_id": "607b2ce3e72ee00db1957af278157735",
+      "trace_id": "4302560b23c697f44a4bebdddb433d3e",
       "span_id": "000000000000001c"
      },
      "process_order": {
@@ -418,7 +422,7 @@
    ]
   },
   {
-   "message_id": "~aws.sns~95df01b4-ee98-5cb9-9903-4c221d41eb5e",
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:95df01b4-ee98-5cb9-9903-4c221d41eb5e",
    "state": "probably_dropped",
    "source_queue": "alerts-topic",
    "current_queue": "alerts-topic",
@@ -476,7 +480,7 @@
       "thread_name": "worker-1"
      },
      "span": {
-      "trace_id": "0f2e5997378c024f869284a5913647a5",
+      "trace_id": "d849186a10b49fd582b472ebf8e0c093",
       "span_id": "000000000000001d"
      },
      "process_order": null,
@@ -490,8 +494,9 @@
      "reached": [
       {
        "queue": "alerts-topic",
+       "function": "alerts-fn",
        "message_ids": [
-        "~aws.sns~95df01b4-ee98-5cb9-9903-4c221d41eb5e"
+        "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:95df01b4-ee98-5cb9-9903-4c221d41eb5e"
        ]
       }
      ],
@@ -520,11 +525,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-95df-1"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-95df-alerts-fn-1"
      },
      "span": {
-      "trace_id": "dab490ba662146b542f26f78211f4c33",
+      "trace_id": "5da9db21025176ddfafeaf08571a7d9c",
       "span_id": "000000000000001e"
      },
      "process_order": {
@@ -536,6 +541,7 @@
      "receive_count": null,
      "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
      "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+     "function": "alerts-fn",
      "after": []
     },
     {
@@ -557,11 +563,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-95df-1"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-95df-alerts-fn-1"
      },
      "span": {
-      "trace_id": "be781b93d8b95fb79b5d99e240170f33",
+      "trace_id": "365d8d7caca5931b7e47d147c587196b",
       "span_id": "000000000000001f"
      },
      "process_order": {
@@ -613,11 +619,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-95df-2"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-95df-alerts-fn-2"
      },
      "span": {
-      "trace_id": "41029a7f5b57a671ab157e857eff2e03",
+      "trace_id": "b940f6bd3a7eeb020422241d929a758e",
       "span_id": "0000000000000020"
      },
      "process_order": {
@@ -629,6 +635,7 @@
      "receive_count": null,
      "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
      "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+     "function": "alerts-fn",
      "after": []
     },
     {
@@ -650,11 +657,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-95df-2"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-95df-alerts-fn-2"
      },
      "span": {
-      "trace_id": "7be0b6e89bb2e593dc7bfe39ff4e3b61",
+      "trace_id": "5024522363d9e668e953b442e7a500eb",
       "span_id": "0000000000000021"
      },
      "process_order": {
@@ -707,11 +714,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-95df-3"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-95df-alerts-fn-3"
      },
      "span": {
-      "trace_id": "d6fc33a86b8c3b49054aeea149bf1716",
+      "trace_id": "5aaf2b64d87b95bf2c3f72372f6bbf05",
       "span_id": "0000000000000022"
      },
      "process_order": {
@@ -723,6 +730,7 @@
      "receive_count": null,
      "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
      "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+     "function": "alerts-fn",
      "after": []
     },
     {
@@ -744,11 +752,11 @@
       "source": "lambda",
       "pid": 4242,
       "thread_name": "MainThread",
-      "faas_name": "orders-fn",
-      "faas_invocation_id": "req-95df-3"
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-95df-alerts-fn-3"
      },
      "span": {
-      "trace_id": "c691b87a28e27e4079fe9daf7fdce298",
+      "trace_id": "251aba34c5db4f5e70afd3808ab62692",
       "span_id": "0000000000000023"
      },
      "process_order": {

@@ -43,6 +43,14 @@ _UNSET = object()  # App.api: no route given
 MAX_BODY = 32 * 1024 * 1024  # bytes, after decompression
 _TRACE_ID = re.compile(r"[0-9a-fA-F]{32}")  # a trace ID as OpenTelemetry writes it (/api/trace-messages)
 DEFAULT_WINDOW_S = 86_400  # the time window of the Tenants page and the searches, unless given
+#: the longest window App._window gives, asked for as since_s or as from_ms and to_ms (QV-860): what it reads is the
+#: window's spans, and from_ms=0 would read every span the store holds
+MAX_WINDOW_S = 400 * 86_400
+#: /api/services' rows (QV-860): ingest takes any service.name, so a pod name or request ID used as one can make
+#: as many services as there are spans. Past MAX_SERVICES, or once the rows hold SERVICES_BYTES of JSON (a
+#: service.name has no length limit), the busiest are kept and the answer says ``capped``
+MAX_SERVICES = 200
+SERVICES_BYTES = 1024 * 1024
 STUCK_COUNT_CAP = 1000  # trailbeam_stuck_messages counts up to this many
 DEAD_LETTER_WINDOW_S = 900  # trailbeam_dead_lettered_messages_recent: moves in the last 15 minutes
 QUEUE_GAUGES_TTL_S = 10.0
@@ -682,7 +690,8 @@ class App:
         (default a day), with its spans in the range, its newest span and that span's service.version (QV-816). A
         service with spans in the range just before, as long, and none in this one is listed too, ``gone_quiet``,
         with its newest span from then: a deploy that dropped the package or its settings stops a service's spans
-        without an error anywhere. Gone quiet first, then the most recent span first."""
+        without an error anywhere. Gone quiet first, then the most recent span first. At most MAX_SERVICES rows and
+        about SERVICES_BYTES of them, the busiest; ``total`` counts them all and ``capped`` says when fewer are listed."""
         if rest:
             raise ApiError(404, "no such endpoint")
         from_ms, to_ms = self._window(q)
@@ -695,10 +704,20 @@ class App:
             raise ApiError(501, str(e)) from None
         seen = {r[0] for r in now}
         rows = [(r, False) for r in now] + [(r, True) for r in before if r[0] not in seen]
-        out = [{"service": name or queues_mod.NO_SERVICE, "spans": 0 if quiet else n, "last_span_ms": last // 1_000_000,
-                "version": version, "gone_quiet": quiet} for (name, n, last, version), quiet in rows]
+        # past MAX_SERVICES or SERVICES_BYTES the busiest are kept, by their spans in this window or, gone quiet,
+        # the window before: a busy service that stopped matters, a request ID used as a service.name doesn't
+        rows.sort(key=lambda x: (-x[0][1], -x[0][2], x[0][0]))
+        out, size = [], 0
+        for (name, n, last, version), quiet in rows[:MAX_SERVICES]:
+            row = {"service": name or queues_mod.NO_SERVICE, "spans": 0 if quiet else n,
+                   "last_span_ms": last // 1_000_000, "version": version, "gone_quiet": quiet}
+            size += len(json.dumps(row)) + 1
+            if out and size > SERVICES_BYTES:
+                break
+            out.append(row)
         out.sort(key=lambda r: (not r["gone_quiet"], -r["last_span_ms"], r["service"]))
-        return {"from_ms": from_ms, "to_ms": to_ms, "previous_from_ms": before_ms, "services": out}
+        return {"from_ms": from_ms, "to_ms": to_ms, "previous_from_ms": before_ms, "services": out,
+                "total": len(rows), "capped": len(out) < len(rows)}
 
     def queues(self, q: dict, rest: list[str], who: access_mod.Who = access_mod.NOBODY) -> dict:
         """``/api/queues/{queue}/series``: the queue page's charts (QV-360 design 4.3, 9), per bucket of ``step_s``
@@ -839,13 +858,16 @@ class App:
 
     def _window(self, q: dict) -> tuple:
         """[from_ms, to_ms], both included: given, or the last ``since_s`` seconds (default a day) to now. The
-        Tenants page, tenant search and body search, which must not read all history, take this."""
+        Tenants page, tenant search and body search, which must not read all history, take this: at most
+        MAX_WINDOW_S long, however it is given: a longer one is cut to the MAX_WINDOW_S ending at to_ms (QV-860)."""
         to_ms = _int(q, "to_ms", self.now() // 1_000_000, 0, 10 ** 15)
-        since = _int(q, "since_s", DEFAULT_WINDOW_S, 1, 400 * 86_400)
+        since = _int(q, "since_s", DEFAULT_WINDOW_S, 1, MAX_WINDOW_S)
         from_ms = _int(q, "from_ms", max(0, to_ms - since * 1000), 0, 10 ** 15)
         if from_ms > to_ms:
             raise ApiError(400, "from_ms must not be after to_ms")
-        return from_ms, to_ms
+        # from_ms=0 is how a caller asks for everything: it gets the longest window, ending at to_ms, and the
+        # answer's from_ms says where that starts
+        return max(from_ms, to_ms - MAX_WINDOW_S * 1000), to_ms
 
     def _range(self, q: dict) -> tuple:
         """``from_ms``/``to_ms``, both optional and included, as [from_ns, to_ns)."""

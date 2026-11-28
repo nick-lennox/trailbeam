@@ -180,3 +180,43 @@ def test_services_lists_each_service_and_the_ones_gone_quiet(server):
     assert get(server, "/api/services")[1]["services"] == []
     assert get(server, "/api/services/x")[0] == 404
     assert get(server, f"/api/services?from_ms={t_ms + 1}&to_ms={t_ms}")[0] == 400
+    assert (d["total"], d["capped"]) == (3, False)
+
+
+def test_services_are_capped_busiest_first(server, monkeypatch):
+    """QV-860: ingest takes any service.name, so the list stops at MAX_SERVICES rows, or SERVICES_BYTES of them,
+    keeping the busiest (gone quiet ones by their spans in the window before), and says ``capped``."""
+    from trailbeam.server import server as server_mod
+
+    t_ms = T0 // 10 ** 6
+    busy, quiet = Consumer("a", service="busy"), Consumer("q", service="was-busy")
+    spans = [quiet.send(T0 + i * SEC, f"q-{i}") for i in range(3)]  # the window before: [T0, T0 + 60 s)
+    spans += [busy.send(T0 + 60 * SEC + i * SEC, f"b-{i}") for i in range(4)]
+    spans += [Consumer("x", service=f"req-{i}").send(T0 + 100 * SEC, f"x-{i}") for i in range(5)]  # one span each
+    post(server, spans)
+    url = f"/api/services?from_ms={t_ms + 60_000}&to_ms={t_ms + 119_999}"
+    monkeypatch.setattr(server_mod, "MAX_SERVICES", 3)
+    d = get(server, url)[1]
+    # the busiest three, then shown in the list's order: gone quiet first, then the most recent span
+    assert [(x["service"], x["gone_quiet"]) for x in d["services"]] == [("was-busy", True), ("req-0", False), ("busy", False)]
+    assert (d["total"], d["capped"]) == (7, True)
+    monkeypatch.setattr(server_mod, "MAX_SERVICES", 200)
+    monkeypatch.setattr(server_mod, "SERVICES_BYTES", 150)  # a row is about 100 bytes of JSON
+    d = get(server, url)[1]
+    assert [x["service"] for x in d["services"]] == ["busy"] and (d["total"], d["capped"]) == (7, True)
+    monkeypatch.setattr(server_mod, "SERVICES_BYTES", 1)  # the busiest row is always listed
+    assert [x["service"] for x in get(server, url)[1]["services"]] == ["busy"]
+
+
+def test_window_is_at_most_400_days(server):
+    """QV-860: a window from from_ms to to_ms is no longer than since_s can make one: past 400 days it is the 400
+    days that end at to_ms, so from_ms=0 asks for as much as a request reads, not every span held."""
+    day = 86_400_000
+    to = T0 // 10 ** 6 + 119_999
+    post(server, [Consumer("a", service="api").send(T0, "m-a")])
+    d = get(server, f"/api/services?from_ms=0&to_ms={to}")[1]
+    assert (d["from_ms"], d["to_ms"], [x["service"] for x in d["services"]]) == (to - 400 * day, to, ["api"])
+    assert get(server, f"/api/services?from_ms={to - 400 * day + 5}&to_ms={to}")[1]["from_ms"] == to - 400 * day + 5
+    assert get(server, "/api/services?from_ms=0&to_ms=1000000000000000")[1]["from_ms"] == 10 ** 15 - 400 * day
+    assert get(server, f"/api/tenants?from_ms=0&to_ms={to}")[1]["from_ms"] == to - 400 * day
+    assert get(server, f"/api/services?since_s=34560000&to_ms={to}")[1]["from_ms"] == to - 400 * day

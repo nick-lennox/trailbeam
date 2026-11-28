@@ -7,7 +7,7 @@ import { CAT, HoverCtx, OTHER, TimeSeries, type Line } from "../charts/TimeSerie
 import { Menu, MenuItem } from "../design/Menu.tsx";
 import { UiLink } from "../design/nav.tsx";
 import { STAGES, ago, byUrgency, severity, type Lifespan } from "../model/issues.ts";
-import { MIN, PRESETS, bucket, custom, phrase, preset, rangeCovering, sameDay, stamp, type TimeRange } from "../model/timerange.ts";
+import { MIN, PRESETS, bucket, custom, day, phrase, preset, rangeCovering, sameDay, stamp, type TimeRange } from "../model/timerange.ts";
 import { InferredTag, Mark, RowBars, STATES, parts, type Tally } from "./parts.tsx";
 import type { Row } from "./rows.ts";
 
@@ -200,6 +200,8 @@ export function IssueList({ rows, now, filters, controls, filterName, emptyText,
 
   const dated = !sameDay(time.from, time.to);
   const clock = (ms: number) => stamp(ms, { date: dated, seconds: b.span * merge < MIN });
+  /* the ends printed over the sparklines: dates alone across days, times alone within one, so they fit the column (QV-852) */
+  const end = (ms: number) => (dated ? day(ms) : stamp(ms, { seconds: b.span * merge < MIN }));
   const cellLabel = (i: number) => `${clock(time.from + i * merge * b.span)} to ${clock(Math.min(time.to, time.from + (i + 1) * merge * b.span))}`;
   const th = (id: Sort, name: string, cls = "") => (
     <button type="button" onClick={() => setSort(sort === id ? "worst" : id)} aria-pressed={sort === id} className={`inline-flex cursor-pointer items-center gap-1 whitespace-nowrap hover:text-ink ${sort === id ? "text-ink" : ""} ${cls}`}>
@@ -299,7 +301,7 @@ export function IssueList({ rows, now, filters, controls, filterName, emptyText,
             <div className="min-w-0 flex-1 overflow-x-auto">
               <div className={`grid ${LIST_MIN} ${COLS} h-[33px] max-md:hidden items-center gap-x-3 border-b border-line bg-surface pr-[var(--row-actions)] pl-4 text-xs font-medium text-ink-3`}>
                 {th("worst", "Issue")}{th("count", "Messages")}{th("receives", "Receives")}
-                <span className="flex justify-between font-mono text-micro font-normal tabular-nums"><span className="sr-only">Failing messages from </span><span className="whitespace-nowrap">{clock(time.from)}</span><span className="whitespace-nowrap">{time.preset ? <span className="font-sans">Now</span> : clock(time.to)}</span></span>
+                <span className="flex min-w-0 justify-between gap-2 overflow-hidden font-mono text-micro font-normal tabular-nums"><span className="sr-only">Failing messages from {clock(time.from)} to {time.preset ? "now" : clock(time.to)}</span><span aria-hidden className="min-w-0 truncate">{end(time.from)}</span><span aria-hidden className="min-w-0 shrink-0 truncate">{time.preset ? <span className="font-sans">Now</span> : end(time.to)}</span></span>
                 <span className={`${FIRST} justify-self-end`}>{th("first", "First seen")}</span>{th("recent", "Last seen", "justify-self-end")}
               </div>
               {shown.length ? (

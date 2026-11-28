@@ -7,7 +7,7 @@
     from, to             a fixed range (ISO 8601 in UTC, or Unix milliseconds)
 */
 import { useEffect, useState } from "react";
-import { servicesOf, type ServicesAnswer } from "../src/index.ts";
+import { cappedText, servicesOf, type ServicesAnswer } from "../src/index.ts";
 import { PageHeader, Problem, ServicesList } from "../src/design/index.ts";
 import { TimePicker } from "../src/explorer/index.ts";
 import { rangeFromParams, withRange, type TimeRange } from "../src/model/index.ts";
@@ -60,6 +60,7 @@ export function ServicesPage() {
           <>
             <ServicesList rows={servicesOf(state.answer, state.at)} now={state.at} spansWord="spans in this range"
               empty={<>No service has sent a span in this range or the one before it. A service appears here when its first span arrives, under the name in <span className="font-mono text-caption">OTEL_SERVICE_NAME</span>.</>} />
+            {cappedText(state.answer) && <p className="text-xs text-ink-3">{cappedText(state.answer)}</p>}
             <p className="text-xs text-ink-3">The same data as JSON: <a className={`font-mono ${A}`} href={json}>/api/services</a></p>
           </>
         )}

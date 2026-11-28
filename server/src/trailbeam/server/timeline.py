@@ -227,6 +227,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                 ev["topic_arn"] = a.get(sns_mod.TOPIC_ARN)
                 if isinstance(a.get(SUBSCRIPTION_ARN), str):
                     ev["subscription_arn"] = a[SUBSCRIPTION_ARN]
+                if r["faas_name"]:  # the function this delivery's attempts are of (QV-844)
+                    ev["function"] = r["faas_name"]
             if stream_record:
                 _kinesis_fields(ev, r)
         elif k in ("delete", "change_visibility"):
