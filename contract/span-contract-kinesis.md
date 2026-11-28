@@ -178,8 +178,11 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
   sequence number, stream ARN and arrival time, and a `receive_count` of null), `kinesis.outcome` a `lambda_outcome`
   step with `retry` and `will_be_retried` (`retry` is not `none`). Each attempt is paired with its own outcome, as for
   an SNS delivery (`span-contract.md` 29.3), whether or not Lambda reuses the request ID on a retry.
-- **Order** is section 9a's: the receive's start is not observed, so nothing proves the put came before it (they can
-  show as one "concurrent, order unknown" group); the clocks and the function's ticks order both before the outcome.
+- **Order** is section 9a's, with the receive read as the moment the function got the event (9a, QV-890): the clocks
+  order the put before a receive when the put ended before the function got the record, and attempt n's outcome
+  before attempt n + 1 when it was decided before the function got attempt n + 1; the clocks and the function's ticks
+  order each receive before its outcome. A put still in flight then, or two receives whose times overlap, stay
+  concurrent.
 - **State**, from the latest attempt: `processed` when its outcome's `retry` is `none`; `processing` while it has no
   outcome and Trailbeam's Lambda timeout has not passed; `blocking_shard` when the record's latest 2 or more attempts
   each ended at `from_this_record`; otherwise `will_be_retried`. A put with no delivery yet is `not_delivered`.
@@ -269,3 +272,4 @@ wrapper in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step 7).
 | | `trailbeam.body.capture_status` has the value `not_text` (K6) |
 | | a key's attempts are counted per stream ARN, and a key that holds more than one record has the notice `kinesis_records_merged` (K2, K7) |
 | | a key's attempts are counted per function too, and each step and the `kinesis` object name the function (K7) |
+| | a receive is read as the moment the function got the record, so the put and the previous attempt are ordered before it (K7, `span-contract.md` 9a; QV-890) |

@@ -127,7 +127,9 @@ with its end time) and **no** `trailbeam.order.issued`, because Lambda's poller 
 decided, after the handler returned or threw. So a handler's outcome is ordered after its own receive,
 and nothing is ordered *before* a Lambda receive by this source: it has no `issued` tick. The clocks
 don't order anything before it either, because its start is not observed (`trailbeam.start_observed`
-= `false`). Its end time and `returned` tick can still order it before later steps.
+= `false`). Its end time and `returned` tick can still order it before later steps. An SNS delivery to a function
+(section 29) and a Kinesis receive (`span-contract-kinesis.md` K7) are the exception: section 9a reads each as the
+moment the function got the event, so its end and `returned` tick order earlier steps before it too.
 
 ## 3. Attributes on every Trailbeam span
 
@@ -411,6 +413,26 @@ into "everything here is before everything after". Trailbeam never re-orders ste
 sources contradict each other (a cycle), Trailbeam shows no order between the steps on the cycle and says
 so. Inferred steps (section 9) are placed between the observed steps they were inferred from, and are
 ordered against other steps only through those anchors.
+
+**A Lambda delivery with no queue is the moment the function got the event** (QV-890). An `sns.deliver` (section
+29.1) and a `kinesis.receive` (`span-contract-kinesis.md` K4) have no observed start. Trailbeam reads each as a
+zero-length step at the moment the wrapper got the event, which is observed: for `clock` its start is its end
+(`A.end < B.end`), and for `process_order` its `issued` tick is its `returned` tick (`A.returned < B.returned`). Each
+edge into such a step is still an observed fact on a host's clock or a process's ticks, and its "why" says so: "the
+publish ended (00:27:01) before the function got this event (00:27:02)", never "before SNS delivered it". It is not
+a cause: two deliveries of one event (SNS and Kinesis deliver at least once) are ordered only when one's outcome was
+observed before the function got the other, and two whose times overlap stay concurrent. Its sources stay `clock`
+and `process_order`; the step's API fields are unchanged (`start_observed` stays `false`, with no start time).
+- **Not SQS.** A Lambda `trailbeam receive` of an SQS record keeps its unknown start. Its step stands for SQS's
+  `ReceiveMessage`, which sets the receive count and starts the visibility timeout, and Lambda's poller can hold a
+  batch for up to 5 minutes before invoking the function ("a batch window from 0 to 300 seconds", [verified 2026-11-28: SQS event source mapping](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)).
+  Reading it as the function's moment would order other consumers' steps from that window before it, against what
+  SQS did, and against `receive_count`, a cycle that removes order (above). An SQS timeline is mostly ordered by
+  `receive_count` and `sqs_timestamps` already.
+- **Clock offset.** The edge from the publish (or the put) compares the publisher's host clock with the function's,
+  as a send and a receive on two hosts are compared (below): an offset larger than the time from the publish to the
+  function getting the event can show a wrong order [estimate: AWS hosts sync to the Amazon Time Sync Service; not
+  measured].
 
 The `clock` source relies on every process reading the same clock. It holds for processes on one host
 (the local demo) and, to within the hosts' clock offset, across hosts; Trailbeam does not correct for
@@ -1727,8 +1749,12 @@ as for SQS.
   it reached, under the topic's name. The publish lists each function's delivery as an entry of its own, with the
   topic's name and the `function` (`faas.name`), so a publish that reached two functions links to two messages.
   Without a recorded publish, the message shows section 21.5's "Arrived via SNS".
-- **Order** is section 9a's. The delivery's start is not observed, so nothing orders the publish before it (they show
-  as one "concurrent, order unknown" group); the clocks and the function's ticks order both before the outcome.
+- **Order** is section 9a's, with the delivery read as the moment the function got the event (9a, QV-890). The
+  clocks order the publish before a delivery when the publish ended before the function got the event, and attempt
+  n's outcome before attempt n + 1 when it was decided before the function got attempt n + 1; the clocks and the
+  function's ticks order each delivery before its outcome. A publish still in flight when the function got the event
+  (SNS can invoke it before `Publish` returns) is concurrent with that delivery, as are two deliveries of one message
+  whose times overlap.
 - **State**, worked out from the latest attempt, with no queue and no delete: `processed` when its handler returned;
   `processing` while it has no outcome and Trailbeam's Lambda timeout has not passed; otherwise (it threw, or ended
   with no outcome, which Lambda retries like an error) `probably_dropped` when 3 or more attempts were seen, the first
@@ -1774,6 +1800,8 @@ Not verified (they need a run on AWS):
 |---|---|
 | an SNS message delivered straight to a Lambda function had no span, and its publish joined nothing | the Python, Node.js and Java wrappers emit `sns.deliver` before the handler and `sns.outcome` after it, per `aws:sns` record (29.1, 29.2) |
 | | Trailbeam keys these deliveries by subscription, `~aws.sns~<subscription ID>:<MessageId>` (else by topic ARN and function), so each function on a topic is its own message; joins the publish as the message's send, and shows `processed`, `failed` or `probably_dropped` from the latest attempt (29.3) |
+
+| | Trailbeam reads a delivery as the moment the function got the event, so the clocks and ticks order the publish and the previous attempt before it (9a, 29.3; QV-890) |
 
 `trailbeam.schema_version` stays `3`: the two kinds are optional, and nothing else changes. A Trailbeam built before
 3.8 rejects both as unknown kinds, in `partial_success`, and stores the rest of the export.
