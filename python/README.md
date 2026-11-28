@@ -105,7 +105,17 @@ and its outcome are one message, and says when the function failed the attempts 
 then probably dropped, unless the function has an on-failure destination or a dead-letter queue). Error text is turned
 on for such a function by the topic's name in `capture={"error_queues": [...]}`. The message body is not read.
 
-Events without SQS or SNS records go to the handler unchanged. `messaging.client.id` is
+**A function reading a Kinesis data stream** ([`span-contract-kinesis.md`](../contract/span-contract-kinesis.md))
+needs nothing more either: for each record with `eventSource: aws:kinesis` the decorator emits a `kinesis.receive`
+before the handler, with the stream, shard and sequence number, and a `kinesis.outcome` after it. The outcome also
+says whether Lambda delivers the record again (`trailbeam.kinesis.retry`). Lambda resumes the shard at the lowest
+sequence number in `batchItemFailures`, or at the batch's first record when the handler throws. Keep
+`report_batch_item_failures` equal to the mapping's `FunctionResponseTypes`, as for SQS. Trailbeam flags a record that
+keeps failing there as `blocking_shard`, since Lambda holds back the rest of its shard behind it. The record's data is
+decoded and captured only for streams in `capture={"body_queues": [...]}`; error text is turned on by the stream's
+name in `"error_queues"`.
+
+Events without SQS, SNS or Kinesis records go to the handler unchanged. `messaging.client.id` is
 `AWS_LAMBDA_LOG_STREAM_NAME`.
 
 ### `trailbeam.aws_lambda.wrap` reference
@@ -347,6 +357,16 @@ and with the bucket, key, time and ETag right it joins your upload (contract sec
 ```python
 trailbeam.boto.install(capture={"body_queues": ["photos", "photo-uploads"]})  # the bucket, and the queue
 ```
+
+### Kinesis Data Streams
+
+[`span-contract-kinesis.md`](../contract/span-contract-kinesis.md) K3. `install` also hooks boto3 `kinesis` clients:
+each entry of a `put_record` or `put_records` call records a `trailbeam put_record` span (schema version 4). An
+accepted entry carries its shard ID and sequence number, the record's key on the timeline. A failed entry carries
+the error code Kinesis returned (`ProvisionedThroughputExceededException`, `InternalFailure`) and no key. The data's
+size is always recorded. The data itself and the partition key are recorded only for streams named in
+`capture={"body_queues": [...]}`, redacted as message bodies are; data that is not UTF-8 text gets
+`trailbeam.body.capture_status: not_text`. The request is never changed.
 
 ### EventBridge and S3 notifications
 

@@ -886,7 +886,7 @@ def _scenario_spans():
                                                               key="red+flower.jpg",
                      etag="9dd4e461268c8034f5c8564e155c67a6", version_id="v1",
                      event_time_ms=T0 // ms + 800, sent_ms=T0 // ms + 1000, start=T0 + 2 * SEC),
-    ] + _sns_lambda_spans(p)
+    ] + _sns_lambda_spans(p) + _kinesis_spans(p)
 
 
 def _sns_lambda_spans(p):
@@ -902,6 +902,23 @@ def _sns_lambda_spans(p):
             out += [f.sns_deliver(t, mid, inv, topic="alerts-topic", sns_ts_ms=T0 // 1_000_000 + 900, order=(None, tick)),
                     f.sns_outcome(t + SEC, mid, result, inv, topic="alerts-topic",
                                   error_type="RuntimeError" if result != "success" else None, order=(tick + 1,) * 2)]
+    return out
+
+
+def _kinesis_spans(p):
+    """Kinesis Data Streams records (span-contract-kinesis.md): processed (with its put), will be retried after an
+    earlier record failed, blocking its shard after two failures at the checkpoint, and a put not delivered yet."""
+    from spans import kinesis_outcome, kinesis_put, kinesis_receive
+    f = Consumer("env-kinesis", source="lambda", scope="kinesis-fn-1")
+    seqs = ("4959033827149025660855969253836157109592157598913658801", "4959033827149025660855969253836157109592157598913658802",
+            "4959033827149025660855969253836157109592157598913658803")
+    out = [kinesis_put(p, T0 + SEC, seqs[0], start=T0), kinesis_put(p, T0 + SEC, "4959033827149025660855969253836157109592157598913658899", start=T0)]
+    plans = ([("success", "none")], [("success", "after_earlier_failure")], [("failed_reported", "from_this_record")] * 2)
+    for seq, plan in zip(seqs, plans):
+        for n, (result, retry) in enumerate(plan):
+            t, inv, tick = T0 + (2 + 3 * n) * SEC, f"{seq[-2:]}-req-{n}", 10 * n + 1
+            out += [kinesis_receive(f, t, seq, inv, arrival_ms=T0 // 1_000_000 + 900, order=(None, tick)),
+                    kinesis_outcome(f, t + SEC, seq, result, retry, inv, order=(tick + 1,) * 2)]
     return out
 
 

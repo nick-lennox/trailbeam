@@ -102,7 +102,7 @@ Without one:
 |---|---|---|
 | `not_opted_in` | a span of the message carried a body the server did not keep: it was dropped before it was written, or its queue is no longer in the server's list | *dropped by the server's configuration* |
 | `package_too_old` | there is a send, and no send has a capture status | the producer's package is from before 3.2 |
-| `off`, `md5_mismatch`, `redaction_failed`, `exceeds_capture_limit` | there is a send, and that is the send's status | the package's own reason (contract 15.4) |
+| `off`, `md5_mismatch`, `redaction_failed`, `exceeds_capture_limit`, `not_text` | there is a send, and that is the send's status | the package's own reason (contract 15.4; `not_text`: a Kinesis record's data is not UTF-8 text, span-contract-kinesis.md K6) |
 | `unknown` | there is a send with any other status | shown with the status |
 | `producer_not_instrumented` | no send | the producer runs no Trailbeam package, and no receive's copy was kept |
 

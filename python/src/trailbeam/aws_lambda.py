@@ -1,5 +1,6 @@
-"""Trailbeam wrapper for AWS Lambda handlers invoked by an SQS event source mapping (contract 4.2, 4.4), or by an
-SNS topic subscription (contract revision 3.8, section 29).
+"""Trailbeam wrapper for AWS Lambda handlers invoked by an SQS event source mapping (contract 4.2, 4.4), by an
+SNS topic subscription (contract revision 3.8, section 29), or by a Kinesis Data Streams event source mapping
+(contract/span-contract-kinesis.md).
 
 Usage::
 
@@ -16,6 +17,11 @@ so a timeout or out-of-memory kill cannot lose it. After the handler returns or 
 An SNS record (``EventSource: aws:sns``) gets the same two spans, with kinds ``sns.deliver`` and ``sns.outcome``
 (section 29): SNS invokes the function asynchronously, so there is no receipt handle, no receive count and no
 ``batchItemFailures``; the outcome is ``success`` or ``failed_exception``.
+
+A Kinesis record (``eventSource: aws:kinesis``) gets a ``kinesis.receive`` before the handler and a
+``kinesis.outcome`` after it (K4, K5). The outcome also says whether Lambda will deliver the record again: Lambda
+checkpoints a stream batch at the lowest sequence number in ``batchItemFailures`` (or at the batch's first record
+when the handler throws) and retries every record from there.
 """
 from __future__ import annotations
 
@@ -29,6 +35,10 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter
 
 from ._contract import (
+    KINESIS_SCHEMA_VERSION,
+    KIND_KINESIS_OUTCOME,
+    KIND_KINESIS_RECEIVE,
+    SYSTEM_KINESIS,
     KIND_SNS_DELIVER,
     KIND_SNS_OUTCOME,
     SYSTEM_SNS,
@@ -42,7 +52,7 @@ from ._contract import (
     put,
     resolve_hasher,
 )
-from . import _capture, _order
+from . import _capture, _kinesis, _order
 from ._emitter import Emitter, make_provider
 
 log = logging.getLogger("trailbeam")
@@ -226,16 +236,80 @@ class LambdaRecorder:
                               kind=KIND_SNS_OUTCOME, system=SYSTEM_SNS)
         self._flush()
 
+    # ---- Kinesis Data Streams (contract/span-contract-kinesis.md) ------------------------------------------
+
+    @staticmethod
+    def _kinesis_base(f: dict) -> dict:
+        """The attributes both spans of one stream record carry (K4)."""
+        return {"trailbeam.schema_version": KINESIS_SCHEMA_VERSION,
+                "messaging.message.id": _kinesis.record_id(f["shard_id"], f["sequence_number"]),
+                "trailbeam.kinesis.stream_arn": f["stream_arn"], "trailbeam.kinesis.shard_id": f["shard_id"],
+                "trailbeam.kinesis.sequence_number": f["sequence_number"]}
+
+    def kinesis_receives(self, stream_records: list[tuple[dict, dict]], context) -> None:
+        self._client_id()
+        faas = self._faas(context)
+        # Lambda's poller read the shard out of the wrapper's sight, as for an SQS record (section 2).
+        t = time.time_ns()
+        returned = _order.tick()
+        size = len(stream_records)
+        for index, (r, f) in enumerate(stream_records):
+            attrs = self._kinesis_base(f)
+            put(attrs, "trailbeam.kinesis.arrival_timestamp_ms", f.get("arrival_ms"))
+            attrs.update(faas)
+            attrs["trailbeam.batch.size"] = size
+            attrs["trailbeam.batch.index"] = index
+            k = r.get("kinesis") or {}
+            try:
+                attrs.update(_kinesis.data_attrs(self.capture, f["stream"], None, k.get("data"), k.get("partitionKey")))
+            except Exception:  # pragma: no cover - defensive
+                attrs["trailbeam.body.capture_status"] = _capture.STATUS_REDACTION_FAILED
+            self.emitter.emit(SPAN_RECEIVE, OPERATION, f["stream"], "", attrs, end_ns=t, start_observed=False,
+                              order=(None, returned), kind=KIND_KINESIS_RECEIVE, system=SYSTEM_KINESIS)
+        self._flush()
+
+    def kinesis_outcomes(self, stream_records: list[tuple[dict, dict]], context, decided: dict,
+                         error: Optional[BaseException]) -> None:
+        faas = self._faas(context)
+        t = time.time_ns()
+        tick = _order.tick()
+        size = len(stream_records)
+        for index, (_, f) in enumerate(stream_records):
+            outcome, retry = decided[f["sequence_number"]]
+            attrs = self._kinesis_base(f)
+            attrs["trailbeam.outcome"] = outcome
+            attrs["trailbeam.kinesis.retry"] = retry
+            if error is not None:
+                put(attrs, "trailbeam.error_type", type(error).__name__)
+                put(attrs, "trailbeam.error_message", _capture.error_message(self.capture, f["stream"], error))
+            attrs.update(faas)
+            attrs["trailbeam.batch.size"] = size
+            attrs["trailbeam.batch.index"] = index
+            self.emitter.emit(SPAN_OUTCOME, OPERATION, f["stream"], "", attrs, start_ns=t, end_ns=t,
+                              order=(tick, tick), kind=KIND_KINESIS_OUTCOME, system=SYSTEM_KINESIS)
+        self._flush()
+
+    def _safe_kinesis_outcomes(self, event, stream_records, context, result, error) -> None:
+        try:
+            decided = _kinesis.decide_outcomes(kinesis_sequence_numbers(event), result,
+                                               self.report_batch_item_failures, error is not None)
+            self.kinesis_outcomes(stream_records, context, decided, error)
+        except Exception:  # pragma: no cover - defensive
+            log.debug("trailbeam outcome spans failed", exc_info=True)
+
     def invoke(self, handler: Callable, event, context, *args, **kwargs):
         records = sqs_records(event)
         deliveries = sns_records(event)
-        if not records and not deliveries:
+        stream_records = kinesis_records(event)
+        if not records and not deliveries and not stream_records:
             return handler(event, context, *args, **kwargs)
         try:
             if records:
                 self.receives(records, context)
             if deliveries:
                 self.sns_receives(deliveries, context)
+            if stream_records:
+                self.kinesis_receives(stream_records, context)
         except Exception:  # pragma: no cover - defensive
             log.debug("trailbeam receive spans failed", exc_info=True)
         ids = [r["messageId"] for r in records]
@@ -248,11 +322,15 @@ class LambdaRecorder:
                 self._safe_outcomes(records, context, {i: OUTCOME_FAILED_EXCEPTION for i in ids}, type(e).__name__, e)
             if deliveries:
                 self._safe_sns_outcomes(deliveries, context, e)
+            if stream_records:
+                self._safe_kinesis_outcomes(event, stream_records, context, None, e)
             raise
         if records:
             self._safe_outcomes(records, context, decide_outcomes(ids, result, self.report_batch_item_failures), None)
         if deliveries:  # Lambda ignores what an asynchronous invocation returns: no batchItemFailures (section 29.2)
             self._safe_sns_outcomes(deliveries, context, None)
+        if stream_records:  # Lambda's checkpoint rule for a stream batch (K5)
+            self._safe_kinesis_outcomes(event, stream_records, context, result, None)
         return result
 
     def _safe_sns_outcomes(self, deliveries, context, error) -> None:
@@ -295,6 +373,33 @@ def sns_records(event) -> list[tuple[dict, dict]]:
     return out
 
 
+def kinesis_records(event) -> list[tuple[dict, dict]]:
+    """The event's ``aws:kinesis`` records, each with its fields (_kinesis.lambda_record). A record without a valid
+    stream ARN, sequence number and ``eventID`` is left out (it gets no span)."""
+    recs = event.get("Records") if isinstance(event, dict) else None
+    if not isinstance(recs, list):
+        return []
+    out = []
+    for r in recs:
+        f = _kinesis.lambda_record(r)
+        if f is not None:
+            out.append((r, f))
+    return out
+
+
+def kinesis_sequence_numbers(event) -> list[str]:
+    """The sequence numbers of every ``aws:kinesis`` record in the batch, spans or not: what a ``batchItemFailures``
+    entry may name (K5)."""
+    recs = event.get("Records") if isinstance(event, dict) else None
+    out = []
+    for r in recs if isinstance(recs, list) else []:
+        k = r.get("kinesis") if isinstance(r, dict) and r.get("eventSource") == "aws:kinesis" else None
+        seq = k.get("sequenceNumber") if isinstance(k, dict) else None
+        if _kinesis.valid_sequence(seq):
+            out.append(seq)
+    return out
+
+
 def wrap(
     handler: Optional[Callable] = None,
     *,
@@ -314,8 +419,10 @@ def wrap(
 
     ``report_batch_item_failures`` should match the event source mapping's
     ``FunctionResponseTypes``: when it is off, Lambda ignores ``batchItemFailures``, and so does Trailbeam.
-    Events without SQS or SNS records are passed to the handler untouched. With an SNS record, ``capture["error_queues"]``
-    takes the topic's name.
+    Events without SQS, SNS or Kinesis records are passed to the handler untouched. With an SNS record,
+    ``capture["error_queues"]`` takes the topic's name; with a Kinesis record, ``capture["body_queues"]`` and
+    ``capture["error_queues"]`` take the stream's name. ``report_batch_item_failures`` applies to Kinesis batches as to
+    SQS ones.
     """
     def decorate(fn: Callable) -> Callable:
         provider = make_provider(span_exporter, span_processor)

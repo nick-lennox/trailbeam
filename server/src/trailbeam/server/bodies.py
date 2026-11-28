@@ -18,7 +18,7 @@ from .store import Row
 
 # Capture statuses (contract 15.4) that are also a reason for no body. "captured" and "offloaded_to_s3"
 # come with a body, so they are not here.
-STATUS_REASONS = ("off", "md5_mismatch", "redaction_failed", "exceeds_capture_limit")
+STATUS_REASONS = ("off", "md5_mismatch", "redaction_failed", "exceeds_capture_limit", "not_text")  # not_text: Kinesis K6
 REASONS = ("not_opted_in", "producer_not_instrumented", "package_too_old") + STATUS_REASONS + ("unknown",)
 
 CARRIERS = ("send", "receive")  # the span kinds that carry a body (contract 15.2)

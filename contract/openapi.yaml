@@ -4481,7 +4481,12 @@ components:
         retry it) and `probably_dropped` (3 or more attempts seen, the latest failed: Lambda discards the event after
         its default 2 retries unless the function has an on-failure destination or a dead-letter queue; Trailbeam
         does not read those settings).
-      enum: [deleted, deleted_inferred, purged, processing, not_deleted, processed, failed, probably_dropped]
+        A Kinesis Data Streams record (`~aws.kinesis~<stream>:<shardId>:<sequenceNumber>`, span-contract-kinesis.md K7)
+        is on no queue too, and its state comes from its latest attempt: `processed` (Lambda checkpointed past it),
+        `processing`, `will_be_retried` (the attempt left it at or after the batch's checkpoint, or ended without an
+        outcome: Lambda delivers it again), `blocking_shard` (it failed at the checkpoint 2 or more attempts in a row,
+        so Lambda holds back every later record of its shard) and `not_delivered` (only its put was seen).
+      enum: [deleted, deleted_inferred, purged, processing, not_deleted, processed, failed, probably_dropped, will_be_retried, blocking_shard, not_delivered]
     Purge:
       type: object
       description: |
@@ -4929,6 +4934,18 @@ components:
           type: array
           description: Coded messages about the timeline as a whole.
           items: {$ref: '#/components/schemas/Notice'}
+        kinesis:
+          type: object
+          additionalProperties: false
+          description: Present on a Kinesis Data Streams record only (span-contract-kinesis.md K7).
+          required: [stream, stream_arn, shard_id, sequence_number, shard_blocked, failed_in_a_row]
+          properties:
+            stream: {type: string, description: The stream's name.}
+            stream_arn: {type: [string, 'null'], description: The stream's ARN, when a span carried it.}
+            shard_id: {type: [string, 'null']}
+            sequence_number: {type: [string, 'null'], description: 'Kinesis''s sequence number, as decimal text (up to 129 digits).'}
+            shard_blocked: {type: boolean, description: 'This record is holding back its shard: `state` is `blocking_shard`.'}
+            failed_in_a_row: {type: integer, description: 'Attempts, counted back from the latest, after which Lambda resumed the shard at this record.'}
     Group:
       type: object
       additionalProperties: false
@@ -5119,6 +5136,9 @@ components:
         publish: {type: integer, description: 'RabbitMQ: which publish of this message ID this is, from 1.'}
         published_again: {const: true, description: 'RabbitMQ: present on a publish after the first with the same `message_id`: a second message in the queue (a publisher retry).'}
         message_id_source: {const: package, description: 'RabbitMQ: present when a Trailbeam package set the `message_id`.'}
+        stream_arn: {type: string, description: 'Kinesis: the stream''s ARN, when the producer named the stream by ARN.'}
+        shard_id: {type: string, description: 'Kinesis: the shard `PutRecord(s)` wrote the record to.'}
+        sequence_number: {type: string, description: 'Kinesis: the sequence number `PutRecord(s)` returned.'}
     ReceivedStep:
       allOf: [{$ref: '#/components/schemas/RecordedStep'}]
       description: One delivery of the message, from `ReceiveMessage` or a Lambda event.
@@ -5138,6 +5158,11 @@ components:
         x_acquired_count: {type: integer, description: 'RabbitMQ: the `x-acquired-count` header: every earlier delivery.'}
         topic_arn: {type: [string, 'null'], description: 'An SNS delivery straight to a Lambda function (contract section 29): the topic. Its `receive_count` is null: SNS gives none.'}
         subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`.'}
+        stream_arn: {type: string, description: 'Kinesis (span-contract-kinesis.md K4): the record''s `eventSourceARN`. Its `receive_count` is null: Kinesis gives none.'}
+        shard_id: {type: string, description: 'Kinesis: the shard, from the record''s `eventID`.'}
+        sequence_number: {type: string, description: 'Kinesis: the record''s sequence number.'}
+        arrival_timestamp: {allOf: [{$ref: '#/components/schemas/Timestamp'}], description: 'Kinesis: `approximateArrivalTimestamp`, on Kinesis''s clock (never used to order steps).'}
+        arrival_timestamp_ms: {type: integer}
         dead_letter:
           type: object
           description: 'RabbitMQ: the newest entry of the `x-death` header (A8).'
@@ -5207,6 +5232,14 @@ components:
         error_type: {type: string, description: The type of the error the handler raised.}
         error_message: {type: string, description: 'The error''s message, redacted by the package. Present only for queues with error text turned on.'}
         delivery: {type: integer, description: The delivery the invocation received. Left out when its receive is not stored.}
+        retry:
+          type: string
+          enum: [none, from_this_record, after_earlier_failure]
+          description: |
+            Kinesis only (span-contract-kinesis.md K5): what Lambda does with the record next. `none`: it checkpointed
+            past it. `from_this_record`: it resumes the shard from this record (the lowest failed one, or the batch's
+            first when the handler threw). `after_earlier_failure`: a record before it failed, so it is delivered again.
+        will_be_retried: {type: boolean, description: 'Kinesis only: `retry` is not `none`.'}
     QueuePurgedStep:
       allOf: [{$ref: '#/components/schemas/RecordedStep'}]
       description: |
@@ -5686,8 +5719,10 @@ components:
             names a queue whose latest delivery is still held by its consumer or was acked, so it is not shown as
             a move (`x-death` is publisher-controlled; span-contract-amqp.md A8). An SNS delivery to a Lambda function
             (contract section 29): `sns_attempt_failed`, the latest attempt failed and Lambda may retry it;
-            `sns_probably_dropped`, 3 or more attempts failed and the event was probably discarded.
-          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped]
+            `sns_probably_dropped`, 3 or more attempts failed and the event was probably discarded. A Kinesis record
+            (span-contract-kinesis.md K7): `kinesis_will_be_retried`, Lambda delivers it again;
+            `kinesis_shard_blocked`, it keeps failing at the checkpoint and holds back its shard.
+          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped, kinesis_will_be_retried, kinesis_shard_blocked]
         message: {type: string, description: The notice in words.}
         queue: {type: string, description: '`requeue_loop`: the queue. `x_death_not_a_move`: the queue x-death names.'}
         vhost: {type: [string, 'null'], description: '`requeue_loop`, `x_death_not_a_move`: the queue''s virtual host.'}
@@ -5731,11 +5766,12 @@ components:
           description: |
             `not_opted_in`: a span carried a body and the server did not keep or show it, because the
             queue is not in the store-bodies list. `package_too_old`: the producer's package predates
-            body capture. `off`, `md5_mismatch`, `redaction_failed`, `exceeds_capture_limit`: the
-            producer's package did not capture the body, for this reason. `unknown`: the send has a
+            body capture. `off`, `md5_mismatch`, `redaction_failed`, `exceeds_capture_limit`, `not_text` (a Kinesis
+            record whose data is not UTF-8 text, span-contract-kinesis.md K6): the producer's package did not capture
+            the body, for this reason. `unknown`: the send has a
             capture status the server does not know. `producer_not_instrumented`: no send span was
             recorded and no receive carried a body.
-          enum: [not_opted_in, producer_not_instrumented, package_too_old, 'off', md5_mismatch, redaction_failed, exceeds_capture_limit, unknown]
+          enum: [not_opted_in, producer_not_instrumented, package_too_old, 'off', md5_mismatch, redaction_failed, exceeds_capture_limit, not_text, unknown]
         size: {type: [integer, 'null'], description: The body's size in bytes.}
         sends: {type: integer, description: The number of send spans.}
         receives: {type: integer, description: The number of receive spans.}

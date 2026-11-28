@@ -23,6 +23,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from . import eventbridge as eb_mod
+from . import kinesis as kinesis_mod
 from . import s3 as s3_mod
 from . import order as order_mod
 from . import origin as origin_mod
@@ -57,8 +58,8 @@ def deduplicated_sends(rows) -> set:
     enqueues nothing; a standard queue never returns one MessageId twice. So every send of a message on a FIFO
     queue after its first there (by end time, then row) was deduplicated. RabbitMQ deduplicates nothing: a
     publish's ``queue`` is its exchange, and a second publish with one ID is a second message (A6)."""
-    if amqp_mod.is_rabbitmq(rows):
-        return set()
+    if amqp_mod.is_rabbitmq(rows) or kinesis_mod.is_stream(rows):
+        return set()  # a Kinesis record is keyed by its sequence number: one put is one record
     seen: set = set()
     out: set = set()
     for r in sorted((r for r in rows if r["kind"] == "send"), key=lambda r: (r["time_ns"], r["row"])):
@@ -177,7 +178,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     # SNS delivered straight to a Lambda function (contract section 29): each receive is one attempt, paired with
     # its own outcome (sns.attempt_outcomes), and there is no queue and no delete.
     sns_delivery = sns_mod.is_delivery(mid)
-    attempt_out = sns_mod.attempt_outcomes(rows) if sns_delivery else {}
+    # A Kinesis Data Streams record (contract/span-contract-kinesis.md K7): also one attempt per receive, each paired
+    # with its own outcome, on no queue.
+    stream_record = kinesis_mod.is_record(mid)
+    lambda_only = sns_delivery or stream_record
+    attempt_out = sns_mod.attempt_outcomes(rows) if lambda_only else {}
     attempt_of = {o["row"]: rec for rec, o in attempt_out.items()}
     # Proven order between the observed rows (row list index = position in ``rows``).
     order = order_mod.Order(rows)
@@ -205,6 +210,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
             if r["row"] in deduplicated:
                 ev["deduplicated"] = True
                 ev["reason"] = DEDUPLICATED_REASON
+            if stream_record:
+                _kinesis_fields(ev, r)
         elif k == "receive":
             ev = {"type": "received", **base, "delivery": by_row[r["row"]], "receive_count": r["receive_count"]}
             if r["sent_ts_ms"] is not None:
@@ -220,6 +227,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                 ev["topic_arn"] = a.get(sns_mod.TOPIC_ARN)
                 if isinstance(a.get(SUBSCRIPTION_ARN), str):
                     ev["subscription_arn"] = a[SUBSCRIPTION_ARN]
+            if stream_record:
+                _kinesis_fields(ev, r)
         elif k in ("delete", "change_visibility"):
             ev = {"type": "deleted" if k == "delete" else "visibility_changed", **base,
                   "delivery": by_row.get(r["receive_row"]), "result": r["result"]}
@@ -237,15 +246,19 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                 ev["error_type"] = r["error_type"]
             if r["outcome"] != "success" and (text := _error_message(r)) is not None:
                 ev["error_message"] = text
-            if sns_delivery:
+            if lambda_only:
                 rec = attempt_of.get(r["row"])
                 if rec is not None:
                     ev["delivery"] = by_row[rec]
+                if stream_record:  # K5: what Lambda does with the record next
+                    retry = kinesis_mod.attributes(r).get(kinesis_mod.RETRY)
+                    ev["retry"] = retry
+                    ev["will_be_retried"] = retry != kinesis_mod.RETRY_NONE
             else:
                 rec = next((x for x in receives if x["faas_invocation_id"] == r["faas_invocation_id"]), None)
                 if rec is not None:
                     ev["delivery"] = by_row[rec["row"]]
-            if r["outcome"] == "success" and not sns_delivery:
+            if r["outcome"] == "success" and not lambda_only:
                 infer(r, None, 0, _inferred(
                     "deleted_by_lambda", r["time_ns"], None,
                     "The handler succeeded for this record, so Lambda's event source mapping deletes the "
@@ -304,7 +317,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     timeout_ns = lambda_timeout_s * 1_000_000_000
     pending_lambda = False
     for r in receives:
-        if r["source"] != "lambda" or (r["row"] in attempt_out if sns_delivery
+        if r["source"] != "lambda" or (r["row"] in attempt_out if lambda_only
                                        else r["faas_invocation_id"] in outcomes):
             continue
         if now_ns - r["time_ns"] > timeout_ns:
@@ -321,7 +334,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     lambda_ok = latest is not None and latest["source"] == "lambda" and \
         outcomes.get(latest["faas_invocation_id"]) is not None and \
         outcomes[latest["faas_invocation_id"]]["outcome"] == "success"
-    if sns_delivery:
+    kfacts = kinesis_mod.facts(rows) if stream_record else None
+    if stream_record:
+        state = kinesis_mod.record_state(kfacts["latest_retry"], kfacts["latest_outcome"] is not None,
+                                         pending_lambda, kfacts["failed_in_a_row"], latest is not None)
+    elif sns_delivery:
         last_out = attempt_out.get(latest["row"]) if latest is not None else None
         state = sns_mod.delivery_state(len(receives), last_out["outcome"] if last_out is not None else None,
                                        pending_lambda)
@@ -339,7 +356,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     # The purge is observed and placed like any observed step, by the proven order; that it removed this
     # message is what SQS's documentation says a purge does, and the event says so.
     verdict = (purge_mod.classify(rows[-1]["time_ns"], current_key_of(sends, receives, rows), purges)
-               if state in purge_mod.APPLIES_TO and not sns_delivery else None)
+               if state in purge_mod.APPLIES_TO and not lambda_only else None)
     steps = rows
     if verdict is not None:
         prow = purge_mod.as_row(verdict.purge)
@@ -391,7 +408,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
 
     evs, n_groups, order_doc = _arrange(steps, observed, inferred, order, idx)
     dlqs = {b["queue"] for _, b, _ in moves}
-    mrc = (max_receive_counts or {}).get(source_queue)
+    mrc = None if stream_record else (max_receive_counts or {}).get(source_queue)
     src_count = max((r["receive_count"] or 0 for r in receives if r["queue"] == source_queue), default=0)
     if moves:
         dlq_move = "observed"
@@ -401,7 +418,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         dlq_move = None
     groups = _groups(evs, n_groups)
     first_ns, first_clock = first_seen_ns(rows)
-    return {
+    shard = kinesis_mod.shard_of(rows) if stream_record else None
+    out = {
         "message_id": mid,
         "state": state,
         "source_queue": source_queue,
@@ -421,8 +439,29 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         "order": order_doc,
         "notices": _notices(rows, receives, order, bool(publishes or put_events or s3_uploads))
                    + ([_not_seen_notice(source_queue, src_count, mrc)] if dlq_move == "not_seen_on_dlq_yet" else [])
-                   + ([n] if sns_delivery and (n := sns_mod.delivery_notice(state, len(receives))) else []),
+                   + ([n] if sns_delivery and (n := sns_mod.delivery_notice(state, len(receives))) else [])
+                   + ([n] if stream_record and (n := kinesis_mod.notice(state, kfacts["failed_in_a_row"], shard))
+                      else []),
     }
+    if stream_record:  # K7: the record's shard, and whether this record is holding it back
+        out["kinesis"] = {**(shard or {"stream": source_queue, "stream_arn": None, "shard_id": None,
+                                       "sequence_number": None}),
+                          "shard_blocked": state == kinesis_mod.BLOCKING_SHARD,
+                          "failed_in_a_row": kfacts["failed_in_a_row"]}
+    return out
+
+
+def _kinesis_fields(ev: dict, r) -> None:
+    """The shard, sequence number and stream of a Kinesis put or receive (K3, K4), and Kinesis's arrival time."""
+    a = kinesis_mod.attributes(r)
+    for name, field in ((kinesis_mod.STREAM_ARN, "stream_arn"), (kinesis_mod.SHARD_ID, "shard_id"),
+                        (kinesis_mod.SEQUENCE_NUMBER, "sequence_number")):
+        if isinstance(a.get(name), str):
+            ev[field] = a[name]
+    ms = a.get(kinesis_mod.ARRIVAL_MS)
+    if r["kind"] == "receive" and isinstance(ms, int) and not isinstance(ms, bool) and ms > 0:
+        ev["arrival_timestamp"] = iso(ms * 1_000_000)
+        ev["arrival_timestamp_ms"] = ms
 
 
 PURGE_SOURCE = "purge_queue"  # the queue-level step a recorded PurgeQueue call is (contract section 18)

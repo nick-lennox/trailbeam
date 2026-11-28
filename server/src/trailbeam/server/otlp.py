@@ -23,6 +23,11 @@ spans join it as SQS settles join their receive, through ``receipt_hmac`` and ``
 the delivery's (``trailbeam.amqp.channel.id``, ``rabbitmq.message.delivery_tag``) and ``AMQP_KEY_ID``, not a hash
 (A15). ``queue_url`` is the queue's (or exchange's) place, ``amqp_place``, so the queues of two virtual hosts are
 two queue keys (queues.key). ``receive_count`` is set only with a known ``trailbeam.receive_count.source`` (A7, A12).
+
+**Kinesis Data Streams** (schema version 4, contract/span-contract-kinesis.md). A ``kinesis.*`` span is read by
+``_kinesis_record``: ``kinesis.put_record`` as a ``send``, ``kinesis.receive`` as a ``receive`` and ``kinesis.outcome``
+as an ``outcome`` of the record ``~aws.kinesis~<stream>:<shardId>:<sequenceNumber>`` (K7). ``queue`` is the stream,
+``queue_url`` its place (kinesis.place). A failed put has no key: it belongs to no message.
 """
 from __future__ import annotations
 
@@ -36,8 +41,8 @@ from urllib.parse import quote
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceRequest
 
 from .sns import valid_topic_arn
-from . import eventbridge, s3
-from .systems import RABBITMQ, SNS, SQS, message_key
+from . import eventbridge, kinesis, s3
+from .systems import KINESIS, RABBITMQ, SNS, SQS, message_key
 
 SCOPE_NAME = "trailbeam"
 SCHEMA_VERSION = 3
@@ -304,6 +309,8 @@ def to_record(resource: dict, trace_id: str, span_id: str, start_ns: int, end_ns
     """Returns (record, "") or (None, reason)."""
     if isinstance(attrs.get("trailbeam.kind"), str) and attrs["trailbeam.kind"].startswith("amqp."):
         return _amqp_record(resource, trace_id, span_id, start_ns, end_ns, attrs)
+    if isinstance(attrs.get("trailbeam.kind"), str) and attrs["trailbeam.kind"].startswith("kinesis."):
+        return _kinesis_record(resource, trace_id, span_id, start_ns, end_ns, attrs)
     if attrs.get("trailbeam.schema_version") not in ACCEPTED_SCHEMA_VERSIONS:
         return None, (f"trailbeam.schema_version {attrs.get('trailbeam.schema_version')!r} is not one of "
                       f"{', '.join(map(str, ACCEPTED_SCHEMA_VERSIONS))}")
@@ -484,6 +491,81 @@ def _amqp_record(resource: dict, trace_id: str, span_id: str, start_ns: int, end
         rec["receive_count"] = count  # A12: without its source, no count
     if record_kind == "change_visibility":
         rec["visibility_timeout"] = 0  # requeued: back in the queue at once (A2, "released to the queue")
+    rec["attributes"] = attrs
+    return rec, ""
+
+
+# The fields a kinesis span sets as an SQS span does; the rest are worked out (_kinesis_record) or None.
+_KINESIS_FIELDS = ("source", "operation", "queue", "result", "error_code", "outcome", "error_type", "client_id", "pid",
+                   "thread_name", "faas_name", "faas_invocation_id", "order_scope", "order_issued", "order_returned")
+
+
+def _kinesis_record(resource: dict, trace_id: str, span_id: str, start_ns: int, end_ns: int,
+                    attrs: dict) -> tuple[Optional[dict], str]:
+    """A Kinesis Data Streams span (contract/span-contract-kinesis.md K8) as a record: (record, "") or (None,
+    reason)."""
+    kind = attrs["trailbeam.kind"]
+    version = attrs.get("trailbeam.schema_version")
+    if version != kinesis.SCHEMA_VERSION or isinstance(version, bool):
+        return None, f"kinesis span with trailbeam.schema_version {version}; needs {kinesis.SCHEMA_VERSION}"
+    system = attrs.get("messaging.system.name")
+    if system != KINESIS:
+        return None, f"kinesis span with messaging.system.name {system!r}; needs {KINESIS!r}"
+    op = attrs.get("messaging.operation.name")
+    if op not in kinesis.OPERATIONS.get(kind, ()):
+        return None, f"unknown trailbeam.kind {kind!r} / messaging.operation.name {op!r}"
+    bad = _span_checks(trace_id, span_id, start_ns, end_ns)
+    if bad:
+        return None, bad
+    stream = attrs.get("messaging.destination.name")
+    if not kinesis.valid_stream(stream):
+        return None, f"{kind} span without a valid messaging.destination.name (the stream name)"
+    arn = attrs.get(kinesis.STREAM_ARN)
+    if (arn is not None or kind != "kinesis.put_record") and kinesis.stream_of_arn(arn) != stream:
+        return None, f"{kind} span without a valid {kinesis.STREAM_ARN} naming its stream"
+    record_kind = kinesis.KINDS[kind]
+    observed = attrs.get("trailbeam.start_observed") is not False
+    if record_kind == "send" and not observed:
+        return None, f"{kind} span without an observed start"  # always a client call (K3)
+    rec = {f: None for f in RECORD_FIELDS}
+    rec.update({"trace_id": trace_id, "span_id": span_id, "kind": record_kind, "time_ns": int(end_ns),
+                "start_ns": int(start_ns) if observed else None,
+                "service_name": _resource_str(resource, "service.name"),
+                "service_version": _resource_str(resource, "service.version")})
+    for attr, (name, typ) in _FIELDS.items():
+        if name in _KINESIS_FIELDS:
+            v = attrs.get(attr)
+            if typ is int:
+                v = _amqp_int(v)
+            rec[name] = v if isinstance(v, typ) and not isinstance(v, bool) and v != "" else None
+    rec["queue_url"] = kinesis.place(stream)
+    shard, seq = attrs.get(kinesis.SHARD_ID), attrs.get(kinesis.SEQUENCE_NUMBER)
+    keyed = kinesis.valid_shard(shard) and kinesis.valid_sequence(seq)
+    if record_kind == "send":
+        if rec["result"] not in ("ok", "failed"):
+            return None, f"trailbeam.result {rec['result']!r} is not ok or failed"
+        if rec["result"] == "ok" and not keyed:
+            return None, (f"{kind} span with trailbeam.result ok and no valid {kinesis.SHARD_ID} and "
+                          f"{kinesis.SEQUENCE_NUMBER}")
+        keyed = keyed and rec["result"] == "ok"  # a failed entry was never written: it is no record (K3)
+    else:
+        rec["result"] = rec["error_code"] = None
+        missing = [n for n, v in (("faas.invocation_id", rec["faas_invocation_id"]),
+                                  (kinesis.SHARD_ID, shard if kinesis.valid_shard(shard) else None),
+                                  (kinesis.SEQUENCE_NUMBER, seq if kinesis.valid_sequence(seq) else None)) if v is None]
+        if missing:
+            return None, f"{kind} span without {', '.join(missing)}"
+        if record_kind == "outcome":
+            if rec["outcome"] not in kinesis.OUTCOMES:
+                return None, f"unknown trailbeam.outcome {rec['outcome']!r}"
+            if attrs.get(kinesis.RETRY) not in kinesis.RETRIES:
+                return None, (f"{kind} span with {kinesis.RETRY} {attrs.get(kinesis.RETRY)!r}; not one of "
+                              f"{', '.join(kinesis.RETRIES)}")
+        else:
+            rec["outcome"] = rec["error_type"] = None
+    if record_kind == "send":
+        rec["outcome"] = rec["error_type"] = None
+    rec["message_id"] = kinesis.record_key(stream, shard, seq) if keyed else None
     rec["attributes"] = attrs
     return rec, ""
 

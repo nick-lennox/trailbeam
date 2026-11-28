@@ -40,7 +40,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from . import queries, queues as queues_mod, rabbitmq, sns
+from . import kinesis, queries, queues as queues_mod, rabbitmq, sns
 from .timeline_events import events_of_timeline, handler_failed, span_metas
 
 NS_PER_MS = 1_000_000
@@ -65,7 +65,7 @@ def _ms(ns: int) -> int:
 def place_of(rows: list, t: dict, queue: str, now_ms: int, cfg: dict, events: list) -> Optional[dict]:
     """A message's place in ``queue`` from its rows and timeline: ``{"held": …}``, ``{"notSeen": …}``, or None when it
     is not in this queue now. ``cfg``: the queue's ``config`` (visibilityTimeoutS, retentionS, maxReceiveCount)."""
-    if not rows or t["state"] in ("deleted", "deleted_inferred", "purged", *sns.STATES) or t["current_queue"] != queue:
+    if not rows or t["state"] in ("deleted", "deleted_inferred", "purged", *sns.STATES, *kinesis.STATES) or t["current_queue"] != queue:
         return None
     s = sorted(rows, key=lambda r: (r["time_ns"], r["row"]))
     sends = [r for r in s if r["kind"] == "send"]
