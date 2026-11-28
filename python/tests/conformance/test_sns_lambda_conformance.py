@@ -72,6 +72,8 @@ def test_publish_delivery_and_outcome_are_one_message(new_store):
     assert rec["subscription_arn"].startswith(rec["topic_arn"] + ":")
     assert (out["outcome"], out["delivery"]) == ("success", 1)
     assert t["state"] == "processed" and t["send_observed"] is True and t["deliveries"] == 1
+    # QV-856: the publish is the send, so first seen is the publish's time, not the first delivery's
+    assert (t["first_seen"], t["first_seen_clock"]) == (pub["time"], "host")
     assert codes(t) == []
     # No delete is inferred: nothing is on a queue (section 29.3)
     assert "deleted_by_lambda" not in types(t)
