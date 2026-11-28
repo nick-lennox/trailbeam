@@ -11,6 +11,10 @@
   view: `actions` (the hosted app's redrive), `cause` (the cause and its triage note, above the timeline). The Body
   tab is the shared BodyPanel; the host passes it in `body`, or leaves it out where the reader may not read bodies.
 
+  On the Timeline tab, above the step list: the message's lanes (where it was over time, and which receive failed)
+  and a Details card beside them (QV-773). Both are built from the timeline alone (lanes.ts); the lanes are the one
+  client part of the page, and get their model as plain data.
+
   It has no state of its own and no hooks, so a server component can draw it and pass functions; its links go
   through the host's Nav (UiLink) unless the host passes `Link`. Reached through @trailbeam/ui/design.
 */
@@ -23,7 +27,9 @@ import { CopyText } from "../design/CopyText.tsx";
 import { StatePill } from "../design/pills.tsx";
 import { SystemBadge } from "../design/SystemBadge.tsx";
 import { isSnsDelivery, shownId, systemOf } from "../systems.ts";
-import { Notices, TimelineView } from "../timeline/Timeline.tsx";
+import { Notices, TimelineView, stepTitles } from "../timeline/Timeline.tsx";
+import { MessageLanes } from "./MessageLanes.tsx";
+import { messageDetails, messageLanes, type DetailRow } from "./lanes.ts";
 import { answerFor, consumersOf } from "../summary.ts";
 import type { Notice, Timeline } from "../timeline/types.ts";
 import type { MessageHrefs, MessageTab } from "./types.ts";
@@ -62,6 +68,23 @@ export type MessagePageProps = {
 };
 
 const mono = "font-mono tabular-nums";
+
+/** The Details card beside the lanes: labels in the sans face, values in the mono face. */
+function Details({ rows }: { rows: DetailRow[] }) {
+  return (
+    <div className="rounded-card border border-line bg-surface p-5 shadow-card" data-details="">
+      <h2 className="text-sm font-semibold text-ink">Details</h2>
+      <dl className="mt-3 grid gap-2.5 text-sm">
+        {rows.map((r) => (
+          <div key={r.label} className="flex justify-between gap-4">
+            <dt className="shrink-0 text-ink-3">{r.label}</dt>
+            <dd className={`min-w-0 truncate text-right ${r.mono ? `${mono} text-[12.5px] text-ink` : "text-ink-3"}`}>{r.value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
 const shortId = (id: string) => (id.length > 14 ? `${id.slice(0, 8)}…` : id);
 
 /** The breadcrumb and the heading, shared with the page's other states (loading, not found) through MessageFrame. */
@@ -109,6 +132,7 @@ export function MessagePage(p: MessagePageProps) {
   const notices = [...(p.notices ?? []), ...t.notices];
   // a RabbitMQ message's key carries its system (~rabbitmq~<ID>); the page shows the ID its application set (QV-308)
   const id = shownId(t.message_id);
+  const lanes = showBody ? null : messageLanes(t, stepTitles(t));
   return (
     <>
       <TopBar search={p.search} fresh={p.fresh} />
@@ -161,7 +185,15 @@ export function MessagePage(p: MessagePageProps) {
         ) : (
           <>
             {p.cause && <div className="mt-6" data-slot="cause">{p.cause}</div>}
-            <div className={`${p.cause ? "mt-3" : "mt-6"} overflow-hidden rounded-card border border-line bg-surface shadow-card`} data-tab="timeline">
+            <div className={`${p.cause ? "mt-3" : "mt-6"} grid grid-cols-1 items-start gap-6 xl:grid-cols-[minmax(0,1fr)_19rem]`}>
+              {lanes && (
+                <div className="min-w-0 rounded-card border border-line bg-surface p-6 shadow-card">
+                  <MessageLanes model={lanes} />
+                </div>
+              )}
+              <Details rows={messageDetails(t, lanes, p.tenant)} />
+            </div>
+            <div className="mt-6 overflow-hidden rounded-card border border-line bg-surface shadow-card" data-tab="timeline">
               <TimelineView t={t} answer={p.answer ?? answerFor(t)} openSteps={p.openSteps} messageHref={href.message} inPage />
             </div>
           </>
