@@ -1,4 +1,5 @@
-"""Trailbeam wrapper for AWS Lambda handlers invoked by an SQS event source mapping (contract 4.2, 4.4).
+"""Trailbeam wrapper for AWS Lambda handlers invoked by an SQS event source mapping (contract 4.2, 4.4), or by an
+SNS topic subscription (contract revision 3.8, section 29).
 
 Usage::
 
@@ -11,6 +12,10 @@ Usage::
 For each SQS record the wrapper emits one ``trailbeam receive`` and flushes it before the handler runs,
 so a timeout or out-of-memory kill cannot lose it. After the handler returns or throws it emits one
 ``trailbeam outcome`` per record. A killed invocation has no outcome; Trailbeam infers it.
+
+An SNS record (``EventSource: aws:sns``) gets the same two spans, with kinds ``sns.deliver`` and ``sns.outcome``
+(section 29): SNS invokes the function asynchronously, so there is no receipt handle, no receive count and no
+``batchItemFailures``; the outcome is ``success`` or ``failed_exception``.
 """
 from __future__ import annotations
 
@@ -24,6 +29,9 @@ from opentelemetry.sdk.trace import SpanProcessor, TracerProvider
 from opentelemetry.sdk.trace.export import SpanExporter
 
 from ._contract import (
+    KIND_SNS_DELIVER,
+    KIND_SNS_OUTCOME,
+    SYSTEM_SNS,
     OUTCOME_FAILED_EXCEPTION,
     OUTCOME_FAILED_INVALID_RESPONSE,
     OUTCOME_FAILED_REPORTED,
@@ -176,12 +184,58 @@ class LambdaRecorder:
             self.emitter.emit(SPAN_OUTCOME, OPERATION, name, url, attrs, start_ns=t, end_ns=t, order=(tick, tick))
         self._flush()
 
+    # ---- SNS deliveries (revision 3.8, section 29) ---------------------------------------------------------
+
+    @staticmethod
+    def _sns_base(fields: dict, record: dict) -> tuple[str, dict]:
+        """(topic name, the attributes both spans of one SNS delivery carry)."""
+        arn = fields["trailbeam.sns.topic_arn"]
+        attrs: dict = {"messaging.message.id": fields["trailbeam.sns.message_id"], "aws.sns.topic.arn": arn}
+        sub = record.get("EventSubscriptionArn")
+        if isinstance(sub, str) and sub.startswith(arn + ":"):
+            attrs["trailbeam.sns.subscription_arn"] = sub
+        return arn.rsplit(":", 1)[-1], attrs
+
+    def sns_receives(self, deliveries: list[tuple[dict, dict]], context) -> None:
+        self._client_id()
+        faas = self._faas(context)
+        # SNS invoked the function through Lambda's asynchronous queue: as for an SQS record, the wrapper sees only
+        # that the delivery happened no later than now (section 2), so the start is not observed.
+        t = time.time_ns()
+        returned = _order.tick()
+        for record, fields in deliveries:
+            topic, attrs = self._sns_base(fields, record)
+            attrs.update(fields)  # 21.3's attributes: the Sns object is the envelope, so 21.5's join applies
+            attrs.update(faas)
+            self.emitter.emit(SPAN_RECEIVE, OPERATION, topic, "", attrs, end_ns=t, start_observed=False,
+                              order=(None, returned), kind=KIND_SNS_DELIVER, system=SYSTEM_SNS)
+        self._flush()
+
+    def sns_outcomes(self, deliveries: list[tuple[dict, dict]], context, error: Optional[BaseException]) -> None:
+        faas = self._faas(context)
+        t = time.time_ns()
+        tick = _order.tick()
+        for record, fields in deliveries:
+            topic, attrs = self._sns_base(fields, record)
+            attrs["trailbeam.outcome"] = OUTCOME_SUCCESS if error is None else OUTCOME_FAILED_EXCEPTION
+            if error is not None:
+                put(attrs, "trailbeam.error_type", type(error).__name__)
+                put(attrs, "trailbeam.error_message", _capture.error_message(self.capture, topic, error))
+            attrs.update(faas)
+            self.emitter.emit(SPAN_OUTCOME, OPERATION, topic, "", attrs, start_ns=t, end_ns=t, order=(tick, tick),
+                              kind=KIND_SNS_OUTCOME, system=SYSTEM_SNS)
+        self._flush()
+
     def invoke(self, handler: Callable, event, context, *args, **kwargs):
         records = sqs_records(event)
-        if not records:
+        deliveries = sns_records(event)
+        if not records and not deliveries:
             return handler(event, context, *args, **kwargs)
         try:
-            self.receives(records, context)
+            if records:
+                self.receives(records, context)
+            if deliveries:
+                self.sns_receives(deliveries, context)
         except Exception:  # pragma: no cover - defensive
             log.debug("trailbeam receive spans failed", exc_info=True)
         ids = [r["messageId"] for r in records]
@@ -190,10 +244,22 @@ class LambdaRecorder:
         except Exception as e:
             # BaseException (SystemExit, KeyboardInterrupt) is not caught: the process is going away,
             # like a timeout, and Trailbeam infers that from the receive with no outcome.
-            self._safe_outcomes(records, context, {i: OUTCOME_FAILED_EXCEPTION for i in ids}, type(e).__name__, e)
+            if records:
+                self._safe_outcomes(records, context, {i: OUTCOME_FAILED_EXCEPTION for i in ids}, type(e).__name__, e)
+            if deliveries:
+                self._safe_sns_outcomes(deliveries, context, e)
             raise
-        self._safe_outcomes(records, context, decide_outcomes(ids, result, self.report_batch_item_failures), None)
+        if records:
+            self._safe_outcomes(records, context, decide_outcomes(ids, result, self.report_batch_item_failures), None)
+        if deliveries:  # Lambda ignores what an asynchronous invocation returns: no batchItemFailures (section 29.2)
+            self._safe_sns_outcomes(deliveries, context, None)
         return result
+
+    def _safe_sns_outcomes(self, deliveries, context, error) -> None:
+        try:
+            self.sns_outcomes(deliveries, context, error)
+        except Exception:  # pragma: no cover - defensive
+            log.debug("trailbeam outcome spans failed", exc_info=True)
 
     def _safe_outcomes(self, records, context, outcomes, error_type, error=None) -> None:
         try:
@@ -210,6 +276,23 @@ def sqs_records(event) -> list[dict]:
         return []
     return [r for r in recs if isinstance(r, dict) and r.get("eventSource") == "aws:sqs"
             and isinstance(r.get("messageId"), str) and r["messageId"]]
+
+
+def sns_records(event) -> list[tuple[dict, dict]]:
+    """3.8 (section 29.1): the event's ``aws:sns`` records, each with its section 21.3 attributes. A record whose
+    ``Sns`` object has no valid ``MessageId`` and ``TopicArn`` is left out (it gets no span)."""
+    if not isinstance(event, dict):
+        return []
+    recs = event.get("Records")
+    if not isinstance(recs, list):
+        return []
+    out = []
+    for r in recs:
+        if isinstance(r, dict) and r.get("EventSource") == "aws:sns":
+            fields = _capture.sns_delivery_attrs(r.get("Sns"))
+            if fields is not None:
+                out.append((r, fields))
+    return out
 
 
 def wrap(
@@ -231,7 +314,8 @@ def wrap(
 
     ``report_batch_item_failures`` should match the event source mapping's
     ``FunctionResponseTypes``: when it is off, Lambda ignores ``batchItemFailures``, and so does Trailbeam.
-    Events without SQS records are passed to the handler untouched.
+    Events without SQS or SNS records are passed to the handler untouched. With an SNS record, ``capture["error_queues"]``
+    takes the topic's name.
     """
     def decorate(fn: Callable) -> Callable:
         provider = make_provider(span_exporter, span_processor)

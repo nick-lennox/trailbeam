@@ -118,10 +118,10 @@ jobs:
           {
             echo "full=$full"
             echo "core=$core"
-            # contract/fixtures/alerts-parity, alerts-delivery and measures-parity: the alert rules', alert messages' and
-            # dashboard measures' shared cases, run by python/tests/server/test_alerts.py, test_alert_delivery.py and
-            # test_measures.py
-            area python '^python/|^server/|^contract/fixtures/(make-)?(alerts-parity|measures-parity|alerts-delivery)\.(json|py)$'
+            # contract/fixtures/alerts-parity, alerts-delivery, measures-parity and triage-parity: the alert rules', alert
+            # messages', dashboard measures' and triage rules' shared cases, run by python/tests/server/test_alerts.py,
+            # test_alert_delivery.py, test_measures.py and test_triage.py
+            area python '^python/|^server/|^contract/fixtures/(make-)?(alerts-parity|measures-parity|alerts-delivery|triage-parity)\.(json|py)$'
             area node '^node/'
             area store '^server/|^python/tests/(server|conformance)/|^python/pyproject\.toml$|^contract/'
             area java '^java/|^conformance/(drivers/java|kit\.py|bench/|checker\.py)'
@@ -179,7 +179,7 @@ jobs:
         run: |
           python -m venv "$RUNNER_TEMP/plain" && "$RUNNER_TEMP/plain"/bin/pip install -q '.[server]' ../server
           ! "$RUNNER_TEMP/plain"/bin/pip show psycopg psycopg-binary psycopg-pool 2>/dev/null | grep -q '^Name'
-          "$RUNNER_TEMP/plain"/bin/python -c "import sys, trailbeam.server.__main__; assert not any(m.startswith(('psycopg', 'jwt', 'cryptography')) for m in sys.modules)"
+          "$RUNNER_TEMP/plain"/bin/python -c "import sys, trailbeam.server.__main__; assert not any(m.startswith(('psycopg', 'jwt', 'cryptography', 'webauthn')) for m in sys.modules)"
       - name: Without the sso extra, single sign-on says which extra it needs
         run: >-
           "$RUNNER_TEMP/plain"/bin/trailbeam --db "$RUNNER_TEMP/sso.sqlite" --oidc-issuer https://id.example.com
@@ -267,6 +267,12 @@ jobs:
       - name: Postgres store tests
         if: matrix.part == 'store'
         run: pytest -q tests/server/test_postgres.py
+      - name: Alert tables on Postgres (rules, channels, state, the lease taken by one of two stores)
+        if: (success() || failure()) && matrix.part == 'store'
+        run: pytest -q tests/server/test_alerts_store.py
+      - name: Dashboard tables on Postgres (dashboards, widgets, one of two changes from one read stored)
+        if: (success() || failure()) && matrix.part == 'store'
+        run: pytest -q tests/server/test_dashboards_store.py
       - name: Fault tests on Postgres (SIGKILL, retries, disorder, a replica killed)
         if: matrix.part == 'server'
         run: pytest -q tests/server/test_faults.py

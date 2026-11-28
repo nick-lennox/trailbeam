@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import gzip
 import json
+import re
 import logging
 import select
 import socket
@@ -18,16 +19,19 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
 
 from . import __version__
+from . import github as github_mod
 from . import queues as queues_mod
-from . import access as access_mod, auth as auth_mod, causes as causes_mod, proxy_auth as proxy_auth_mod, bodies, csrf, first_admin, \
-    metrics, oidc as oidc_mod, passwords, people_api, queries, \
-    sessions as sessions_mod, trace_links, ui_files, web
+from . import queue_now as queue_now_mod
+from . import alerts_api, aws_api, redrive_api, triage_api, queue_data, dashboards_api, access as access_mod, auth as auth_mod, causes as causes_mod, proxy_auth as proxy_auth_mod, bodies, csrf, first_admin, \
+    logo, metrics, oidc as oidc_mod, passkeys as passkeys_mod, passwords, people_api, queries, \
+    sessions as sessions_mod, sky, trace_links, ui_files, web
 from .accounts import AccountError, Accounts, AdminExists, BadSetupCode, check_email, check_name
 from .backpressure import GRPC_RESOURCE_EXHAUSTED, GRPC_UNAVAILABLE, IngestGate, Rejected, status_body
 from .sessions import Sessions
 from .signin import AddressLimit, SignIn
 from .tokens import Tokens
 from . import events as events_mod
+from . import timeline_events
 from .store import ExportAbandoned, Store, StoreFull, StoreTimeout, StoreUnavailable, WriterBusy
 from .proxy import TrustedProxies
 from .otlp import PROBE_NOT_STORED, DecodeError, decode, valid_probe_id
@@ -37,6 +41,7 @@ log = logging.getLogger("trailbeam.server")
 _UNSET = object()  # App.api: no route given
 
 MAX_BODY = 32 * 1024 * 1024  # bytes, after decompression
+_TRACE_ID = re.compile(r"[0-9a-fA-F]{32}")  # a trace ID as OpenTelemetry writes it (/api/trace-messages)
 DEFAULT_WINDOW_S = 86_400  # the time window of the Tenants page and the searches, unless given
 STUCK_COUNT_CAP = 1000  # trailbeam_stuck_messages counts up to this many
 DEAD_LETTER_WINDOW_S = 900  # trailbeam_dead_lettered_messages_recent: moves in the last 15 minutes
@@ -53,14 +58,32 @@ class ApiError(Exception):
 class App:
     """Request handling, independent of the HTTP server so tests can call it directly."""
 
+    @property
+    def sso_buttons(self) -> list:
+        """The sign-in page's buttons: ``(path, label)`` for single sign-on (oidc.py) and GitHub (github.py), when
+        they are on."""
+        out = []
+        if self.oidc is not None:
+            out.append((oidc_mod.START_PATH, self.oidc.settings.label))
+        if self.github is not None:
+            out.append((github_mod.START_PATH, self.github.settings.label))
+        return out
+
     def __init__(self, db: Store, *, stuck_after_s: int = 300,
                  lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOUT_S, now: Callable[[], int] = time.time_ns,
                  max_receive_counts: Optional[dict] = None, ui_dir=ui_files.DEFAULT_UI_DIR, purger=None,
                  auth: Optional[auth_mod.Auth] = None, gate: Optional[IngestGate] = None,
                  trusted_proxies: Optional[TrustedProxies] = None, trace_link: Optional[str] = None,
                  accounts="auto", proxy_auth: Optional[proxy_auth_mod.ProxyAuthConfig] = None,
-                 oidc: Optional[oidc_mod.Settings] = None, oidc_provider=None):
+                 oidc: Optional[oidc_mod.Settings] = None, oidc_provider=None,
+                 github: Optional[github_mod.Settings] = None, github_provider=None, alerts="auto",
+                 public_url: Optional[str] = None, mailer=None, dashboards="auto",
+                 passkeys="auto", alert_check=None, aws="auto", triage="auto"):
         self.db = db
+        # --public-url: where links in emails and invites point (else the request's address); None: not set
+        self.public_url = public_url.rstrip("/") if public_url else None
+        # the operator's mail server (mail.py, TRAILBEAM_SMTP_HOST): invite and reset emails; None: links only
+        self.mailer = mailer
         # --trusted-proxy (proxy.py): whose X-Forwarded-For/-Proto/-Host is believed; empty: nobody's
         self.proxies = trusted_proxies or TrustedProxies()
         # --trace-link (trace_links.py): the URL template behind each step's "Open trace"; None: no links
@@ -69,6 +92,9 @@ class App:
         # people and tokens in the store (accounts.py); None on a store without the account tables
         self.accounts = Accounts(db) if accounts == "auto" and has_account_tables(db) else (
             None if accounts == "auto" else accounts)
+        # a SQLite or Postgres store with users and roles switched off (TRAILBEAM_ACCOUNTS): the person routes say
+        # so (403), not that the store has no accounts (QV-791)
+        self.accounts_off = self.accounts is None and accounts != "auto" and has_account_tables(db)
         self.sessions = Sessions(self.accounts) if self.accounts else None
         self.tokens = Tokens(self.accounts) if self.accounts else None
         self.signin = SignIn(self.accounts, self.sessions) if self.accounts else None
@@ -85,15 +111,27 @@ class App:
         if oidc is not None and self.accounts is None:
             raise ValueError("single sign-on needs a store with accounts (a SQLite file or Postgres)")
         self.oidc = oidc_mod.Oidc(oidc, self.accounts, self.sessions, oidc_provider) if oidc is not None else None
-        self.sso_label = oidc.label if oidc is not None else None
+        # sign in with GitHub (github.py); None: off
+        if github is not None and self.accounts is None:
+            raise ValueError("GitHub sign-in needs a store with accounts (a SQLite file or Postgres)")
+        self.github = (github_mod.GitHub(github, self.accounts, self.sessions, github_provider)
+                       if github is not None else None)
         # sign-ins started per client address (each adds a row to oidc_logins until it runs out): approximate,
         # per replica, like the sign-in limit
         self.sso_starts = AddressLimit(max_failures=oidc_mod.STARTS_PER_ADDRESS, window_s=oidc_mod.STARTS_WINDOW_S)
+        # passkeys (passkeys.py): on with the public URL and the webauthn extra, on a store with accounts; None: off
+        self.passkeys = (passkeys_mod.Passkeys(passkeys_mod.settings(self.public_url), self.accounts, self.sessions)
+                         if passkeys == "auto" and self.public_url and self.accounts is not None
+                         and passkeys_mod.available() else (None if passkeys == "auto" else passkeys))
+        self.passkey_starts = AddressLimit(max_failures=passkeys_mod.STARTS_PER_ADDRESS,
+                                           window_s=passkeys_mod.STARTS_WINDOW_S)
         try:  # read now, so the first export doesn't wait for it (on a :memory: store, behind the writer)
             self.access.state.get()
         except access_mod.AccessUnavailable as e:
             log.warning("%s; asking again on the next request", e)
         self.purger = purger  # retention.Purger, for /api/health; None: no retention configured (tests)
+        # the scheduled alert check (alerts_scheduler.AlertScheduler), for /api/health; None: not running here
+        self.alert_check = alert_check
         self.gate = gate or IngestGate()
         self.started = time.time()
         # the shared UI's build (ui_files.py); None serves only the server-rendered pages
@@ -108,7 +146,23 @@ class App:
             "health": self.health, "stats": self.stats_counts, "messages": self.messages, "duplicates": self.duplicates,
             "stuck": self.stuck, "causes": self.causes, "events": self.events, "tenants": self.tenants, "probes": self.probes,
             "me": self.me, "users": self._not_a_route, "tokens": self._not_a_route,
-            "queues": self.queues, "flows": self.flows}
+            "queues": self.queues, "flows": self.flows, "timeline-events": self.timeline_events,
+            "trace-messages": self.trace_messages, "services": self.services}
+        # /api/alerts (alerts_api.py): rules, channels and alert state; None (404) while the alert check is off
+        self.alerts: alerts_api.AlertsApi | None = alerts_api.for_app(self) if alerts == "auto" else alerts
+        # /api/dashboards (dashboards_api.py): dashboards, widgets and their measures; None (404) while
+        # TRAILBEAM_DASHBOARDS is off
+        self.dashboards: dashboards_api.DashboardsApi | None = \
+            dashboards_api.for_app(self) if dashboards == "auto" else dashboards
+        # /api/settings/aws and the AWS reads (aws_api.py, QV-589): always mounted; reads off until an admin names
+        # queues, and with them off no AWS call is made
+        self.aws: aws_api.ServerAws = aws_api.for_app(self) if aws == "auto" else aws
+        # /api/redrive (redrive_api.py, QV-590): always mounted; off until AWS is on and an admin names the dead-letter
+        # queues to redrive
+        self.redrive: Optional[redrive_api.ServerRedrive] = redrive_api.for_app(self) if self.aws is not None else None
+        # /api/triage (triage_api.py, QV-813): who has a cause, resolved or ignored, and its notes; on a store with the
+        # triage tables (None, 404, on a test double without them)
+        self.triage: Optional[triage_api.TriageApi] = triage_api.for_app(self) if triage == "auto" else triage
         self._init_metrics()
 
     # ---- /metrics -------------------------------------------------------------------------
@@ -311,6 +365,12 @@ class App:
         is the one whose level was checked. Not given (tests, in-process callers): matched on the exact path,
         the same way. Never normalised here: /api/users/ or /api//users is no route (a 404), not /api/users."""
         parts = [unquote(p) for p in path.split("/") if p]
+        mounted = self.mounted("/api/" + path)
+        if mounted is not None:
+            try:  # the alerts API reads no query; the dashboards API's measures do
+                return mounted.call("GET", "/api/" + path, None if mounted is self.alerts else query, who)[1]
+            except alerts_api.ApiProblem as e:
+                raise ApiError(e.status, e.message) from None
         r = access_mod.api_route("GET", "/api/" + path) if route is _UNSET else route
         if r is not None:  # people and tokens (people_api.py); the level was checked with the request
             try:
@@ -320,17 +380,32 @@ class App:
         if not parts or parts[0] not in self.routes:
             raise ApiError(404, f"no such endpoint: /api/{'/'.join(parts)}")
         try:
-            if parts[0] == "me":
-                return self.routes["me"](query, parts[1:], who)
+            if parts[0] in ("me", "health", "queues"):  # queues: who asked, for the CloudWatch budget (QV-743)
+                return self.routes[parts[0]](query, parts[1:], who)
             return self.routes[parts[0]](query, parts[1:])
         except queries.CursorError as e:
             raise ApiError(400, str(e)) from None
+
+    def mounted(self, path: str, method: str = "GET"):
+        """The JSON API mounted at this request path (alerts_api.py, dashboards_api.py, aws_api.py, redrive_api.py or triage_api.py), when it is on,
+        or None. Each answers ``call(method, path, body, who, base)`` and raise alerts_api.ApiProblem."""
+        if self.alerts is not None and alerts_api.is_alerts_path(path):
+            return self.alerts
+        if self.dashboards is not None and dashboards_api.is_dashboards_path(path):
+            return self.dashboards
+        if self.aws is not None and aws_api.is_aws_path(path) and method in aws_api.METHODS:
+            return self.aws
+        if self.redrive is not None and redrive_api.answers(path, method):
+            return self.redrive
+        if self.triage is not None and triage_api.route(method, path) is not None:
+            return self.triage
+        return None
 
     def _not_a_route(self, query: dict, rest: list[str]) -> dict:
         """/api/users and /api/tokens paths that aren't one of access.API_ROUTES (matched in api)."""
         raise ApiError(404, "no such endpoint")
 
-    def health(self, query: dict, rest: list[str]) -> dict:
+    def health(self, query: dict, rest: list[str], who: access_mod.Who = access_mod.NOBODY) -> dict:
         """Cheap at any size: the ingest counters since start, the configuration, and one indexed read on a
         read connection (``last_row``), so it answers while an export is being written. The exact counts,
         which read the whole table, are ``/api/stats``."""
@@ -346,12 +421,18 @@ class App:
         except Exception as e:  # noqa: BLE001
             data = {"last_row": None, "last_span_ns": None, "store": "unreachable"}
             log.warning("health: the store is unreachable: %s", e)
-        return {"status": "ok", "version": __version__, "ingest": ingest, "data": data,
+        # the alert check: a stuck or late one shows here (alerts_scheduler.AlertScheduler.health); None: not running
+        alert_check = self.alert_check.health() if self.alert_check is not None else None
+        return {"status": "ok", "version": __version__, "ingest": ingest, "data": data, "alert_check": alert_check,
                 "config": {"auth": self._mode(), "ingest_auth": self._ingest_auth(),
                            "stuck_after_s": self.stuck_after_s, "lambda_timeout_s": self.lambda_timeout_s,
                            "max_receive_counts": self.max_receive_counts,
                            "store_bodies": sorted(self.db.store_bodies), "trace_link": self.trace_link,
                            "proxy_auth": self.proxy_signin is not None,
+                           "passkeys": self.passkeys is not None,
+                           # AWS reads (aws_api.py): {"on": False, ...} until an admin turns them on; the details
+                           # (where the credentials come from, the region) only to an admin (QV-744)
+                           "aws": self.aws.health(who) if self.aws is not None else None,
                            "retention": self.purger.status() if self.purger else None}}
 
     def _mode(self) -> str:
@@ -376,7 +457,36 @@ class App:
         # --proxy-auth-sign-out-url says where it ends
         sign_out = who.via in ("session", "shared_cookie") or (
             who.via == "proxy" and self.proxy_auth is not None and self.proxy_auth.sign_out_url is not None)
-        return {"auth": self._mode(), "via": who.via, "user": user, "sign_out": sign_out}
+        # which off-by-default parts are on, so the UI shows their pages without asking routes that would 404 (QV-766)
+        # and whether users and roles are on (TRAILBEAM_ACCOUNTS), so a page without a person says how to get one (QV-767)
+        features = {"dashboards": self.dashboards is not None, "alerts": self.alerts is not None,
+                    "accounts": self.accounts is not None}
+        out = {"auth": self._mode(), "via": who.via, "user": user, "sign_out": sign_out, "features": features}
+        ways = self._sign_in_ways(who.user_id)
+        if ways is not None:
+            out["sign_in"] = ways
+        return out
+
+    def _sign_in_ways(self, user_id: Optional[int]) -> Optional[dict]:
+        """``/api/me``'s ``sign_in``, for the account page: whether the person has a password, and the accounts at an
+        identity provider (single sign-on, oidc.py, or GitHub, github.py) that are them, each with whether this server
+        still offers that way in (``on``). None without a person or accounts."""
+        if user_id is None or self.accounts is None:
+            return None
+        u = self.accounts.user(user_id)
+        if u is None:
+            return None
+        same = lambda a, b: a.rstrip("/") == b.rstrip("/")  # noqa: E731
+        ways = []
+        for i in self.accounts.oidc_identities(user_id):
+            gh = self.github is not None and same(i["issuer"], self.github.settings.github_url)
+            sso = self.oidc is not None and same(i["issuer"], self.oidc.settings.issuer)
+            # a way this server no longer offers keeps its kind when the address says it (github.com)
+            github = gh or (not sso and same(i["issuer"], github_mod.GITHUB_URL))
+            label = self.github.settings.label if gh else self.oidc.settings.label if sso else None
+            ways.append({"provider": "github" if github else "sso", "label": label, "on": gh or sso,
+                         "email": i["email"], "last_sign_in_ms": i["last_sign_in_ms"]})
+        return {"password": u["password_hash"] is not None, "identities": ways}
 
     def ready(self) -> tuple[int, dict]:
         """``/api/ready``: 200 when the store answers, else 503. For a load balancer or a Kubernetes readiness
@@ -488,6 +598,30 @@ class App:
                                service=q.get("service") or None, kinds=kinds,
                                message_id=q.get("message_id") or None, cursor=q.get("cursor"))
 
+    def timeline_events(self, q: dict, rest: list[str]) -> dict:
+        """``/api/timeline-events``: the Event explorer's events in [from_ms, to_ms], or the last ``since_s`` seconds
+        (default a day), made from each message's timeline, inferred ones included (timeline_events.py, QV-580).
+        ``queue``: only the messages on these queues, a comma-separated list of keys or names (QV-726)."""
+        if rest:
+            raise ApiError(404, "no such endpoint")
+        from_ms, to_ms = self._window(q)
+        on = None
+        asked = list(dict.fromkeys(k.strip() for k in (q.get("queue") or "").split(",") if k.strip()))
+        if len(asked) > timeline_events.MAX_QUEUES:
+            raise ApiError(400, f"queue names {len(asked)} queues; ask for {timeline_events.MAX_QUEUES} at most at once")
+        if asked:  # QV-726: the messages on these queues, each a key or a name, so a busier queue can't crowd them out
+            try:
+                keys = self.db.queue_keys()
+            except NotImplementedError as e:
+                raise ApiError(501, str(e)) from None
+            on = {}
+            for a in asked:
+                want, place = self._queue_keys(a, keys)
+                on.setdefault(place.name, set()).update(want)
+        return timeline_events.page(self.db, from_ms, to_ms, self.now(), self._lambda_timeout(q), self.max_receive_counts,
+                                    limit=_int(q, "limit", timeline_events.DEFAULT_MESSAGES, 1, timeline_events.MAX_MESSAGES),
+                                    on=on)
+
     def causes(self, q: dict, rest: list[str]) -> dict:
         """``/api/causes``: the stuck messages grouped by why they didn't finish (causes.py, QV-367), the Needs
         attention page's groups. ``from_ms``/``to_ms`` narrow them to causes seen in that range; ``cause`` narrows
@@ -528,12 +662,55 @@ class App:
         # the server's Lambda timeout, not a lambda_timeout_s parameter: it doesn't change what the page counts
         return queries.tenants(self.db, now, self.lambda_timeout_s, from_ms, to_ms, self.max_receive_counts)
 
-    def queues(self, q: dict, rest: list[str]) -> dict:
+    def trace_messages(self, q: dict, rest: list[str]) -> dict:
+        """``/api/trace-messages?trace_id=``: the messages with a span in the trace, ended in [from_ms, to_ms] or
+        the last ``since_s`` seconds (default a day), most recently active first: what the top bar's search
+        opens for a trace ID (QV-815). The trace ID is 32 hex digits, any case; without one the list is empty."""
+        if rest:
+            raise ApiError(404, "no such endpoint")
+        from_ms, to_ms = self._window(q)
+        limit = _int(q, "limit", 20, 1, 100)
+        raw = q.get("trace_id", "").strip()
+        if raw and not _TRACE_ID.fullmatch(raw):
+            raise ApiError(400, "trace_id must be 32 hex digits, as OpenTelemetry writes a trace ID")
+        found = self.db.trace_messages(raw.lower(), from_ms * 1_000_000, (to_ms + 1) * 1_000_000, limit) if raw else []
+        return {"trace_id": raw.lower() or None, "from_ms": from_ms, "to_ms": to_ms,
+                "messages": [{"message_id": m, "last_seen_ms": ns // 1_000_000} for m, ns in found]}
+
+    def services(self, q: dict, rest: list[str]) -> dict:
+        """``/api/services``: each service with a span ending in [from_ms, to_ms], or the last ``since_s`` seconds
+        (default a day), with its spans in the range, its newest span and that span's service.version (QV-816). A
+        service with spans in the range just before, as long, and none in this one is listed too, ``gone_quiet``,
+        with its newest span from then: a deploy that dropped the package or its settings stops a service's spans
+        without an error anywhere. Gone quiet first, then the most recent span first."""
+        if rest:
+            raise ApiError(404, "no such endpoint")
+        from_ms, to_ms = self._window(q)
+        before_ms = max(0, from_ms - (to_ms - from_ms + 1))
+        ns = lambda ms: min(ms * 1_000_000, events_mod.INT64_MAX)  # noqa: E731  (a time past 2262 is no SQL integer)
+        try:
+            now = self.db.service_activity(ns(from_ms), ns(to_ms + 1))
+            before = self.db.service_activity(ns(before_ms), ns(from_ms)) if before_ms < from_ms else []
+        except NotImplementedError as e:
+            raise ApiError(501, str(e)) from None
+        seen = {r[0] for r in now}
+        rows = [(r, False) for r in now] + [(r, True) for r in before if r[0] not in seen]
+        out = [{"service": name or queues_mod.NO_SERVICE, "spans": 0 if quiet else n, "last_span_ms": last // 1_000_000,
+                "version": version, "gone_quiet": quiet} for (name, n, last, version), quiet in rows]
+        out.sort(key=lambda r: (not r["gone_quiet"], -r["last_span_ms"], r["service"]))
+        return {"from_ms": from_ms, "to_ms": to_ms, "previous_from_ms": before_ms, "services": out}
+
+    def queues(self, q: dict, rest: list[str], who: access_mod.Who = access_mod.NOBODY) -> dict:
         """``/api/queues/{queue}/series``: the queue page's charts (QV-360 design 4.3, 9), per bucket of ``step_s``
         over [from_ms, to_ms] (default: the last day, and the page's step for the range). ``{queue}`` is a queue key
-        (queues.key, URL-encoded) or a queue's name, when one queue has it. queues.py says what each figure counts."""
-        if len(rest) != 2 or rest[1] != "series":
+        (queues.key, URL-encoded) or a queue's name, when one queue has it. queues.py says what each figure counts.
+        ``who``: who asked, whose budget the AWS reads count against (aws_reader.Budget)."""
+        if rest == ["now"]:
+            return self.queues_now(q, who)
+        if len(rest) != 2 or rest[1] not in ("series", "now"):
             raise ApiError(404, "no such endpoint")
+        if rest[1] == "now":
+            return self.queue_now(q, rest[0], who)
         from_ms, to_ms = self._window(q)
         # only when given: the default is the page's rule for the window (queues.default_step)
         step = (_int(q, "step_s", -1, queues_mod.STEPS_S[0], queues_mod.STEPS_S[-1]) if "step_s" in q
@@ -550,14 +727,94 @@ class App:
         if split not in ("", "version"):
             raise ApiError(400, "split must be version, or left out")
         want, place = self._queue_keys(rest[0], keys)
-        mrc = self.max_receive_counts.get(place.name)
+        now_ms = self.now() // 1_000_000
+        # what AWS says about the queue over the page's range (queue_data.py); no AWS call while reads are off
+        ref = queue_data.ref_of(want[0], place, _url_of(want[0]))
+        aws = queue_data.read(self.aws.reader if self.aws is not None else None, [ref],
+                              queue_data.page_window(from_ms, to_ms, step, now_ms), now_ms, known=keys,
+                              caller=_caller(who), admin=self._aws_admin(who))[ref["key"]]
+        s = aws.get("settings")
+        # the queue's own redrive policy, when read, over the server's --max-receive-count
+        mrc = s.get("maxReceiveCount") if s is not None else self.max_receive_counts.get(place.name)
         rows = self.db.queue_events(want, from_ms, to_ms)
         return {"queue": {"key": want[0], "name": place.name, "account": place.account, "region": place.region,
                           "fifo": place.name.endswith(".fifo")},
                 "from_ms": from_ms, "to_ms": to_ms, "step_s": step,
                 "max_receive_count": mrc,
                 "series": queues_mod.series(rows, step, mrc, by_version=split == "version"),
-                "versions": queues_mod.versions(rows)}
+                "versions": queues_mod.versions(rows),
+                "aws": aws}
+
+    def queue_now(self, q: dict, asked: str, who: access_mod.Who = access_mod.NOBODY) -> dict:
+        """``/api/queues/{queue}/now``: "In ‹queue› now" (queue_now.py), the hosted app's ``InQueueView``, with
+        ``aws`` (what AWS says about the queue: its settings, CloudWatch over the Overview's past ``minutes`` when
+        asked, and its Lambda triggers) and ``live`` (its QueueLive). With AWS reads off, ``aws`` is
+        ``not_configured``, no AWS call is made, and the view is from spans alone. ``{queue}`` is a queue key or name,
+        as for ``series``."""
+        try:
+            keys = self.db.queue_keys()
+        except NotImplementedError as e:
+            raise ApiError(501, str(e)) from None
+        got = self._now_of(q, {asked: self._queue_keys(asked, keys)}, keys, None, who)
+        return got[asked]
+
+    def queues_now(self, q: dict, who: access_mod.Who = access_mod.NOBODY) -> dict:
+        """``/api/queues/now?keys=``: ``/api/queues/{queue}/now`` for several queues at once (QV-743), the Overview's
+        one request for its queues. ``keys``: the queues' keys or names, comma-separated (no SQS queue name, account
+        or region has a comma), NOW_BATCH_MAX at most; none answers no queues. Their AWS reads are made together: one
+        GetMetricData per window for every queue of a region, and the same queues asked again in that minute, by
+        anyone, are the kept read.
+        Only the CloudWatch metrics the Overview's health uses are read (queue_data.OVERVIEW_METRICS). Answers
+        ``{"minutes", "queues": {key: as /now}, "errors": {key: why it was not read}}``."""
+        asked = list(dict.fromkeys(k.strip() for k in q.get("keys", "").split(",") if k.strip()))
+        if len(asked) > queue_data.NOW_BATCH_MAX:
+            raise ApiError(400, f"keys names {len(asked)} queues; ask for {queue_data.NOW_BATCH_MAX} at most at once")
+        try:
+            keys = self.db.queue_keys()
+        except NotImplementedError as e:
+            raise ApiError(501, str(e)) from None
+        found: dict = {}
+        errors: dict = {}
+        for a in asked:
+            try:
+                found[a] = queues_mod.resolve(a, keys)
+            except ValueError as e:
+                errors[a] = str(e)
+        got = self._now_of(q, found, keys, list(queue_data.OVERVIEW_METRICS), who) if found else {}
+        return {"minutes": _int(q, "minutes", 60, 1, 400 * 1440) if "minutes" in q else None,
+                "queues": got, "errors": errors}
+
+    def _aws_admin(self, who: access_mod.Who) -> bool:
+        """Whether ``who`` is told why AWS is not read for a queue (QV-788): an admin, as for /api/health."""
+        return self.aws is None or bool(self.aws.is_admin(who))
+
+    def _now_of(self, q: dict, found: dict, keys: list, metrics: Optional[list], who: access_mod.Who) -> dict:
+        """``/now``'s answer for each asked queue (``found``: asked -> (its keys, its place), queues.resolve), with
+        the AWS reads of all of them made together."""
+        now_ns = self.now()
+        now_ms = now_ns // 1_000_000
+        windows = queue_data.overview_windows(now_ms, _int(q, "minutes", 60, 1, 400 * 1440)) if "minutes" in q else []
+        lambda_s = self._lambda_timeout(q)
+        limit = _int(q, "limit", queue_now_mod.LIST_LIMIT, 1, queue_now_mod.LIST_LIMIT)
+        refs: dict = {}  # by the queue's own key: two names for one queue are read once
+        for want, place in found.values():
+            refs.setdefault(want[0], (queue_data.ref_of(want[0], place, _url_of(want[0])), want, place))
+
+        def in_queue(ref: dict, settings, totals) -> dict:
+            _, want, place = refs[ref["key"]]
+            return queue_now_mod.view(self.db, want, place, now_ns, lambda_s, self.max_receive_counts, limit=limit,
+                                      settings=settings, totals=totals)
+
+        d = queue_data.build(self.aws.reader if self.aws is not None else None, [r for r, _, _ in refs.values()],
+                             windows, now_ms, in_queue, known=keys, metrics=metrics, caller=_caller(who),
+                             admin=self._aws_admin(who))
+        out: dict = {}
+        for a, (want, place) in found.items():
+            x = d[want[0]]
+            out[a] = {"queue": {"key": want[0], "name": place.name, "account": place.account, "region": place.region,
+                                "fifo": place.name.endswith(".fifo")},
+                      **x["inQueue"], "aws": x["aws"], "live": x["live"]}
+        return out
 
     def flows(self, q: dict, rest: list[str]) -> dict:
         """``/api/flows``: the overview's flows over [from_ms, to_ms] (default: the last day): per queue, who sends to
@@ -597,6 +854,20 @@ class App:
         if frm is not None and to is not None and frm > to:
             raise ApiError(400, "from_ms must not be after to_ms")
         return (None if frm is None else frm * 1_000_000), (None if to is None else (to + 1) * 1_000_000)
+
+
+def _caller(who: access_mod.Who) -> str:
+    """Whose budget a request's AWS reads count against (aws_reader.Budget): the person's, or, without one (the
+    shared token, or no token while the server has none), one budget for everyone asking that way."""
+    if who.user_id is not None:
+        return f"user:{who.user_id}"
+    return f"email:{who.email}" if who.email else f"via:{who.via}"
+
+
+def _url_of(key: str) -> Optional[str]:
+    """A queue's URL when its key is one (queues.key: a URL with no account in it, as an emulator's can be); else
+    None, and the AWS reader builds it from the queue's account and region."""
+    return key if "://" in key else None
 
 
 def _int(q: dict, name: str, default: int, lo: int, hi: int) -> int:
@@ -736,6 +1007,9 @@ def make_handler(app: App):
             if path == people_api.LINK_PATH:
                 self._set_password_post()
                 return
+            if path in (passkeys_mod.OPTIONS_PATH, passkeys_mod.SIGN_IN_PATH):
+                self._passkey_post(path)
+                return
             if path.startswith("/api/"):
                 self._api_write("POST", path)
                 return
@@ -812,11 +1086,14 @@ def make_handler(app: App):
             """POST, PATCH and DELETE on the people-and-tokens routes (people_api.py), after csrf.check. The route
             and the person are checked before the body is read."""
             r = access_mod.api_route(method, path)
-            if r is None:
+            mounted = app.mounted(path, method) if r is None else None
+            if r is None and mounted is None:
                 self.close_connection = True
                 self._json(404, {"error": f"no such endpoint: {method} {path}"})
                 return
-            level, handler, rid = r
+            # /api/alerts, /api/dashboards and /api/settings/aws: let in at MEMBER; what needs an admin is checked by the
+            # handler
+            level, handler, rid = r if r is not None else (access_mod.MEMBER, "", None)
             try:
                 d = app.access.check(self.headers, level, self._scheme(), peer=self._peer())
             except access_mod.AccessUnavailable as e:
@@ -841,12 +1118,19 @@ def make_handler(app: App):
                 return
             raw = self.rfile.read(int(n))
             host = app.proxies.host(self._peer(), self.headers.get("Host"), self.headers.get("X-Forwarded-Host"))
-            base = f"{self._scheme()}://{host or 'localhost'}"
+            base = app.public_url or f"{self._scheme()}://{host or 'localhost'}"
             try:
                 body = None if method == "DELETE" else people_api.parse_body(self.headers.get("Content-Type"), raw)
-                status, obj = app.people.call(handler, rid, body, d.who, base, time.time_ns() // 1_000_000)
+                if mounted is not None:
+                    status, obj = mounted.call(method, path, body, d.who, base)
+                else:
+                    status, obj = app.people.call(handler, rid, body, d.who, base, time.time_ns() // 1_000_000,
+                                                  self._client())
             except people_api.ApiProblem as e:
                 self._json(e.status, e.body())
+                return
+            except alerts_api.ApiProblem as e:
+                self._json(e.status, {"error": e.message})
                 return
             except access_mod.AccessUnavailable as e:
                 log.warning("%s %s: %s", method, path, e)
@@ -885,7 +1169,16 @@ def make_handler(app: App):
                 self._setup_get()
                 return
             if path in (oidc_mod.START_PATH, oidc_mod.CALLBACK_PATH):
-                self._oidc(path, q)
+                self._sso(oidc_mod, app.oidc, "single sign-on", path, q)
+                return
+            if path in (github_mod.START_PATH, github_mod.CALLBACK_PATH):
+                self._sso(github_mod, app.github, "GitHub sign-in", path, q)
+                return
+            if path == logo.ICON_PATH:  # the tab icon, before anyone is signed in: no 401 or 404 in the console
+                self._send(200, "image/svg+xml", logo.ICON, {"Cache-Control": "public, max-age=86400"})
+                return
+            if ui_files.is_font(path):  # the sign-in pages' fonts, before anyone is signed in (sky.py)
+                self._page(path, q)
                 return
             if path == people_api.LINK_PATH:
                 self._send_page(web.password_page() if app.accounts is not None else
@@ -898,9 +1191,9 @@ def make_handler(app: App):
                     if mode != "off":
                         self._sign_in_out(path, mode, q)
                         return
-                    if path == "/login" and app.oidc is not None:  # nobody has an account: single sign-on only
+                    if path == "/login" and app.sso_buttons:  # nobody has an account: single sign-on only
                         self._send_page(web.sign_in_page(auth_mod.safe_next(q.get("next")), status=200,
-                                                         sso=app.sso_label, password=False))
+                                                         sso=app.sso_buttons, password=False))
                         return
                     d = access_mod.Decision(True)
                 else:
@@ -932,9 +1225,10 @@ def make_handler(app: App):
                 elif d.status == 403:
                     self._send_page(web.forbidden_page(d.message))
                 elif app.access.mode() == "accounts":
-                    self._send_page(web.sign_in_page(auth_mod.safe_next(self.path), sso=app.sso_label))
+                    self._send_page(web.sign_in_page(auth_mod.safe_next(self.path), sso=app.sso_buttons,
+                                                     passkey=app.passkeys is not None))
                 else:
-                    self._send_page(web.login_page(auth_mod.safe_next(self.path), sso=app.sso_label))
+                    self._send_page(web.login_page(auth_mod.safe_next(self.path), sso=app.sso_buttons))
                 return
             if u.path == "/metrics":  # behind the token when one is set (Prometheus: authorization.credentials_file)
                 try:
@@ -976,18 +1270,20 @@ def make_handler(app: App):
                 # the proxy signed them in already: on to the page they asked for
                 self._send(303, "text/plain", b"", {"Location": auth_mod.safe_next(q.get("next"))})
             elif mode == "accounts":
-                self._send_page(web.sign_in_page(auth_mod.safe_next(q.get("next")), status=200, sso=app.sso_label))
+                self._send_page(web.sign_in_page(auth_mod.safe_next(q.get("next")), status=200, sso=app.sso_buttons,
+                                                 passkey=app.passkeys is not None))
             else:
-                self._send_page(web.login_page(auth_mod.safe_next(q.get("next")), status=200, sso=app.sso_label))
+                self._send_page(web.login_page(auth_mod.safe_next(q.get("next")), status=200, sso=app.sso_buttons))
 
-        def _oidc(self, path: str, q: dict):
-            """GET /login/oidc (to the identity provider) and /login/oidc/callback (back from it): oidc.py."""
-            if app.oidc is None:
+        def _sso(self, mod, flow, what: str, path: str, q: dict):
+            """GET /login/oidc (to the identity provider) and /login/oidc/callback (back from it): oidc.py; the same
+            for /login/github (github.py). ``mod``: the module (paths, cookies); ``flow``: its begin and finish."""
+            if flow is None:
                 self._send(404, "text/plain", b"not found")
                 return
             secure = self._scheme() == "https"
             client = self._client()
-            if path == oidc_mod.START_PATH:
+            if path == mod.START_PATH:
                 wait = app.sso_starts.retry_after(client)
                 if wait is not None:
                     self._send_page(_with_retry(web.sso_error_page(
@@ -995,39 +1291,39 @@ def make_handler(app: App):
                     return
                 app.sso_starts.failed(client)  # counts every start, not only failed ones
                 try:
-                    url, browser = app.oidc.begin(auth_mod.safe_next(q.get("next")))
+                    url, browser = flow.begin(auth_mod.safe_next(q.get("next")))
                 except oidc_mod.OidcError as e:
-                    log.warning("single sign-on from %s: %s", client, e.detail)
+                    log.warning("%s from %s: %s", what, client, e.detail)
                     self._send_page(web.sso_error_page(e.message, e.status))
                     return
                 except Exception as e:  # noqa: BLE001 - the store
-                    log.warning("single sign-on from %s: the store is unreachable: %s", client, e)
+                    log.warning("%s from %s: the store is unreachable: %s", what, client, e)
                     self._send(503, "text/plain", b"the store is unreachable; try again", {"Retry-After": "1"})
                     return
                 self._send(302, "text/plain", b"", {"Location": url, "Cache-Control": "no-store",
                                                     "Referrer-Policy": "no-referrer",
-                                                    "Set-Cookie": oidc_mod.set_browser_cookie(browser, secure)})
+                                                    "Set-Cookie": mod.set_browser_cookie(browser, secure)})
                 return
-            clear = oidc_mod.clear_browser_cookie(secure)
+            clear = mod.clear_browser_cookie(secure)
             try:
-                done = app.oidc.finish(q, oidc_mod.browser_cookie(self.headers.get("Cookie"), secure))
+                done = flow.finish(q, mod.browser_cookie(self.headers.get("Cookie"), secure))
             except oidc_mod.OidcError as e:
-                log.warning("single sign-on refused for %s: %s", client, e.detail)
+                log.warning("%s refused for %s: %s", what, client, e.detail)
                 st, headers, body = web.sso_error_page(e.message, e.status)
                 self._send_page((st, {**headers, "Set-Cookie": clear}, body))
                 return
             except Exception:  # noqa: BLE001 - the store
-                log.exception("single sign-on failed")
+                log.exception("%s failed", what)
                 self._send(503, "text/plain", b"the store is unreachable; try again",
                            {"Retry-After": "1", "Set-Cookie": clear})
                 return
             if done.how != "known" or done.user["role"] == "admin":
                 app.access.state.changed()  # maybe the first admin: every page switches to accounts now
-            log.info("signed in with single sign-on: user %s (%s, %s) from %s", done.user["id"], done.how,
+            log.info("signed in with %s: user %s (%s, %s) from %s", what, done.user["id"], done.how,
                      done.user["role"], client)
             if done.kept_admin:
-                log.warning("single sign-on: user %s is no longer in an admin group, but stays an admin: they are "
-                            "the last admin who can sign in. Make someone else an admin first", done.user["id"])
+                log.warning("%s: user %s is no longer in an admin group or team, but stays an admin: they are "
+                            "the last admin who can sign in. Make someone else an admin first", what, done.user["id"])
             max_age = max(0, (done.expires_at_ms - time.time_ns() // 1_000_000) // 1000)
             st, headers, body = oidc_mod.continue_page(done.next_path)
             self._send_page((st, {**headers, "Set-Cookie": [sessions_mod.set_cookie(done.session_id, secure, max_age),
@@ -1078,11 +1374,91 @@ def make_handler(app: App):
             log.warning("sign-in refused (%s) from %s", r.outcome, self._client())
             status = {"locked": 429, "slow_down": 429, "busy": 503}.get(r.outcome, 401)
             st, headers, body = web.sign_in_page(nxt, email if r.outcome != "slow_down" else "", r.outcome,
-                                                 r.retry_after_s, status=status)
+                                                 r.retry_after_s, status=status, sso=app.sso_buttons,
+                                                 passkey=app.passkeys is not None)
             headers = dict(headers)
             if r.retry_after_s:
                 headers["Retry-After"] = str(r.retry_after_s)
             self._send_page((st, headers, body))
+
+        def _passkey_post(self, path: str):
+            """POST /login/passkey/options (a challenge to sign) and /login/passkey (the signed answer; right, a
+            session cookie): passkeys.py. JSON both ways. 404 while passkeys are off or nobody can sign in yet."""
+            try:
+                mode = app.access.mode()
+            except access_mod.AccessUnavailable as e:
+                log.warning("passkey sign-in: %s", e)
+                self.close_connection = True
+                self._send(503, "application/json", b'{"error": "the store is unreachable; try again"}',
+                           {"Retry-After": "1"})
+                return
+            if app.passkeys is None or mode != "accounts":
+                self.close_connection = True
+                self._json(404, {"error": "passkeys are off on this server"})
+                return
+            n = self.headers.get("Content-Length") or ""
+            if not n.isdigit() or int(n) > passkeys_mod.MAX_ANSWER:
+                self.close_connection = True
+                self._json(413, {"error": f"send a request body of at most {passkeys_mod.MAX_ANSWER} bytes"})
+                return
+            try:
+                body = people_api.parse_body(self.headers.get("Content-Type"), self.rfile.read(int(n)))
+            except people_api.ApiProblem as e:
+                self._json(e.status, e.body())
+                return
+            client = self._client()
+            no_store = {"Cache-Control": "no-store"}
+            if path == passkeys_mod.OPTIONS_PATH:
+                wait = app.passkey_starts.retry_after(client)
+                if wait is not None:
+                    self._send(429, "application/json", json.dumps(
+                        {"error": "Too many sign-ins started from here. Try again in a minute."}).encode(),
+                        {"Retry-After": str(wait)})
+                    return
+                app.passkey_starts.failed(client)  # counts every start, as single sign-on's
+                try:
+                    opts = app.passkeys.sign_in_options()
+                except Exception as e:  # noqa: BLE001 - the store
+                    log.warning("passkey sign-in from %s: the store is unreachable: %s", client, e)
+                    self._send(503, "application/json", b'{"error": "the store is unreachable; try again"}',
+                               {"Retry-After": "1"})
+                    return
+                self._send(200, "application/json", json.dumps({"options": opts}).encode(), no_store)
+                return
+            credential = body.get("credential")
+            nxt = auth_mod.safe_next(body.get("next") if isinstance(body.get("next"), str) else None)
+            limit = app.signin.address_limit
+            wait = limit.begin(client)  # a wrong answer counts against the address, as a wrong password does
+            if wait is not None:
+                self._send(429, "application/json", json.dumps(
+                    {"error": f"Too many failed sign-ins from here. Try again in {web.minutes(wait)}."}).encode(),
+                    {"Retry-After": str(wait)})
+                return
+            failed = True
+            try:
+                if not isinstance(credential, dict):
+                    self._json(400, {"error": passkeys_mod.REFUSED})
+                    return
+                try:
+                    uid, sid, expires = app.passkeys.sign_in(credential)
+                except passkeys_mod.PasskeyError as e:
+                    log.warning("passkey sign-in refused from %s: %s", client, e.detail)
+                    self._json(e.status, {"error": e.message})
+                    return
+                except Exception:  # noqa: BLE001 - the store
+                    log.exception("passkey sign-in failed")
+                    failed = False
+                    self._send(503, "application/json", b'{"error": "the store is unreachable; try again"}',
+                               {"Retry-After": "1"})
+                    return
+                failed = False
+            finally:
+                limit.end(client, failed)
+            log.info("signed in with a passkey: user %s from %s", uid, client)
+            secure = self._scheme() == "https"
+            max_age = max(0, (expires - time.time_ns() // 1_000_000) // 1000)
+            self._send(200, "application/json", json.dumps({"next": nxt}).encode(),
+                       {**no_store, "Set-Cookie": sessions_mod.set_cookie(sid, secure, max_age)})
 
         def _setup_get(self):
             """GET /setup: the first admin's form while the store has none; the sign-in page after."""
@@ -1252,7 +1628,7 @@ def make_handler(app: App):
             self._send(303, "text/plain", b"", {"Location": "/", "Referrer-Policy": "no-referrer", **cookie})
 
         def _send_page(self, r):
-            status, headers, body = r
+            status, headers, body = sky.with_fonts(r, app.ui_dir)
             headers = dict(headers)
             ctype = headers.pop("Content-Type", "text/plain")
             self._send(status, ctype, body, headers)

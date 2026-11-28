@@ -84,14 +84,18 @@ class Emitter {
    * Call order (schema version 3): `order` is `{ issued, returned }`, ticks of this process's call-order
    * counter (`order.tick()`) taken at the span's start and end; `issued` is undefined when the start
    * was not observed. With an order, the span also carries `trailbeam.order.scope`.
+   *
+   * `kind` and `system`, when given, replace the span name's `trailbeam.kind` and `messaging.system.name`
+   * (3.8: an SNS delivery is a `trailbeam receive` of kind `sns.deliver`).
    */
-  emit(name, operation, queueName, queueUrl, attrs, { parentContext, startTime, endTime, startObserved = true, order: ticks } = {}) {
-    const [kind, opType] = KINDS[name];
+  emit(name, operation, queueName, queueUrl, attrs, { parentContext, startTime, endTime, startObserved = true, order: ticks, kind: kindOverride, system } = {}) {
+    const [defaultKind, opType] = KINDS[name];
+    const kind = kindOverride || defaultKind;
     const base = {
       'trailbeam.schema_version': SCHEMA_VERSION,
       'trailbeam.kind': kind,
       'trailbeam.source': this.source,
-      'messaging.system.name': SYSTEMS[name] || 'aws.sqs',
+      'messaging.system.name': system || SYSTEMS[name] || 'aws.sqs',
       'messaging.operation.type': opType,
       'messaging.operation.name': operation,
       'process.pid': process.pid,

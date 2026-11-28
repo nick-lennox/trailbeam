@@ -25,6 +25,9 @@ sorted keys, bodies removed per ``store_bodies``), and these, which the Store se
   'span'``), else NULL. If several receives share a hash, the latest at or before the settle span, else the
   earliest after it.
 - ``body_dropped``: ``'not_opted_in'`` when the span carried a body for a queue not in ``store_bodies``.
+- ``seq``: when the span reached this server (``next_seq``), set once when the row is first stored: an exporter's
+  retry of the same span keeps the first copy's. NULL on rows stored before the column (SQLite schema 29, Postgres
+  23). Triage counts the failures that arrived after a resolve or ignore by it (triage.py).
 
 **Messages.** Only rows with a ``mid`` belong to a message. A message's time is its spans' ``time_ns``.
 
@@ -59,6 +62,8 @@ bucket, key and time (``s3_uploads``), finds the receives whose S3 notification 
 from __future__ import annotations
 
 import abc
+import threading
+import time
 from typing import Any, Callable, Iterable, Mapping, NamedTuple, Optional
 
 # Why a store without probes rejects them (contract section 17: the reason is "probe span not stored: " this).
@@ -69,6 +74,22 @@ Summary = Mapping[str, Any]  # summary.summarize, as stored
 
 # Spans about one delivery that join its receive (db.py): SQS's by receipt hash; RabbitMQ's reject and
 # channel_closed (otlp.py) by channel and delivery tag, through the same columns.
+_seq_lock = threading.Lock()
+_seq_last = 0
+
+
+def next_seq(now_ms: Optional[int] = None) -> int:
+    """A span's arrival on this server, in seq units: milliseconds since the epoch on the server's clock, times 1000,
+    plus a counter (as the hosted app's ingest). Increasing within one server process, so a resolve's watermark
+    (triage.py ``sinceSeq``) is below every span stored after it; ``seq // 1000`` is still the arrival's ms, unless
+    more than 1000 spans arrive in one millisecond, when it runs a little ahead until the clock passes it."""
+    global _seq_last
+    ms = time.time_ns() // 1_000_000 if now_ms is None else now_ms
+    with _seq_lock:
+        _seq_last = max(ms * 1000, _seq_last + 1)
+        return _seq_last
+
+
 SETTLE_KINDS = ("delete", "change_visibility", "reject", "channel_closed")
 MAX_CANCELS = 1000  # Store.consumer_cancels: a message's window rarely holds more than a few
 SETTLE_KINDS_SQL = "(" + ", ".join(f"'{k}'" for k in SETTLE_KINDS) + ")"  # kind IN SETTLE_KINDS_SQL
@@ -253,9 +274,11 @@ class Store(abc.ABC):
     @abc.abstractmethod
     def stuck_messages(self, cutoff_ns: int, limit: int, queue: Optional[str] = None, *,
                        from_ns: Optional[int] = None, after: Optional[tuple] = None,
-                       version: Optional[str] = None) -> list[StuckCandidate]:
+                       version: Optional[str] = None, keys: Optional[Iterable[str]] = None) -> list[StuckCandidate]:
         """Messages first seen before ``cutoff_ns`` (and at or after ``from_ns``) with no final delete, oldest
-        first. ``after``: the (first_ns, message ID) of the previous page's last message.
+        first. ``after``: the (first_ns, message ID) of the previous page's last message. ``keys``: only messages
+        whose summary's ``current_key`` (the queue key they are on now) is one of these, so a queue of the same
+        name in another account or region is left out by the store, not after it is read (QV-758).
 
         First seen: the earliest send span's time, else the earliest receive's SentTimestamp (``sent_ts_ms``,
         on SQS's clock: ``on_sqs_clock``), else the earliest send or receive time. Messages with neither a send
@@ -263,12 +286,14 @@ class Store(abc.ABC):
         an accepted delete whose ``receive_row`` is the message's latest receive (by time_ns, then row), or a
         ``success`` outcome with that receive's ``faas_invocation_id``.
 
-        Purged messages are not listed (purge.py): those with a purge record of ``result = 'ok'`` on their summary's
-        ``current_queue`` whose ``start_ns`` is after the summary's ``last_ns``. Possibly purged ones are."""
+        Purged messages are not listed (purge.py): those with a purge record of ``result = 'ok'`` on the queue of
+        their summary's ``current_key`` (by queue key, purge.keyed: not another account's or region's queue of that
+        name) whose ``start_ns`` is after the summary's ``last_ns`` (purge.stuck_starts). Possibly purged ones are."""
 
     def purges(self, queues) -> list[Row]:
-        """The purge records (contract section 18) stored for these queues, every column of purge.COLUMNS, by
-        (time_ns, row); ``row`` is unique among purges. Few: one per PurgeQueue call. Not abstract, so a store
+        """The purge records (contract section 18) stored for queues of these names (None: every purge), every
+        column of purge.COLUMNS, by (time_ns, row); ``row`` is unique among purges. By name: purge.keyed tells
+        which queue of a name each is of. Few: one per PurgeQueue call. Not abstract, so a store
         written before revision 3.3 still loads: by default, none."""
         return []
 
@@ -345,7 +370,21 @@ class Store(abc.ABC):
                   after: Optional[tuple] = None) -> list[Row]:
         """Steps with from_ns <= time_ns < to_ns, newest first by (time_ns, trace_id, span_id) descending, trace
         and span IDs compared byte by byte; ``after``: only those before this (time_ns, trace_id, span_id) in that
-        order. At most ``limit``; each with the columns events.step reads."""
+        order. At most ``limit``; each with the columns events.step reads, and ``queue_url``."""
+
+    @abc.abstractmethod
+    def trace_messages(self, trace_id: str, from_ns: int, to_ns: int, limit: int) -> list[tuple[str, int]]:
+        """The messages with a span of the trace ``trace_id`` (lowercase hex, as spans store it) ending in
+        [from_ns, to_ns), as (message ID, the newest such span's time_ns): newest first, then by message ID, at
+        most ``limit``. Search by trace ID (QV-815). There is no index on trace_id: it reads the window's range of
+        spans_identity, which holds trace_id, so the cost is the window's spans, not all history."""
+
+    def service_activity(self, from_ns: int, to_ns: int) -> list[tuple]:
+        """The services with a span ending in [from_ns, to_ns), as (service.name, '' for none; spans; the newest
+        span's time_ns; that span's service.version, None if it had none), any order: the Services page (QV-816).
+        It reads the window's range of spans_identity, so the cost is the window's spans. A store without it
+        raises NotImplementedError, and the API answers 501."""
+        raise NotImplementedError("the services list is not available on this store yet")
 
     @abc.abstractmethod
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,

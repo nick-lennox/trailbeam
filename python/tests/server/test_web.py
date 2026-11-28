@@ -82,11 +82,12 @@ def test_wording_shared_with_the_ui_package_matches_it():
     messages = (ui / "messages" / "Messages.tsx").read_text()
     title = re.search(r'export const RECEIVES_TITLE = ((?:"[^"]*"\s*\+?\s*)+);', messages).group(1)
     assert "".join(re.findall(r'"([^"]*)"', title)) == web.RECEIVES_TITLE
+    assert f'export const HANDLED_TITLE = "{web.HANDLED_TITLE}";' in messages
     for state, label in web.STATE_LABELS.items():
         assert f'{state}: "{label}"' in messages
     title = re.search(r'export const POSSIBLY_PURGED_TITLE = ((?:"[^"]*"\s*\+?\s*)+);', messages).group(1)
     assert "".join(re.findall(r'"([^"]*)"', title)) == web.POSSIBLY_PURGED_TITLE
-    stuck = (ui.parent / "shell" / "stuck.tsx").read_text()  # the Stuck page (QV-367)
+    stuck = (ui.parent / "shell" / "issues.tsx").read_text()  # the Issues page (QV-708), Stuck before it (QV-367)
     plain = lambda h: unescape(re.sub(r"<[^>]+>", "", h.replace("&rsquo;", "'")))  # noqa: E731
     assert plain(web.STUCK_LEAVES_SQS_NOTE) in plain(stuck)
 
@@ -111,7 +112,7 @@ def test_timeline_in_order_with_inferred_steps_marked(site):
                             ("received", False), ("deleted", False)]
     inferred = re.search(r'<li class="event inferred"[^>]*>(.*?)</li>', html).group(1)
     assert '<span class="badge">inferred</span>' in inferred
-    assert "between" in inferred and "SQS delivered it again" in inferred  # the window and the reason
+    assert "between" in inferred and "so the message was received again" in inferred  # the window and the reason
     assert "2025-11-14 00:26:40.000000Z" in html  # observed times are shown
     assert "consumer-b" in html and "orders-api" in html
     assert "<strong>final</strong>" in html
@@ -187,7 +188,7 @@ def test_duplicates_page(site):
     assert 'received <span class="mono">2</span> times' in html
     assert '<option value="succeeded_more_than_once">handled more than once</option>' in html
     _, _, html = get(site, "/duplicates?reason=succeeded_more_than_once")
-    assert "No duplicate deliveries." in html
+    assert "No duplicates." in html
     assert '<option value="succeeded_more_than_once" selected>' in html
 
 
@@ -197,6 +198,8 @@ def test_stuck_page(site):
     assert f'href="{page(MID)}"' not in html  # deleted, so not stuck
     assert 'name="older_than_s" value="60"' in html and "days" in html
     assert "(DLQ, from orders)" in html
+    # the page is Issues since QV-708: the header names it so, and its filters stay on /issues (QV-804)
+    assert '<a href="/issues">Issues</a>' in html and ">Stuck</a>" not in html and 'action="/issues"' in html
 
 
 def test_queue_filter_and_empty_lists(site):
@@ -442,7 +445,7 @@ def test_an_empty_store_says_nothing_is_connected_yet(server):
     for path in ("/", "/stuck", "/duplicates"):
         _, _, html = get(server, path)
         assert "No messages yet. No service has sent spans here" in html, path
-        assert "No stuck messages." not in html and "No duplicate deliveries." not in html, path
+        assert "No stuck messages." not in html and "No duplicates." not in html, path
     _, _, html = get(server, "/tenants")
     assert "No tenants yet" in html and "15.2" not in html and "revision 3.2" not in html
     post(server, [Consumer("producer").send(T0, "first-one")])
@@ -570,3 +573,16 @@ def test_eventbridge_and_s3_origins_are_inferred_first_steps(db, server):
     assert "S3 <code>ObjectCreated:Put</code>" in html and "key <code>red+flower.jpg</code>" in html
     _, _, html = get(server, page("s3-test"))
     assert "S3 test message" in html and "notification configuration on bucket uploads" in html
+
+
+def test_sqs_steps_use_sqs_words_and_rabbitmq_steps_keep_rabbitmq_words():
+    """QV-588: an SQS step is a receive ("Receives not observed", "the delete of receive 2"); RabbitMQ's own term
+    is a delivery, so its steps keep it, inferred gaps included (they carry no AMQP operation)."""
+    gap = {"type": "deliveries_not_observed", "inferred": True, "time": None, "count": 2,
+           "window": {"from": None, "to": None}, "reason": "r"}
+    assert web._label(gap) == "Receives not observed"
+    assert "Receives not observed" in web._event(gap, self_id="orders-1")
+    assert "Deliveries not observed" in web._event(gap, self_id="~rabbitmq~orders-1")
+    assert web._ref({"type": "deleted", "delivery": 2}) == "the delete of receive 2"
+    assert web._ref({"type": "lambda_outcome", "delivery": 1}) == "the Lambda outcome of receive 1"
+    assert web._ref({"type": "acked", "delivery": 2}) == "the ack of delivery 2"

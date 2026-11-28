@@ -26,6 +26,8 @@ x-sdk-env: &sdk-env
   AWS_REGION: us-east-1
   AWS_ACCESS_KEY_ID: demo-not-a-real-key
   AWS_SECRET_ACCESS_KEY: demo-not-a-real-secret
+  # The build each service runs, as its spans' service.version: the Services page (/services) shows it (QV-816)
+  OTEL_RESOURCE_ATTRIBUTES: service.version=${TRAILBEAM_DEMO_VERSION:-1.0.0}
 
 x-python: &python
   build: { context: .., dockerfile: demo/python/Dockerfile }
@@ -109,6 +111,7 @@ services:
     environment: &rabbitmq-env
       TRAILBEAM_DEMO_AMQP_URL: amqp://demo:demo-not-a-secret@rabbitmq:5672/%2F
       TRAILBEAM_OTLP_TRACES_ENDPOINT: http://collector:4318/v1/traces
+      OTEL_RESOURCE_ATTRIBUTES: service.version=${TRAILBEAM_DEMO_VERSION:-1.0.0}
     volumes: []
     depends_on:
       rabbitmq: { condition: service_healthy }

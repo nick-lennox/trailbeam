@@ -37,26 +37,33 @@ export function messagesEmpty(params: Record<string, string>, opts: { empty: boo
 export function duplicatesEmpty(params: Record<string, string>, empty: boolean): EmptyStateProps {
   if (empty) return { title: "No messages yet.", detail: "Duplicates show up once a service sends spans.", link: SET_UP };
   if (params.reason) return {
-    title: `No duplicate deliveries for "${DUPLICATE_REASONS[params.reason] ?? params.reason}".`,
+    title: `No duplicates for "${DUPLICATE_REASONS[params.reason] ?? params.reason}".`,
     link: { href: without("/duplicates", params, "reason"), label: "Show every reason" },
   };
-  return { title: "No duplicate deliveries.", detail: "No message was received more than once or handled more than once." };
+  return { title: "No duplicates.", detail: "No message was received more than once or handled more than once. A RabbitMQ message routed to two queues is one delivery on each, not a duplicate." };
 }
 
 export function stuckEmpty(olderThanS: number, empty: boolean): EmptyStateProps {
-  if (empty) return { title: "No messages yet.", detail: `A message shows up here when it's older than ${olderThanS} s and has no final delete.`, link: SET_UP };
-  return { title: "No stuck messages.", detail: `Every message first seen more than ${olderThanS} s ago has a final delete.` };
+  if (empty) return { title: "No messages yet.", detail: `A message shows up here when it's older than ${olderThanS} s and has no final delete, or on RabbitMQ no ack.`, link: SET_UP };
+  return { title: "No stuck messages.", detail: `Every message first seen more than ${olderThanS} s ago has a final delete, or on RabbitMQ an ack.` };
 }
 
 export function tenantsEmpty(): EmptyStateProps {
   return { title: "No messages yet.", detail: "Tenants show up once a service sends spans with a tenant set.", link: SET_UP };
 }
 
-/** A message ID that has no spans. */
-export function lookupEmpty(id: string, empty: boolean): EmptyStateProps {
+/**
+ * A message ID that has no spans. `traceDays`: the text is a trace ID too, and no message had a span in that trace
+ * in the last that many days (the open-source search, QV-815).
+ */
+export function lookupEmpty(id: string, empty: boolean, traceDays?: number): EmptyStateProps {
+  if (traceDays !== undefined && !empty) return {
+    title: <>No message with the ID <C>{id}</C>, or with a span in that trace, has reached Trailbeam.</>,
+    detail: <>A trace ID finds the messages with a span in that trace in the last {traceDays} days. Message IDs are the <C>MessageId</C> SQS returns from <C>SendMessage</C>, not a receipt handle.</>,
+  };
   if (empty) return { title: <>No message with the ID <C>{id}</C> has reached Trailbeam. No service has sent spans here yet.</>, link: SET_UP };
   return {
     title: <>No message with the ID <C>{id}</C> has reached Trailbeam.</>,
-    detail: <>Message IDs are the <C>MessageId</C> SQS returns from <C>SendMessage</C>, not a receipt handle.</>,
+    detail: <>Message IDs are the <C>MessageId</C> SQS returns from <C>SendMessage</C>, not a receipt handle. A RabbitMQ message&rsquo;s ID is the <C>message_id</C> property its publisher set: a message published without one has no timeline.</>,
   };
 }

@@ -120,10 +120,63 @@ def test_unknown_endpoints(server, path):
 
 
 def test_health_shows_configuration(server):
+    from trailbeam.server.aws_settings import boto3_installed
+
     assert get(server, "/api/health")[1]["config"] == {"auth": "off", "ingest_auth": "open", "stuck_after_s": 300, "lambda_timeout_s": 900,
                                                          "max_receive_counts": {}, "store_bodies": [], "retention": None,
-                                                         "trace_link": None, "proxy_auth": False}
+                                                         "trace_link": None, "proxy_auth": False,
+                                                         "passkeys": False,
+                                                         # AWS reads off (QV-589): nothing looked up
+                                                         "aws": {"on": False, "queues": 0, "boto3": boto3_installed(),
+                                                                 "credentials": None, "region": None,
+                                                                 "problem": None}}
 
 
 def test_ready_when_the_store_answers(server):
     assert get(server, "/api/ready") == (200, {"status": "ready", "version": get(server, "/api/health")[1]["version"]})
+
+
+def test_trace_messages_finds_every_message_of_a_trace(server):
+    """QV-815: the top bar's search opens a trace ID's message, or lists its messages, from /api/trace-messages."""
+    trace, other = bytes.fromhex("4bf92f3577b34da6a3ce929d0e0e4736"), bytes.fromhex("00f067aa0ba902b7a3ce929d0e0e4736")
+    p, w = Consumer("producer"), Consumer("worker")
+    post(server, [p.send(T0, "m-a", trace_id=trace), p.send(T0 + SEC, "m-b", trace_id=trace),
+                  w.receive(T0 + 5 * SEC, "m-a", "rh-a", trace_id=trace), p.send(T0 + 2 * SEC, "m-c", trace_id=other)])
+    window = f"&from_ms={T0 // 10 ** 6 - 1000}&to_ms={T0 // 10 ** 6 + 60_000}"
+    status, d = get(server, "/api/trace-messages?trace_id=4BF92F3577B34DA6A3CE929D0E0E4736" + window)
+    assert status == 200 and d["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
+    # newest first: m-a's receive is its newest span in the trace
+    assert d["messages"] == [{"message_id": "m-a", "last_seen_ms": T0 // 10 ** 6 + 5000},
+                             {"message_id": "m-b", "last_seen_ms": T0 // 10 ** 6 + 1000}]
+    assert [m["message_id"] for m in get(server, "/api/trace-messages?limit=1&trace_id=" + trace.hex() + window)[1]["messages"]] == ["m-a"]
+    # only spans in the window: the last day by default, long after T0
+    assert get(server, "/api/trace-messages?trace_id=" + trace.hex())[1]["messages"] == []
+    assert get(server, "/api/trace-messages?trace_id=" + "ab" * 16 + window)[1]["messages"] == []
+    empty = get(server, "/api/trace-messages")[1]  # no trace ID: an empty list
+    assert (empty["trace_id"], empty["messages"]) == (None, [])
+    assert get(server, "/api/trace-messages?trace_id=m-a")[0] == 400
+    assert get(server, "/api/trace-messages/x?trace_id=" + trace.hex())[0] == 404
+
+
+def test_services_lists_each_service_and_the_ones_gone_quiet(server):
+    """QV-816: /api/services lists the services with spans in the range, their newest span and service.version, and
+    one that sent spans in the range before and none in this one as gone quiet."""
+    api, worker = Consumer("a", service="api", version="2.4.0"), Consumer("w", service="worker")
+    old = Consumer("b", service="billing", version="0.9.1")
+    t_ms = T0 // 10 ** 6
+    post(server, [old.send(T0, "m-0"), api.send(T0 + 60 * SEC, "m-a"), worker.receive(T0 + 70 * SEC, "m-a", "rh-a"),
+                  api.send(T0 + 80 * SEC, "m-b")])
+    # this range: [T0 + 60 s, T0 + 120 s]; the one before: [T0, T0 + 60 s)
+    status, d = get(server, f"/api/services?from_ms={t_ms + 60_000}&to_ms={t_ms + 119_999}")
+    assert status == 200 and (d["from_ms"], d["to_ms"], d["previous_from_ms"]) == (t_ms + 60_000, t_ms + 119_999, t_ms)
+    assert d["services"] == [
+        {"service": "billing", "spans": 0, "last_span_ms": t_ms, "version": "0.9.1", "gone_quiet": True},
+        {"service": "api", "spans": 2, "last_span_ms": t_ms + 80_000, "version": "2.4.0", "gone_quiet": False},
+        {"service": "worker", "spans": 1, "last_span_ms": t_ms + 70_000, "version": None, "gone_quiet": False}]
+    # a range with billing in it: nothing gone quiet
+    d = get(server, f"/api/services?from_ms={t_ms}&to_ms={t_ms + 119_999}")[1]
+    assert [(x["service"], x["spans"], x["gone_quiet"]) for x in d["services"]] == [("api", 2, False), ("worker", 1, False), ("billing", 1, False)]
+    # the default range is the last day, long after T0
+    assert get(server, "/api/services")[1]["services"] == []
+    assert get(server, "/api/services/x")[0] == 404
+    assert get(server, f"/api/services?from_ms={t_ms + 1}&to_ms={t_ms}")[0] == 400

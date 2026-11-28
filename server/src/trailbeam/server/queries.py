@@ -15,7 +15,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Optional
 
-from . import bodies, eventbridge, rabbitmq, rollup, s3, sns, summary, timeline
+from . import bodies, eventbridge, purge, queues, rabbitmq, rollup, s3, sns, summary, timeline
 from .store import Store
 from .summary import message_tenant, span_tenant  # noqa: F401  (part of this module's interface)
 
@@ -23,16 +23,21 @@ MAX_LIMIT = 1000
 
 
 def message(db: Store, message_id: str, now_ns: int, lambda_timeout_s: int,
-            max_receive_counts: Optional[dict] = None) -> Optional[dict]:
-    """``max_receive_counts``: queue name -> maxReceiveCount, as configured (``--max-receive-count``)."""
-    rows = db.message_rows(message_id)
+            max_receive_counts: Optional[dict] = None, *, rows: Optional[list] = None) -> Optional[dict]:
+    """``max_receive_counts``: queue name -> maxReceiveCount, as configured (``--max-receive-count``). ``rows``: the
+    message's rows when already read (Store.message_rows)."""
+    rows = db.message_rows(message_id) if rows is None else rows
     if not rows:
         return None
     if rabbitmq.is_rabbitmq(rows):  # no purges and no SNS; the broker's consumer cancels of its queues (A10)
         times = [r["time_ns"] for r in rows]
         cancels = db.consumer_cancels({r["queue"] for r in rows if r["kind"] == "receive"}, min(times), max(times))
         return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, cancels=cancels)
-    return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, db.purges({r["queue"] for r in rows}),
+    if sns.is_delivery(rows[0]["mid"]):  # contract section 29: on no queue, so no purge applies; its publish
+        return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, (), sns_publishes(db, rows))
+    purges = purge.read(db, {r["queue"] for r in rows},
+                        {queues.key(r["queue"], r["queue_url"]) for r in rows if r["kind"] in ("send", "receive")})
+    return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, purges,
                           sns_publishes(db, rows), put_events=put_events(db, rows), s3_uploads=s3_uploads(db, rows))
 
 
@@ -139,7 +144,8 @@ def decode_cursor(text: Optional[str]) -> Optional[tuple]:
 
 def _purges(db: Store, sums) -> list:
     """The purges (contract section 18) of the queues these summaries' messages are on: one read per page."""
-    return db.purges({s["current_queue"] for s in sums})
+    sums = list(sums)
+    return purge.read(db, {s["current_queue"] for s in sums}, {s["current_key"] for s in sums})
 
 
 def _items(db: Store, mids: list, now_ns: int, lambda_timeout_s: int, mrc: Optional[dict]) -> list[dict]:

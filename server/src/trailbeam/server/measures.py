@@ -635,17 +635,17 @@ MEASURES = [
     Measure("sent", "Sent per minute", ASKS[1], "rate", "sum", ev={"when": _is("send")}),
     Measure("received", "Received per minute", ASKS[1], "rate", "sum", ev={"when": _is("receive")}),
     Measure("deleted", "Deleted per minute", ASKS[1], "rate", "sum", ev={"when": _is("delete")}),
-    Measure("processing_time", "Processing time, p95", ASKS[1], "ms", "max",
+    Measure("processing_time", "Handling time, p95", ASKS[1], "ms", "max",
             ev={"when": _is("delete", "processing_error"), "take": _key("durationMs"), "fold": "p95"}),
     Measure("time_in_queue", "Time in queue, p95", ASKS[1], "ms", "max",
             ev={"when": _is("receive"), "take": _key("waitMs"), "fold": "p95"}),
-    Measure("dlq_depth", "DLQ depth", ASKS[2], "count", "sum",
+    Measure("dlq_depth", "Dead-letter queue depth", ASKS[2], "count", "sum",
             live=lambda q, p: q.get("dlqDepth") if _truthy(q.get("dlq")) else None,
             history=lambda q, f, t, n, p: _gauge(q, "dlq", f, t, n) if _truthy(q.get("dlq")) else None),
     # instrumented messages with no final settle, first seen more than 5 minutes ago (the Stuck page)
     Measure("stuck_in_flight", "Stuck in flight", ASKS[2], "count", "sum", spans=True,
             live=lambda q, p: q.get("stuck"), history=lambda q, f, t, n, p: _span_gauge(q, "stuck", f, t, n, q.get("stuck"))),
-    Measure("processing_errors", "Processing errors", ASKS[2], "count", "sum", ev={"when": _is("processing_error")}),
+    Measure("processing_errors", "Handling errors", ASKS[2], "count", "sum", ev={"when": _is("processing_error")}),
     Measure("dead_lettered", "Messages dead-lettered", ASKS[2], "count", "sum", ev={"when": _is("dead_letter")}),
     Measure("retention_headroom", "Retention headroom", ASKS[3], "pct", "max",
             live=lambda q, p: retention_pct(q.get("oldestS"), q.get("retentionS")),
@@ -654,7 +654,7 @@ MEASURES = [
     Measure("visibility_headroom", "Visibility timeout headroom", ASKS[3], "pct", "max",
             live=lambda q, p: visibility_pct(p(), q.get("visibilityTimeoutS")), history=_visibility_history),
     # instrumented messages in flight on their last allowed receive, as a share of those in flight
-    Measure("near_dlq", "One receive from the DLQ", ASKS[3], "pct", "max", spans=True,
+    Measure("near_dlq", "One receive from the dead-letter queue", ASKS[3], "pct", "max", spans=True,
             live=lambda q, p: _near_now(q), history=lambda q, f, t, n, p: _span_gauge(q, "nearDlq", f, t, n, _near_now(q))),
     Measure("events", "Events matching the filter", ASKS[4], "count", "sum", ev={}),
     Measure("body_size", "Body size, average", ASKS[4], "bytes", "max", ev={"take": _key("sizeBytes"), "fold": "avg"}),
@@ -697,15 +697,17 @@ def p95_processing(data: dict, queue: str, from_: float, to: float) -> Optional[
     return p95_of(xs) if xs else None
 
 
-def queue_value(m: Measure, queue: str, data: dict, time: Optional[dict] = None) -> Optional[float]:
-    """A queue measure's figure for one queue now, from its figures; None when it has none (or m is an event measure)."""
+def queue_value(m: Measure, queue: str, data: dict, time: Optional[dict] = None,
+                p95: Optional[Callable[[], Optional[float]]] = None) -> Optional[float]:
+    """A queue measure's figure for one queue now, from its figures; None when it has none (or m is an event measure).
+    ``p95``: the queue's p95 processing time over ``time``, when the caller has it (else p95_processing)."""
     if not m.queue:
         return None
     q = _live(data, queue)
     if not q:
         return None
     t = time or preset("1h", data["now"])
-    return m.live(q, lambda: p95_processing(data, queue, t["from"], t["to"]))
+    return m.live(q, p95 or (lambda: p95_processing(data, queue, t["from"], t["to"])))
 
 
 def depth_missing(m: Measure, data: dict) -> bool:
@@ -849,9 +851,39 @@ def _finite_or(v: float, other: float) -> float:
     return v if math.isfinite(v) else other
 
 
-def series_for(m: Measure, filter_: str, group_by: Optional[str], time: dict, n: int, data: dict) -> list:
+def other_line(m: Measure, rest: list, n: int) -> dict:
+    """The lines past the top as one, as the hosted dashboard draws them (widgets.tsx): "Other (k)", each point the
+    sum of theirs (a measure whose figures add up, agg "sum") or the largest; ``now`` folded the same way."""
+    return {"name": f"Other ({len(rest)})", "now": _fold(m, [s["now"] for s in rest]),
+            "points": [_fold(m, [s["points"][i] for s in rest]) for i in range(n)], "others": len(rest)}
+
+
+def event_value(m: Measure, es: list, minutes: float) -> float:
+    """An event measure's figure over events ``es`` that its ``when`` already let through, ``minutes`` long: a count
+    (per minute for a rate) or what it takes from each, folded (series_for's figure for one line)."""
+    ev = m.ev or {}
+    take = ev.get("take")
+    if not take:
+        return len(es) / max(minutes, 1e-9) if m.unit == "rate" else len(es)
+    xs = [x for x in (take(e) for e in es) if x is not None]
+    if not xs:
+        return 0
+    if ev.get("fold") == "p95":
+        return p95_of(xs)
+    if ev.get("fold") == "max":
+        return max(xs)
+    return _total(xs) / len(xs)
+
+
+def series_for(m: Measure, filter_: str, group_by: Optional[str], time: dict, n: int, data: dict,
+               top: Optional[int] = None) -> list:
     """One measure as lines {name, points, now}: one per group value, or one for all of it. points: n buckets over
-    time; now: the figure over the whole range (a queue measure's figure now). Largest first."""
+    time; now: the figure over the whole range (a queue measure's figure now). Largest first.
+
+    ``top``: at most that many lines, then the rest as one (other_line, with ``others``: how many it holds), the
+    same as ``series_for(...)[:top] + [other_line(m, series_for(...)[top:], n)]`` but without working out each of
+    the rest's points: a group-by on a field with thousands of values (message_id) costs the events, not the values
+    times the buckets (QV-684). Not in measures.ts, which draws every line; the API caps them (dashboards_api)."""
     terms = parse(filter_)
     if depth_missing(m, data):
         return []
@@ -866,12 +898,13 @@ def series_for(m: Measure, filter_: str, group_by: Optional[str], time: dict, n:
                           lambda a, b, q=q: p95_processing(data, q, a, b)) if m.history else None
             per.append({"name": q, "now": now, "points": h if h is not None else [_finite_or(now, 0)] * n})
         if group_by == "queue":
-            return sorted(per, key=lambda s: -_finite_or(s["now"], 1e12))
+            per = sorted(per, key=lambda s: -_finite_or(s["now"], 1e12))
+            return per if top is None or len(per) <= top else per[:top] + [other_line(m, per[top:], n)]
         return [{"name": m.label, "now": _fold(m, [p["now"] for p in per]),
                  "points": [_fold(m, [p["points"][i] for p in per]) for i in range(n)]}]
     span = (time["to"] - time["from"]) / n
     ev = m.ev or {}
-    when, take = ev.get("when"), ev.get("take")
+    when = ev.get("when")
     rows = [e for e in data.get("events") or []
             if time["from"] <= e["ms"] < time["to"] and matches(e, terms) and (not when or when(e))]
     d = field_def(group_by) if _truthy(group_by) else None
@@ -889,25 +922,35 @@ def series_for(m: Measure, filter_: str, group_by: Optional[str], time: dict, n:
         by[m.label] = []
 
     def val(es: list, minutes: float) -> float:
-        if not take:
-            return len(es) / max(minutes, 1e-9) if m.unit == "rate" else len(es)
-        xs = [x for x in (take(e) for e in es) if x is not None]
-        if not xs:
-            return 0
-        if ev.get("fold") == "p95":
-            return p95_of(xs)
-        if ev.get("fold") == "max":
-            return max(xs)
-        return _total(xs) / len(xs)
+        return event_value(m, es, minutes)
 
+    def at(e) -> int:
+        return min(n - 1, math.floor((e["ms"] - time["from"]) / span))
+
+    # largest first; sorted() keeps first-seen order among equals, as Array.prototype.sort does
+    ranked = sorted(((name, es, val(es, (time["to"] - time["from"]) / 60_000)) for name, es in by.items()),
+                    key=lambda x: -x[2])
+    keep = ranked if top is None else ranked[:top]
     out = []
-    for name, es in by.items():
+    for name, es, now in keep:
         bucketed: list[list] = [[] for _ in range(n)]
         for e in es:
-            bucketed[min(n - 1, math.floor((e["ms"] - time["from"]) / span))].append(e)
-        out.append({"name": name, "now": val(es, (time["to"] - time["from"]) / 60_000),
-                    "points": [val(b, span / 60_000) for b in bucketed]})
-    return sorted(out, key=lambda s: -s["now"])
+            bucketed[at(e)].append(e)
+        out.append({"name": name, "now": now, "points": [val(b, span / 60_000) for b in bucketed]})
+    rest = ranked[len(keep):]
+    if rest:
+        # each of the rest's points folded over its non-empty buckets only: an empty bucket's figure is 0, which
+        # neither a sum nor _fold's max([0, ...]) changes, and the rest stay in order so the sum adds up the same
+        folded: list[list] = [[] for _ in range(n)]
+        for _, es, _ in rest:
+            mine: dict[int, list] = {}
+            for e in es:
+                mine.setdefault(at(e), []).append(e)
+            for i in sorted(mine):
+                folded[i].append(val(mine[i], span / 60_000))
+        out.append({"name": f"Other ({len(rest)})", "now": _fold(m, [x[2] for x in rest]),
+                    "points": [_fold(m, f) for f in folded], "others": len(rest)})
+    return out
 
 
 def event_buckets(filter_: str, time: dict, n: int, data: dict) -> list:
@@ -931,10 +974,15 @@ def events_for(filter_: str, time: dict, data: dict) -> list:
 TONE_WORD = {"good": "OK", "warning": "Warning", "critical": "Critical"}
 
 
-def queue_tone(queue: str, data: dict) -> Optional[str]:
-    """A queue's health, as its figures give it (the sidebar's dots show the same thing)."""
+def queue_tone(queue: str, data: dict, p95: Optional[Callable[[], Optional[float]]] = None) -> Optional[str]:
+    """A queue's health, as its figures give it (the sidebar's dots show the same thing). ``p95``: the queue's p95
+    processing time over the past hour, when the caller has it (else p95_processing); asked for only when the queue
+    has figures, as health() reads it only then."""
+    q = (data.get("queueLive") or {}).get(queue)
+    if not q or q.get("status") != "ok":
+        return None
     t = preset("1h", data["now"])
-    return health_of((data.get("queueLive") or {}).get(queue), p95_processing(data, queue, t["from"], t["to"]))
+    return health_of(q, p95() if p95 else p95_processing(data, queue, t["from"], t["to"]))
 
 
 def alert_of(w: dict, vars_: list, data: dict) -> Optional[dict]:

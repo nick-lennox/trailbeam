@@ -24,12 +24,14 @@ import java.util.function.Function;
  * ({@code null}, {@code void}). The wrapper hands it to Lambda as an {@code SQSBatchResponse}. It also reads
  * {@code TRAILBEAM_LAMBDA_REPORT_BATCH_ITEM_FAILURES}: set it to {@code false} when the event source mapping does
  * not report batch item failures, so Trailbeam ignores the list as Lambda does.
+ *
+ * <p>For a function subscribed to an SNS topic, use {@link TrailbeamSnsLambdaWrapper} in the same way.
  */
 public final class TrailbeamSqsLambdaWrapper implements RequestHandler<SQSEvent, SQSBatchResponse> {
   static final String HANDLER_VARIABLE = "TRAILBEAM_LAMBDA_HANDLER";
 
   private final LambdaRecorder recorder;
-  private final LambdaRecorder.Handler target;
+  private final LambdaRecorder.Handler<SQSEvent> target;
   private final boolean reportBatchItemFailures;
 
   /** Called by the Lambda runtime once per execution environment, at init: loads the handler named in the environment. */
@@ -40,7 +42,7 @@ public final class TrailbeamSqsLambdaWrapper implements RequestHandler<SQSEvent,
   TrailbeamSqsLambdaWrapper(Function<String, String> env) {
     start();
     this.recorder = new LambdaRecorder(env);
-    this.target = load(env.apply(HANDLER_VARIABLE));
+    this.target = load(env.apply(HANDLER_VARIABLE), SQSEvent.class, TrailbeamSqsLambdaWrapper.class);
     this.reportBatchItemFailures = !"false".equalsIgnoreCase(trim(env.apply("TRAILBEAM_LAMBDA_REPORT_BATCH_ITEM_FAILURES")));
   }
 
@@ -69,8 +71,11 @@ public final class TrailbeamSqsLambdaWrapper implements RequestHandler<SQSEvent,
 
   // -- the user's handler ------------------------------------------------------------------------
 
-  /** {@code com.example.Handler} or {@code com.example.Handler::method}. Fails the init with a plain message. */
-  static LambdaRecorder.Handler load(String spec) {
+  /**
+   * {@code com.example.Handler} or {@code com.example.Handler::method}, taking an {@code eventType} event. Fails the
+   * init with a plain message. {@code wrapper} is the wrapper class, which must not name itself.
+   */
+  static <E> LambdaRecorder.Handler<E> load(String spec, Class<E> eventType, Class<?> wrapper) {
     String s = trim(spec);
     if (s == null) {
       throw new IllegalStateException("trailbeam: set " + HANDLER_VARIABLE + " to your handler, such as "
@@ -84,10 +89,10 @@ public final class TrailbeamSqsLambdaWrapper implements RequestHandler<SQSEvent,
     try {
       ClassLoader cl = Thread.currentThread().getContextClassLoader();
       type = Class.forName(className, true, cl != null ? cl : TrailbeamSqsLambdaWrapper.class.getClassLoader());
-      if (type == TrailbeamSqsLambdaWrapper.class) {
+      if (type == wrapper) {
         throw new IllegalStateException("trailbeam: " + HANDLER_VARIABLE + " names the wrapper itself; set it to your own handler");
       }
-      instance = Modifier.isStatic(methodModifiers(type, methodName)) ? null : type.getDeclaredConstructor().newInstance();
+      instance = Modifier.isStatic(methodModifiers(type, methodName, eventType)) ? null : type.getDeclaredConstructor().newInstance();
     } catch (ClassNotFoundException e) {
       throw new IllegalStateException("trailbeam: " + HANDLER_VARIABLE + " names class " + className + ", which is not on the classpath", e);
     } catch (InvocationTargetException e) {
@@ -101,7 +106,7 @@ public final class TrailbeamSqsLambdaWrapper implements RequestHandler<SQSEvent,
       RequestHandler<Object, Object> h = (RequestHandler<Object, Object>) instance;
       return h::handleRequest;
     }
-    Method m = method(type, methodName == null ? "handleRequest" : methodName);
+    Method m = method(type, methodName == null ? "handleRequest" : methodName, eventType);
     final Object target = instance;
     final boolean withContext = m.getParameterCount() == 2;
     return (event, context) -> {
@@ -113,38 +118,39 @@ public final class TrailbeamSqsLambdaWrapper implements RequestHandler<SQSEvent,
     };
   }
 
-  private static int methodModifiers(Class<?> type, String methodName) {
+  private static int methodModifiers(Class<?> type, String methodName, Class<?> eventType) {
     if (methodName == null) {
       return 0;
     }
     try {
-      return method(type, methodName).getModifiers();
+      return method(type, methodName, eventType).getModifiers();
     } catch (IllegalStateException e) {
       return 0; // reported with the right message below
     }
   }
 
-  /** The public method {@code name(SQSEvent, Context)}, else {@code name(SQSEvent)}. */
-  private static Method method(Class<?> type, String name) {
+  /** The public method {@code name(<eventType>, Context)}, else {@code name(<eventType>)}. */
+  private static Method method(Class<?> type, String name, Class<?> eventType) {
     Method oneArg = null;
     for (Method m : type.getMethods()) {
       if (!m.getName().equals(name) || m.isBridge()) {
         continue;
       }
       Class<?>[] p = m.getParameterTypes();
-      if (p.length == 2 && p[0].isAssignableFrom(SQSEvent.class) && p[1].isAssignableFrom(Context.class)
+      if (p.length == 2 && p[0].isAssignableFrom(eventType) && p[1].isAssignableFrom(Context.class)
           && p[0] != Object.class) {
         return m;
       }
-      if (p.length == 1 && p[0].isAssignableFrom(SQSEvent.class) && p[0] != Object.class) {
+      if (p.length == 1 && p[0].isAssignableFrom(eventType) && p[0] != Object.class) {
         oneArg = m;
       }
     }
     if (oneArg != null) {
       return oneArg;
     }
+    String e = eventType.getSimpleName();
     throw new IllegalStateException("trailbeam: " + type.getName() + " has no public method " + name
-        + "(SQSEvent, Context) or " + name + "(SQSEvent) (" + HANDLER_VARIABLE + ")");
+        + "(" + e + ", Context) or " + name + "(" + e + ") (" + HANDLER_VARIABLE + ")");
   }
 
   // -- the response ------------------------------------------------------------------------------

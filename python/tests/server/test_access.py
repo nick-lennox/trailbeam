@@ -105,8 +105,10 @@ def serve(store):
         httpd = make_server(store, "127.0.0.1", 0, ui_dir=None, auth=auth.Auth(token) if token else None, **kw)
         app = httpd.app
         app.access.state.ttl_s = ttl_s
-        app.signin.hasher = QUICK
-        app.tokens.touch_inline = True
+        if app.signin is not None:
+            app.signin.hasher = QUICK
+        if app.tokens is not None:
+            app.tokens.touch_inline = True
         threading.Thread(target=httpd.serve_forever, daemon=True).start()
         started.append(httpd)
         return f"http://127.0.0.1:{httpd.server_address[1]}", app
@@ -325,6 +327,11 @@ def test_every_level_before_an_admin_exists(store):
             assert acc.check(H(bearer(mtok)), level).ok is (shared is None)
         assert acc.check(H(bearer(SHARED)), ADMIN).message == access.NO_ADMIN_YET
         assert acc.check(H(), INGEST).ok is (shared is None)
+        # with the token set, a caller without it is told only that, not why ADMIN would be refused (QV-790)
+        for h in (H(), H(bearer("nope")), H(bearer(mtok))):
+            d = acc.check(h, ADMIN)
+            assert not d.ok and (d.status, d.message) == ((401, access.NEEDS_SHARED) if shared
+                                                           else (403, access.NO_ADMIN_YET))
 
 
 def test_ingest_closes_when_the_first_ingest_token_exists_and_a_revoked_one_keeps_it_closed(store):
@@ -395,8 +402,64 @@ def test_without_users_or_tokens_nothing_changes(serve):
     assert call(url, "/api/messages")[0] == 200 and call(url, "/")[0] == 200 and call(url, "/metrics")[0] == 200
     h = json.loads(call(url, "/api/health")[2])
     assert h["config"]["auth"] == "off" and h["config"]["ingest_auth"] == "open"
-    assert json.loads(call(url, "/api/me")[2]) == {"auth": "off", "via": "none", "user": None, "sign_out": False}
+    assert json.loads(call(url, "/api/me")[2]) == {"auth": "off", "via": "none", "user": None, "sign_out": False,
+                                                        "features": {"dashboards": False, "alerts": False,
+                                                                     "accounts": True}}
     assert call(url, "/login")[0] == 404
+
+
+def test_me_says_which_off_by_default_parts_are_on(serve, monkeypatch):
+    # the UI shows Dashboards and Alerts from this, instead of asking their routes for a 404 on every page (QV-766)
+    monkeypatch.setenv("TRAILBEAM_DASHBOARDS", "1")
+    monkeypatch.setenv("TRAILBEAM_ALERT_CHECK", "on")
+    url, _ = serve()
+    assert json.loads(call(url, "/api/me")[2])["features"] == {"dashboards": True, "alerts": True, "accounts": True}
+
+
+def test_with_accounts_off_the_token_server_says_how_to_turn_them_on(serve):
+    # the README team install: TRAILBEAM_TOKEN, users and roles off. /people must not advise a users create that
+    # refuses without --accounts and makes an admin the server ignores (QV-767)
+    url, _ = serve(SHARED, accounts=None)
+    me = json.loads(call(url, "/api/me", headers=bearer(SHARED))[2])
+    assert (me["auth"], me["via"], me["user"], me["features"]["accounts"]) == ("token", "shared_token", None, False)
+    status, _, body = call(url, "/api/users", headers=bearer(SHARED))
+    assert status == 403 and json.loads(body)["error"] == access.ACCOUNTS_OFF
+    assert "TRAILBEAM_ACCOUNTS=1" in access.ACCOUNTS_OFF and "users create --accounts" in access.ACCOUNTS_OFF
+
+
+def test_with_accounts_off_the_person_routes_say_so_and_an_earlier_admin_is_not_doubled(serve, store):
+    # an admin made with users and roles on is kept when the server starts with them off: /api/users must not
+    # send the caller to create "the first admin" again, and /api/me/tokens must not say the store has no
+    # accounts (it said 404 "it is not SQLite or Postgres"), but that they are off: the contract's 403 (QV-791)
+    Accounts(store).create_user("a@example.com", "A", "admin", QUICK.hash("pw-long-enough"), NOW)
+    url, _ = serve(SHARED, accounts=None)
+    assert "first admin" not in access.ACCOUNTS_OFF and "no admin yet" in access.ACCOUNTS_OFF
+    status, _, body = call(url, "/api/users", headers=bearer(SHARED))
+    assert status == 403 and json.loads(body)["error"] == access.ACCOUNTS_OFF
+    for method, path in (("GET", "/api/me/tokens"), ("GET", "/api/me/passkeys"), ("DELETE", "/api/me/tokens/1")):
+        status, _, body = call(url, path, method=method, headers=bearer(SHARED))
+        assert status == 403 and json.loads(body)["error"] == access.SWITCHED_OFF, (method, path)
+        assert "TRAILBEAM_ACCOUNTS=1" in access.SWITCHED_OFF and "SQLite" not in access.SWITCHED_OFF
+
+
+@pytest.mark.parametrize("accounts", ["auto", None])
+def test_with_the_token_and_no_admin_admin_routes_say_nothing_of_the_setup_without_the_token(serve, accounts):
+    # 0.4.0 answered 401 on every path but /api/ready and /api/health without the token. The no-admin sentences
+    # (accounts on or off, the CLI to run) are for a caller who has it (QV-790)
+    url, _ = serve(SHARED, accounts=accounts)
+    told = access.NO_ADMIN_YET if accounts else access.ACCOUNTS_OFF
+    for h in ({}, bearer("nope"), key("nope")):
+        for path in ("/api/users", "/api/tokens/ingest"):
+            status, headers, body = call(url, path, headers=h)
+            assert status == 401 and json.loads(body)["error"] == access.NEEDS_SHARED, (path, h)
+            assert headers["WWW-Authenticate"] == 'Bearer realm="trailbeam"'
+        status, _, body = call(url, "/people", headers=h)
+        assert status == 401 and told.encode() not in body and b"TRAILBEAM_ACCOUNTS" not in body
+        assert b"Welcome back." in body  # the token login page
+    status, _, body = call(url, "/api/users", headers=bearer(SHARED))
+    assert status == 403 and json.loads(body)["error"] == told
+    status, _, body = call(url, "/people", headers=bearer(SHARED))
+    assert status == 403 and b"users create --accounts" in body
 
 
 def test_ingest_tokens_over_http_in_both_headers(serve):
@@ -463,7 +526,9 @@ def test_people_sign_in_and_out_and_personal_tokens_carry_their_role(serve):
     assert call(url, "/tenants", headers={"Cookie": cookie})[0] == 200
     me = json.loads(call(url, "/api/me", headers={"Cookie": cookie})[2])
     assert me == {"auth": "accounts", "via": "session",
-                  "user": {"id": ana, "email": "ana@example.com", "name": "Ana", "role": "member"}, "sign_out": True}
+                  "user": {"id": ana, "email": "ana@example.com", "name": "Ana", "role": "member"}, "sign_out": True,
+                  "features": {"dashboards": False, "alerts": False, "accounts": True},
+                  "sign_in": {"password": True, "identities": []}}
     full = json.loads(call(url, "/api/health", headers={"Cookie": cookie})[2])
     assert full["config"]["auth"] == "accounts"
     # a session never sends spans
@@ -569,7 +634,7 @@ def test_disabling_or_removing_someone_stops_their_session_and_tokens(serve):
 
 # Every GET the server answers, API and pages, with what it answers once an admin exists and the request carries
 # nothing. A route added to the server without a level here fails test_every_route_has_a_level.
-PAGES = ["/", "/message?id=m-1", "/duplicates", "/stuck", "/tenants", "/people", "/tokens", "/ui/app.js", "/no-such-page",
+PAGES = ["/", "/message?id=m-1", "/duplicates", "/stuck", "/tenants", "/people", "/tokens", "/account", "/ui/app.js", "/no-such-page",
          "/metrics"]
 
 
@@ -607,8 +672,11 @@ def test_every_route_has_a_level():
         ("GET", "/api/ready"): OPEN, ("GET", "/api/health"): OPEN, ("GET", "/login"): OPEN,
         ("POST", "/login"): OPEN, ("GET", "/logout"): OPEN, ("GET", "/setup"): OPEN, ("POST", "/setup"): OPEN,
         ("GET", "/login/oidc"): OPEN, ("GET", "/login/oidc/callback"): OPEN,
+        ("POST", "/login/passkey/options"): OPEN, ("POST", "/login/passkey"): OPEN,
+        ("GET", "/login/github"): OPEN, ("GET", "/login/github/callback"): OPEN,
         ("POST", "/v1/traces"): INGEST, ("GET", "/metrics"): METRICS,
-        ("GET", "/set-password"): OPEN, ("POST", "/set-password"): OPEN, ("GET", "/people"): ADMIN, ("GET", "/tokens"): MEMBER}
+        ("GET", "/set-password"): OPEN, ("POST", "/set-password"): OPEN, ("GET", "/people"): ADMIN, ("GET", "/tokens"): MEMBER,
+        ("GET", "/account"): MEMBER}
     for p in _api_paths() + PAGES:
         p = p.split("?")[0]
         assert access.level_of("GET", p) == ROUTES_EXPECTED.get(p, MEMBER), p
@@ -616,9 +684,12 @@ def test_every_route_has_a_level():
     assert {(m, t): lvl for m, t, lvl, _ in access.API_ROUTES} == {
         ("GET", "/api/users"): ADMIN, ("POST", "/api/users"): ADMIN, ("PATCH", "/api/users/{id}"): ADMIN,
         ("DELETE", "/api/users/{id}"): ADMIN, ("POST", "/api/users/{id}/link"): ADMIN,
+        ("GET", "/api/users/{id}/passkeys"): ADMIN, ("DELETE", "/api/users/{id}/passkeys"): ADMIN,
         ("GET", "/api/tokens/ingest"): ADMIN, ("POST", "/api/tokens/ingest"): ADMIN,
         ("DELETE", "/api/tokens/ingest/{id}"): ADMIN, ("GET", "/api/me/tokens"): MEMBER,
-        ("POST", "/api/me/tokens"): MEMBER, ("DELETE", "/api/me/tokens/{id}"): MEMBER}
+        ("POST", "/api/me/tokens"): MEMBER, ("DELETE", "/api/me/tokens/{id}"): MEMBER,
+        ("GET", "/api/me/passkeys"): MEMBER, ("POST", "/api/me/passkeys/options"): MEMBER,
+        ("POST", "/api/me/passkeys"): MEMBER, ("DELETE", "/api/me/passkeys/{id}"): MEMBER}
     assert access.level_of("PATCH", "/api/users/12") == ADMIN
     assert access.level_of("DELETE", "/api/users/12/x") == MEMBER  # no route: a 404, not an admin check
     assert access.api_route("DELETE", "/api/users/0") is None and access.api_route("GET", "/api/users/1") is None
@@ -669,6 +740,16 @@ def test_while_the_store_cant_say_who_it_is_nobody_gets_in(serve, monkeypatch, s
 def app_version():
     from trailbeam.server import __version__
     return __version__
+
+
+def test_the_no_admin_log_line_advises_users_create_with_accounts():
+    """users create refuses without --accounts unless TRAILBEAM_ACCOUNTS=1 is in its own environment, which a
+    server started with the flag doesn't give it: both commands in the line carry the flag (QV-803)."""
+    import re
+
+    commands = re.findall(r"trailbeam users create(?: \S+)?", first_admin.NO_ADMIN)
+    assert len(commands) == 2
+    assert all(c == "trailbeam users create --accounts" for c in commands)
 
 
 def test_start_up_says_what_the_shared_token_and_ingest_open_now(serve):

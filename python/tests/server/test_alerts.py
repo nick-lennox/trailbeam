@@ -32,7 +32,7 @@ def test_tone(c):
 @pytest.mark.parametrize("c", F["diff"], ids=lambda c: c["name"])
 def test_diff(c):
     prev, now = copy.deepcopy(c["prev"]), copy.deepcopy(c["now"])
-    assert alerts.diff(prev, now, c["at"]) == c["expected"]
+    assert alerts.diff(prev, now, c["at"], c["present"]) == c["expected"]
     assert prev == c["prev"] and now == c["now"], "diff() changes neither input"
 
 
@@ -46,10 +46,8 @@ def test_same_cause(c):
     assert alerts.same_cause(c["rule"], c["group"]) is c["expected"]
 
 
-def test_walk():
-    """A quiet rule (2 h) through a day of checks every 30 min: quiet at first, fires on a message after 2 h quiet,
-    resolves 2 h after the last one, fires again."""
-    w = F["walk"]
+def _walk(w):
+    """The walk's checks, memory and stored state carried from check to check as the scheduled check carries them."""
     memory = {"seen": None, "lastNewAt": None, "wasMuted": False}
     state: list = []
     prev_at = None
@@ -58,22 +56,60 @@ def test_walk():
         rd = {"groups": [{**w["group"], "count": len(c["causeOf"])}], "causeOf": c["causeOf"], "capped": False}
         prev = next((s for s in state if s["widgetId"] == w["rule"]["id"]), None)
         got = alerts.check_cause_rule(w["rule"], memory, prev, rd, c["at"], prev_at)
-        d = alerts.diff(state, [got["observed"]], c["at"])
+        d = alerts.diff(state, [got["observed"]], c["at"], [f"rule/{w['rule']['id']}"])
         out.append({"at": c["at"], "tone": got["observed"]["tone"], "newCount": got["observed"]["rule"]["newCount"],
                     "changes": [x["kind"] for x in d["changes"]]})
         memory, state, prev_at = got["memory"], d["next"], c["at"]
     assert out == w["expected"]
-    sent = [(i, k) for i, x in enumerate(out) for k in x["changes"]]
-    assert sent == [(9, "fired"), (13, "resolved"), (20, "fired")]
+    return [(i, k) for i, x in enumerate(out) for k in x["changes"]]
+
+
+def test_walk():
+    """A quiet rule (2 h) through a day of checks every 30 min: quiet at first, fires on a message after 2 h quiet,
+    resolves 2 h after the last one, fires again."""
+    assert _walk(F["walk"]) == [(9, "fired"), (13, "resolved"), (20, "fired")]
+
+
+def test_every_walk():
+    """An "every" rule sends at each check that finds new messages, also while already firing (QV-659)."""
+    assert _walk(F["everyWalk"]) == [(1, "fired"), (2, "fired"), (3, "fired"), (4, "resolved"), (6, "fired"),
+                                     (7, "resolved")]
 
 
 def test_the_cases_cover_every_change_and_mode():
     kinds = {x["kind"] for c in F["diff"] for x in c["expected"]["changes"]}
     assert kinds == {"fired", "changed", "resolved"}
+    again = [c for c in F["diff"] if any(x["kind"] == "fired" and x["from"] == "critical" for x in c["expected"]["changes"])]
+    assert [c["name"] for c in again] == ["every: new messages while already firing: fired again, since kept"]
+    assert any(x["alert"].get("noLongerChecked") for c in F["diff"] for x in c["expected"]["changes"])
+    assert any(not c["now"] and c["expected"]["next"] for c in F["diff"]), "a rule with no figure kept"
     assert {c["rule"]["mode"] for c in F["causeRule"]} == {"quiet", "every"}
     assert {c["expected"] for c in F["toneOf"]} == {None, "good", "warning", "critical"}
     assert any(c["expected"]["muted"] for c in F["causeRule"])
     assert any(c["expected"]["seenAs"] is None for c in F["causeRule"])
+
+
+@pytest.mark.parametrize("value, rule, want", [
+    (5, {"warn": float("nan"), "crit": 10}, "good"),
+    (11, {"warn": float("nan"), "crit": 10}, "critical"),
+    (5, {"crit": float("nan")}, None),
+    (5, {"warn": float("inf")}, None),
+    (-1, {"crit": float("-inf"), "below": True}, None),
+    (float("nan"), {"warn": 5}, "good"),
+])
+def test_tone_with_limits_json_cannot_carry(value, rule, want):
+    """NaN and infinities set no limit, as null does (QV-661); they can't be in alerts-parity.json, which the app reads."""
+    assert alerts.tone_of(value, rule) == want
+
+
+@pytest.mark.parametrize("v, want", [(0, True), (-2.5, True), (10, True), (None, False), (float("nan"), False),
+                                     (float("inf"), False), ("5", False), (True, False), (False, False), ([], False)])
+def test_is_limit(v, want):
+    assert alerts.is_limit(v) is want
+
+
+def test_a_rule_that_is_not_an_object_sets_no_limit():
+    assert alerts.tone_of(5, "warn") is None and alerts.tone_of(5, [5]) is None and not alerts.has_limit(5)
 
 
 @pytest.mark.parametrize("rule, tone, want", [
@@ -82,6 +118,8 @@ def test_the_cases_cover_every_change_and_mode():
     ({"warn": 5, "crit": 10}, "good", {"below": False, "limit": 5}),
     ({"crit": 10}, "good", {"below": False, "limit": 10}),
     ({"warn": 3, "below": True}, "warning", {"below": True, "limit": 3}),
+    ({"warn": None, "crit": 10}, "good", {"below": False, "limit": 10}),
+    ({"warn": float("nan"), "crit": 10}, "good", {"below": False, "limit": 10}),
 ])
 def test_limit_of(rule, tone, want):
     """The limit alertOf names in a message (measures.ts): crit when critical or with no warn limit, else warn."""

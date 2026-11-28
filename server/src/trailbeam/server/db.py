@@ -37,7 +37,7 @@ from typing import Callable, Iterable, Iterator, Optional
 from . import body_table, eventbridge, migrations, purge, queues, rollup, s3, sns, summary_table
 from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split
 from .otlp import AMQP_KINDS, RECORD_FIELDS
-from .store import (MAX_CANCELS, SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, PurgeStep, Store, StoreFull,
+from .store import (MAX_CANCELS, next_seq, SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, PurgeStep, Store, StoreFull,
                     StuckCandidate, TenantActivity, WriterBusy)
 
 # The body and the attributes that describe it (contract 15.2). trailbeam.body.capture_status is kept:
@@ -60,11 +60,11 @@ GATED_ATTRIBUTES = BODY_ATTRIBUTES + (s3.OBJECT_KEY,)
 # spans_unjoined_hash settle spans with no receive yet. A settle span is joined before its row is inserted, so
 # one that finds its receive never has an entry in spans_unjoined_hash (QV-78: a page fewer per span).
 # A PurgeQueue call SQS accepted on the message's queue that started after its newest step ended (contract
-# section 18, purge.classify): the message is purged, not stuck. spans_kind_time holds the few purge rows; a purge
-# that started after last_ns also ended after it, so the time range narrows the scan. ``s``: the messages row.
-_PURGED_SQL = """SELECT 1 FROM spans p INDEXED BY spans_kind_time
-   WHERE p.kind = 'purge' AND p.time_ns > s.last_ns AND p.start_ns > s.last_ns
-     AND p.result = 'ok' AND p.queue = s.current_queue"""
+# section 18, purge.classify): the message is purged, not stuck. The purges are few (one per call), so they are read
+# first and matched by queue key in Python (purge.stuck_starts: a purge of "orders" in another account or region is
+# of another queue, QV-725); the parameter is their JSON [[queue key, latest start], ...]. ``s``: the messages row.
+_PURGED_SQL = """SELECT 1 FROM json_each(?) pg
+   WHERE json_extract(pg.value, '$[0]') = s.current_key AND json_extract(pg.value, '$[1]') > s.last_ns"""
 SETTLE_JOIN_SQL = """SELECT row, message_id FROM spans INDEXED BY spans_receive_hash
    WHERE kind = 'receive' AND receipt_hmac = ? AND key_id = ?
    ORDER BY (time_ns <= ?) DESC,
@@ -383,7 +383,7 @@ class SqliteStore(Store):
             # an exporter's retry carries the same body: put finds the row the first copy wrote
             values = [r.get(f) for f in RECORD_FIELDS] + [
                 body_table.attributes_json(attrs), mid, mid_source, receive_row, dropped,
-                None if body is None else body_table.put(c, own, body)]
+                None if body is None else body_table.put(c, own, body), next_seq()]
             cur = c.execute(_INSERT_SQL, values)
             if cur.rowcount == 0:
                 dupes += 1
@@ -394,6 +394,9 @@ class SqliteStore(Store):
                 steps[k] = steps.get(k, 0) + 1
             moves.append((cur.lastrowid, None, mid))
             if kind == "receive":
+                s3_row = migrations.s3_receive(cur.lastrowid, attrs)
+                if s3_row is not None:
+                    c.execute(migrations.S3_RECEIVE_SQL, s3_row)
                 j0 = time.perf_counter()
                 moves.extend((row, was, mid) for row, was in self._join_receive(cur.lastrowid, r))
                 join_s = time.perf_counter() - j0
@@ -601,7 +604,7 @@ class SqliteStore(Store):
     # spans_kind_time and sort every row of the window. The counts read spans_kind_time, which covers them when
     # no queue or service is given (no table read), one range per kind.
     _STEP_COLS = ("time_ns, start_ns, trace_id, span_id, kind, mid, queue, service_name, service_version, result, "
-                  "error_code, outcome, error_type, receive_count, visibility_timeout")
+                  "error_code, outcome, error_type, receive_count, visibility_timeout, queue_url")
 
     @staticmethod
     def _step_where(queue, service, kinds) -> tuple[str, list]:
@@ -624,6 +627,21 @@ class SqliteStore(Store):
                           f"WHERE time_ns >= ? AND time_ns < ?{where} "
                           "ORDER BY time_ns DESC, trace_id DESC, span_id DESC LIMIT ?",
                           (from_ns, to_ns, *p, limit))
+
+    def trace_messages(self, trace_id: str, from_ns: int, to_ns: int, limit: int) -> list[tuple[str, int]]:
+        # a range of spans_identity (time_ns, trace_id, span_id): the trace test reads the index, the table only
+        # for a match's mid
+        rows = self.query("SELECT mid, MAX(time_ns) AS last_ns FROM spans INDEXED BY spans_identity "
+                          "WHERE time_ns >= ? AND time_ns < ? AND trace_id = ? AND mid IS NOT NULL "
+                          "GROUP BY mid ORDER BY last_ns DESC, mid LIMIT ?", (from_ns, to_ns, trace_id, limit))
+        return [(r["mid"], r["last_ns"]) for r in rows]
+
+    def service_activity(self, from_ns: int, to_ns: int) -> list[tuple]:
+        # a range of spans_identity; with MAX(), SQLite takes service_version from the row with the newest time_ns
+        rows = self.query("SELECT COALESCE(service_name, '') AS service, COUNT(*) AS n, MAX(time_ns) AS last_ns, "
+                          "service_version FROM spans INDEXED BY spans_identity "
+                          "WHERE time_ns >= ? AND time_ns < ? GROUP BY 1", (from_ns, to_ns))
+        return [(r["service"], r["n"], r["last_ns"], r["service_version"]) for r in rows]
 
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:
@@ -651,7 +669,7 @@ class SqliteStore(Store):
 
     def stuck_messages(self, cutoff_ns: int, limit: int, queue: Optional[str] = None, *,
                        from_ns: Optional[int] = None, after: Optional[tuple] = None,
-                       version: Optional[str] = None) -> list[StuckCandidate]:
+                       version: Optional[str] = None, keys: Optional[Iterable[str]] = None) -> list[StuckCandidate]:
         where, p = "", [cutoff_ns]
         if from_ns is not None:
             where += " AND s.stuck_first_ns >= ?"
@@ -662,17 +680,26 @@ class SqliteStore(Store):
         if queue:
             where += " AND EXISTS (SELECT 1 FROM json_each(s.queues_json) WHERE value = ?)"
             p.append(queue)
+        if keys is not None:
+            where += " AND s.current_key IN (SELECT value FROM json_each(?))"
+            p.append(json.dumps(sorted(set(keys))))
         if version:
             where += self._BY_VERSION
             p.append(version)
+        starts = purge.stuck_starts(self, queue or None)
+        if starts:
+            where += f" AND NOT EXISTS ({_PURGED_SQL})"
+            p.append(json.dumps(starts))
         rows = self.query(
             f"""SELECT s.mid, s.stuck_first_ns, s.stuck_sqs_clock FROM messages s INDEXED BY messages_stuck
                 WHERE s.stuck_open AND s.stuck_first_ns IS NOT NULL AND s.stuck_first_ns < ?{where}
-                AND NOT EXISTS ({_PURGED_SQL})
                 ORDER BY s.stuck_first_ns, s.mid LIMIT ?""", tuple(p) + (limit,))
         return [StuckCandidate(r["mid"], r["stuck_first_ns"], bool(r["stuck_sqs_clock"])) for r in rows]
 
-    def purges(self, queues: Iterable[str]) -> list[sqlite3.Row]:
+    def purges(self, queues: Optional[Iterable[str]]) -> list[sqlite3.Row]:
+        if queues is None:
+            return self.query(f"SELECT {', '.join(purge.COLUMNS)} FROM spans INDEXED BY spans_kind_time "
+                              "WHERE kind = 'purge' ORDER BY time_ns, row")
         queues = sorted(set(queues))
         if not queues:
             return []
@@ -756,7 +783,7 @@ class SqliteStore(Store):
                 out[r["row"]] = {"row": r["row"], "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"]}
         return sorted(out.values(), key=lambda r: (r["time_ns"], r["row"]))[:eventbridge.MAX_REACHED]
 
-    # S3 uploads (contract section 27), by the partial indexes of migrations.S3_INDEXES.
+    # S3 uploads (contract section 27): uploads by migrations.S3_UPLOAD_INDEX, receives by s3_receives.
     def s3_uploads(self, bucket, object_key, from_ns, to_ns) -> list[sqlite3.Row]:
         cols = ", ".join(s3.COLUMNS)
         return self.query(f"SELECT {cols} FROM spans INDEXED BY spans_s3_upload WHERE kind = 's3_upload' "
@@ -765,17 +792,17 @@ class SqliteStore(Store):
 
     def s3_receivers(self, bucket, object_key, from_ms, to_ms) -> list[dict]:
         out = []
-        # By bucket and event time on the index; the key is URL-encoded in the attributes, so it is compared decoded.
-        for r in self.query(f"SELECT row, mid, queue, time_ns, attributes FROM spans INDEXED BY spans_receive_s3 "
-                            f"WHERE kind = 'receive' AND {migrations.S3_KEY} IS NOT NULL AND {migrations.S3_BUCKET} = ? "
-                            f"AND {migrations.S3_TIME} >= ? AND {migrations.S3_TIME} <= ? ORDER BY time_ns, row LIMIT ?",
-                            (bucket, from_ms, to_ms, 20 * s3.MAX_REACHED)):
+        # By bucket, decoded key and event time on s3_receives (migrations.S3_RECEIVES), then each span's notification.
+        for r in self.query("SELECT s.row, s.mid, s.queue, s.time_ns, s.attributes FROM s3_receives k "
+                            "JOIN spans s ON s.row = k.row WHERE k.bucket = ? AND k.object_key = ? "
+                            "AND k.event_time_ms >= ? AND k.event_time_ms <= ? AND s.mid IS NOT NULL "
+                            "ORDER BY s.time_ns, s.row LIMIT ?", (bucket, object_key, from_ms, to_ms, s3.MAX_REACHED)):
             n = s3.notification(r)
-            if r["mid"] is not None and n is not None and n.bucket == bucket and n.key == object_key:
+            if n is not None and n.bucket == bucket and n.key == object_key:
                 out.append({"row": r["row"], "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"],
                             "event_time_ms": n.event_time_ms, "operation": n.operation, "etag": n.etag,
                             "version_id": n.version_id})
-        return out[:s3.MAX_REACHED]
+        return out
 
     def sent_messages(self, message_ids) -> set:
         mids = sorted(set(message_ids))
@@ -1006,7 +1033,7 @@ class _Export:
         self.started = self.ended = 0.0  # perf_counter: when its group's write began, and ended
 
 
-_INSERT_COLUMNS = RECORD_FIELDS + ["attributes", "mid", "mid_source", "receive_row", "body_dropped", "body_id"]
+_INSERT_COLUMNS = RECORD_FIELDS + ["attributes", "mid", "mid_source", "receive_row", "body_dropped", "body_id", "seq"]
 _INSERT_SQL = f"INSERT OR IGNORE INTO spans ({', '.join(_INSERT_COLUMNS)}) VALUES ({', '.join('?' * len(_INSERT_COLUMNS))})"
 
 AUTO_VACUUM_INCREMENTAL = 2  # PRAGMA auto_vacuum

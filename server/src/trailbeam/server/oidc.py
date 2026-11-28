@@ -75,6 +75,7 @@ from typing import Callable, NamedTuple, Optional
 
 from .accounts import ROLES, AccountError, SsoRefused
 from .cookies import cookie
+from .logo import ICON_LINK
 
 log = logging.getLogger("trailbeam.server")
 
@@ -109,6 +110,35 @@ class OidcError(Exception):
         self.message = message
         self.detail = detail or message
         self.status = status
+
+
+class Redirected(Exception):
+    """A provider endpoint answered with a redirect, which the sign-in doesn't follow (see ``urlopen``)."""
+
+    def __init__(self, code: int, location: str):
+        super().__init__(f"HTTP {code} redirect to {location[:300]!r}, not followed")
+
+
+class _NoRedirects(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()
+        raise Redirected(code, newurl)
+
+    # Python 3.10's handler has no 308 method, so a 308 would come back as a plain HTTPError (3.11 added it)
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
+
+_OPENER = urllib.request.build_opener(_NoRedirects)
+
+
+def urlopen(req: urllib.request.Request, timeout: float):
+    """``urllib.request.urlopen`` that never follows a redirect: a 3xx raises Redirected. urllib's own handler copies
+    every header but Content-Length and Content-Type onto the new request, whatever its host or scheme, so a redirect
+    would send the access token (``Authorization: Bearer``) or the client secret (``Authorization: Basic``, which it
+    keeps when it turns a POST into a GET on a 301/302/303) to the host it names. None of the endpoints that sign-in
+    calls (discovery, token, userinfo, GitHub's OAuth and REST API) is meant to redirect, so a redirect refuses the
+    sign-in. (The JWKS keys are fetched by PyJWT, with no credentials.)"""
+    return _OPENER.open(req, timeout=timeout)
 
 
 def _is_loopback(host: Optional[str]) -> bool:
@@ -358,8 +388,11 @@ class Provider:
     def _get_json(self, url: str, headers: Optional[dict] = None, data: Optional[bytes] = None) -> dict:
         req = urllib.request.Request(url, data=data, headers={"Accept": "application/json", **(headers or {})})
         try:
-            with urllib.request.urlopen(req, timeout=self.timeout_s) as r:  # noqa: S310 - URLs checked by check_url
+            with urlopen(req, timeout=self.timeout_s) as r:
                 body = r.read(MAX_RESPONSE + 1)
+        except Redirected as e:
+            raise OidcError("The identity provider sent an answer this server can't read.", f"{url}: {e}", 502) \
+                from None
         except urllib.error.HTTPError as e:
             text = e.read(2000).decode("utf-8", "replace")
             raise OidcError("The identity provider refused the sign-in. Try again, or ask your administrator.",
@@ -593,7 +626,7 @@ def continue_page(next_path: str) -> tuple[int, dict, bytes]:
 
     n = escape(next_path, quote=True)
     html = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-            f"<meta http-equiv=\"refresh\" content=\"0;url={n}\"><title>Signed in - Trailbeam</title></head>"
+            f"<meta http-equiv=\"refresh\" content=\"0;url={n}\">{ICON_LINK}<title>Signed in - Trailbeam</title></head>"
             f"<body><p>Signed in. <a href=\"{n}\">Continue</a></p></body></html>")
     return 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
                  "Referrer-Policy": "no-referrer"}, html.encode()

@@ -12,12 +12,56 @@ QV-149, section 7). The routes and their levels are ``access.API_ROUTES``; contr
 - **Your personal API tokens** (``/api/me/tokens``, anyone signed in): list, create, revoke your own. They need a
   person: the shared token, or a server with no admin yet, gets 403.
 
+**A token can't make a token** (QV-759): ``POST /api/me/tokens`` with a personal API token is 403 (``reason``
+``needs_a_session``). Otherwise a short-lived CI token could create one that never expires, and that one would
+keep working after the first is revoked or expires: the passkey problem of QV-695 again. A browser session can,
+and so can a sign-in through the proxy, which is a browser too and has no other way to get a token; listing and
+revoking your tokens still work with a token.
+
 **Invite and reset links** are ``/set-password#code=<code>``: ``CODE_BYTES`` random bytes, only the SHA-256 kept
 (``setup_codes``, kind ``invite`` or ``reset``, naming the person), in the URL fragment so request logs never see
 it. Invites last ``INVITE_MS`` (7 days), resets ``RESET_MS`` (24 hours). A new link replaces the person's earlier
 one. Using it sets the password, ends the person's sessions and uses the code up, in one transaction
 (accounts.use_user_code), and signs them in. Until it is used, a link is as good as that person's password: the
 admin who made it passes it on privately.
+
+**Invites by email** (QV-587): with a mail server set up (mail.py, TRAILBEAM_SMTP_HOST), ``POST /api/users`` and
+``POST /api/users/{id}/link`` also email the link to the person, unless the body says ``"send_email": false``.
+The answer's ``email`` says whether it was sent. Once it is, ``link`` has no ``url``: only the person gets it. When
+sending fails, the person or link is still made, ``email.error`` says why, and ``link.url`` is there for the
+admin to pass on instead. ``"send_email": true`` without a mail server is 409. ``GET /api/users`` says whether
+the server sends email (``sends_email``), for the People page.
+
+**Your passkeys** (``/api/me/passkeys``, QV-665, passkeys.py; anyone signed in as a person): list, add (``POST
+.../options`` for the browser's ``navigator.credentials.create``, then ``POST`` with its answer and a name),
+remove. ``on`` in the list says whether the server has them on; with them off, the other three are 409.
+Removing a passkey doesn't end sessions it started: sign out there, or reset the password, for that.
+
+**Who can add a passkey** (QV-695): only someone signed in in a browser (a session, ``Who.via == "session"``),
+since a browser makes passkeys anyway. A personal API token, or a sign-in through the proxy, gets 403
+(``reason`` ``needs_a_session``): otherwise a short-lived CI token, or a request the proxy lets in, could add a
+passkey a script controls (the ``none``-attestation answer is plain JSON), and that passkey would sign in long after
+the token is revoked or the proxy link removed. ``can_add`` in the list says whether this request could. Each
+passkey added is logged at warning level with the client's address, so it shows when an account is looked over.
+
+**Someone else's passkeys** (admins, QV-695): ``GET /api/users/{id}/passkeys`` lists them, ``DELETE
+/api/users/{id}/passkeys`` removes them all (the person's sessions stay; a reset link ends those and removes the
+passkeys too). The People list says how many each person has (``passkeys``). A reset or invite link, and
+``trailbeam users reset-password``, remove the person's passkeys along with ending their sessions: they are how an
+account someone else got into is taken back.
+
+**Only a browser sees a link** (QV-712): a link signs whoever opens it in, and from there they can add a passkey, so
+handing one to a personal API token or the proxy would undo the rule above. An admin's token could make a reset link
+for its own person, or add a new admin and take their invite, choose the password, and add a passkey that outlives
+the token. So unless the request is a session, ``link`` has no ``url``.
+
+**Only a browser sends a link either** (QV-755): emailing it is no better, since the token chooses the address when
+it adds the person: it adds ``eve@attacker.example`` as an admin, and the invite goes to whoever reads that inbox.
+So unless the request is a session, ``POST /api/users`` adds the person but emails nothing (``email`` is
+``null``; ``"send_email": true`` is 403 ``needs_a_session``, and nobody is added), and ``POST
+/api/users/{id}/link`` is always 403 ``needs_a_session``. This holds for a sign-in through the proxy too: whoever
+the proxy lets in is added as a member on their first request (proxy_auth.py) and needs no invite, and an admin
+who wants to invite someone with a password signs in in a browser.
 
 **Requests that change something** go through csrf.check (server.py) and must send ``Content-Type:
 application/json`` when they have a body, which a form on another site can't send without a preflight this server
@@ -29,8 +73,10 @@ import json
 import logging
 from typing import Optional
 
-from . import first_admin
-from .accounts import INVITE, RESET, AccountError, EmailTaken, LastAdmin, check_role
+from . import first_admin, passkeys as passkeys_mod
+from .access import SWITCHED_OFF
+from .mail import DeliveryError, invite_email, reset_email
+from .accounts import INVITE, RESET, AccountError, EmailTaken, LastAdmin, PasskeyTaken, check_role
 
 log = logging.getLogger("trailbeam.server")
 
@@ -43,8 +89,19 @@ SHARED_TOKEN_LABEL = "legacy shared token (from TRAILBEAM_TOKEN)"
 CLOSES_INGEST = ("this is the first ingest token, and this server has no TRAILBEAM_TOKEN: ingest is open now, and "
                  "within 5 seconds of creating it every service that sends spans without a token gets 401 and its "
                  "spans are lost. Send \"close_open_ingest\": true to create it anyway")
+PASSKEYS_OFF = ("passkeys are off on this server: they need its public URL (TRAILBEAM_PUBLIC_URL) and "
+                'pip install "trailbeam[server,passkeys]"')
+NEEDS_A_SESSION = ("add a passkey from the Account page, signed in in your browser: a personal API token or a "
+                   "sign-in through the proxy can't add one")
+NEEDS_A_SESSION_FOR_LINK = ("make or email a link from the People page, signed in in your browser: a personal API "
+                            "token or a sign-in through the proxy can't, since whoever opens a link is signed in")
+NEEDS_A_SESSION_FOR_TOKEN = ("create a personal API token from the Tokens page, signed in in your browser: a "
+                             "personal API token can't create another one")
 NEEDS_A_PERSON = ("personal API tokens belong to a person: sign in, or send your personal API token "
                   "(this request was let in without one)")
+
+
+_LOGS_CLIENT = frozenset({"add_my_passkey"})
 
 
 class ApiProblem(Exception):
@@ -90,13 +147,14 @@ def _status(u: dict, now_ms: int) -> str:
     return "active"
 
 
-def user_view(u: dict, now_ms: int, me: Optional[int], single_sign_on: bool) -> dict:
+def user_view(u: dict, now_ms: int, me: Optional[int], single_sign_on: bool, passkeys: int = 0) -> dict:
     """``single_sign_on``: the person has an identity provider account (``oidc_identities``). Removing them then
-    doesn't keep them out: their next single sign-on creates them again, as a new person with the default role."""
+    doesn't keep them out: their next single sign-on creates them again, as a new person with the default role.
+    ``passkeys``: how many they have (QV-695), so an admin sees one they didn't expect."""
     return {"id": int(u["id"]), "email": u["email"], "name": u["name"], "role": u["role"],
             "status": _status(u, now_ms), "created_at_ms": u["created_at_ms"],
             "last_sign_in_ms": u["last_sign_in_ms"], "you": me is not None and int(u["id"]) == me,
-            "single_sign_on": single_sign_on}
+            "single_sign_on": single_sign_on, "passkeys": passkeys}
 
 
 def _token_status(t: dict, now_ms: int) -> str:
@@ -128,14 +186,17 @@ class PeopleApi:
     @property
     def acc(self):
         if self.app.accounts is None:
+            if getattr(self.app, "accounts_off", False):
+                raise ApiProblem(403, SWITCHED_OFF)
             raise ApiProblem(404, "this store has no people or tokens (it is not SQLite or Postgres)")
         return self.app.accounts
 
     def call(self, handler: str, rid: Optional[int], body: Optional[dict], who, base_url: str,
-             now_ms: int) -> tuple[int, dict]:
-        """(status, JSON body). Raises ApiProblem."""
+             now_ms: int, client: str = "") -> tuple[int, dict]:
+        """(status, JSON body). ``client``: the request's address, for the handlers that log it. Raises ApiProblem."""
         acc = self.acc
-        return getattr(self, handler)(acc, rid, body or {}, who, base_url, now_ms)
+        kw = {"client": client} if handler in _LOGS_CLIENT else {}
+        return getattr(self, handler)(acc, rid, body or {}, who, base_url, now_ms, **kw)
 
     # ---- people ---------------------------------------------------------------------------------------
 
@@ -153,16 +214,66 @@ class PeopleApi:
             self.app.tokens.forget_user(uid)
 
     def _view(self, acc, u: dict, now_ms: int, who) -> dict:
-        return user_view(u, now_ms, who.user_id, bool(acc.oidc_identities(int(u["id"]))))
+        uid = int(u["id"])
+        return user_view(u, now_ms, who.user_id, bool(acc.oidc_identities(uid)), len(acc.passkeys(uid)))
 
     def list_users(self, acc, rid, body, who, base_url, now_ms):
         sso = {int(i["user_id"]) for i in acc.oidc_identities()}
-        return 200, {"users": [user_view(u, now_ms, who.user_id, int(u["id"]) in sso) for u in acc.users()]}
+        keys = acc.passkey_counts()
+        return 200, {"users": [user_view(u, now_ms, who.user_id, int(u["id"]) in sso, keys.get(int(u["id"]), 0))
+                               for u in acc.users()],
+                     "sends_email": self.mailer is not None}
+
+    @property
+    def mailer(self):
+        return getattr(self.app, "mailer", None)
+
+    def _send_email(self, body: dict, who) -> bool:
+        """Whether to email the link: ``send_email`` if given, else whether a mail server is set up. Never for a
+        request that isn't a browser session (QV-755): ``"send_email": true`` from one is 403."""
+        v = body.get("send_email")
+        if v is not None and not isinstance(v, bool):
+            raise ApiProblem(400, "send_email must be true or false")
+        if who.via != "session":
+            if v:
+                raise ApiProblem(403, NEEDS_A_SESSION_FOR_LINK, "needs_a_session")
+            return False
+        if v is None:
+            return self.mailer is not None
+        if v and self.mailer is None:
+            raise ApiProblem(409, "this server has no mail server to send email with (TRAILBEAM_SMTP_HOST): "
+                                  "copy the link and pass it on instead", "no_mail_server")
+        return v
+
+    @staticmethod
+    def _hide_url(link: dict, who) -> dict:
+        """Takes ``url`` out of ``link`` unless a browser session asked: QV-712, see the module docstring."""
+        if who.via != "session":
+            link.pop("url", None)
+        return link
+
+    def _email_link(self, u: dict, link: dict, who, base_url: str) -> dict:
+        """Emails the link to the person. Their answer's ``email``; takes ``url`` out of ``link`` once sent."""
+        site = base_url.rstrip("/")
+        if link["kind"] == INVITE:
+            mail = invite_email(link["url"], site, who.name, who.email, INVITE_MS // 86_400_000)
+        else:
+            mail = reset_email(link["url"], site, RESET_MS // 3_600_000)
+        try:
+            self.mailer(u["email"], mail)
+        except DeliveryError as e:
+            log.warning("user %s: the %s email to user %d was not sent: %s", who.user_id, link["kind"],
+                        int(u["id"]), e)
+            return {"sent": False, "to": u["email"], "error": str(e)}
+        del link["url"]
+        log.info("user %s emailed a %s link to user %d", who.user_id, link["kind"], int(u["id"]))
+        return {"sent": True, "to": u["email"], "error": None}
 
     def create_user(self, acc, rid, body, who, base_url, now_ms):
         email = _str(body, "email")
         name = _str(body, "name", required=False) or first_admin.default_name(email.strip())
         role = _str(body, "role", required=False) or "member"
+        send = self._send_email(body, who)
         try:
             check_role(role)
             uid = acc.create_user(email, name, role, None, now_ms)
@@ -173,7 +284,9 @@ class PeopleApi:
         self.app.access.state.changed()
         link = self._link(acc, uid, INVITE, base_url, now_ms)
         log.info("user %s added %s (user %d, %s) from the People page", who.user_id, email.strip(), uid, role)
-        return 201, {"user": self._view(acc, self._user(acc, uid), now_ms, who), "link": link}
+        u = self._user(acc, uid)
+        sent = self._email_link(u, link, who, base_url) if send else None
+        return 201, {"user": self._view(acc, u, now_ms, who), "link": self._hide_url(link, who), "email": sent}
 
     def change_user(self, acc, rid, body, who, base_url, now_ms):
         u = self._user(acc, rid)
@@ -215,10 +328,26 @@ class PeopleApi:
         u = self._user(acc, rid)
         if u["disabled_at_ms"] is not None:
             raise ApiProblem(409, f"{u['email']} is disabled: enable them before making a link", "disabled")
+        if who.via != "session":  # QV-712, QV-755: neither shown nor emailed, so a link would only replace theirs
+            raise ApiProblem(403, NEEDS_A_SESSION_FOR_LINK, "needs_a_session")
+        send = self._send_email(body, who)
         kind = RESET if u["password_hash"] else INVITE
         link = self._link(acc, rid, kind, base_url, now_ms)
         log.info("user %s made a %s link for user %d", who.user_id, kind, rid)
-        return 201, {"user": self._view(acc, u, now_ms, who), "link": link}
+        sent = self._email_link(u, link, who, base_url) if send else None
+        return 201, {"user": self._view(acc, u, now_ms, who), "link": self._hide_url(link, who), "email": sent}
+
+    def list_user_passkeys(self, acc, rid, body, who, base_url, now_ms):
+        self._user(acc, rid)
+        return 200, {"passkeys": [passkeys_mod.passkey_view(p) for p in acc.passkeys(rid)],
+                     "on": self.app.passkeys is not None}
+
+    def remove_user_passkeys(self, acc, rid, body, who, base_url, now_ms):
+        u = self._user(acc, rid)
+        n = acc.remove_passkeys(rid)
+        log.warning("user %s removed %d passkey%s of %s (user %d)", who.user_id, n, "" if n == 1 else "s",
+                    u["email"], rid)
+        return 200, {"removed": {"id": rid, "passkeys": n}}
 
     def _link(self, acc, uid: int, kind: str, base_url: str, now_ms: int) -> dict:
         code = first_admin.new_code()
@@ -270,6 +399,8 @@ class PeopleApi:
 
     def create_my_token(self, acc, rid, body, who, base_url, now_ms):
         uid = self._me(who)
+        if who.via == "personal_token":  # QV-759: a short-lived token must not mint one that outlives it
+            raise ApiProblem(403, NEEDS_A_SESSION_FOR_TOKEN, "needs_a_session")
         name = _str(body, "name")
         days = body.get("expires_in_days")
         if days is not None and (isinstance(days, bool) or not isinstance(days, int)
@@ -290,3 +421,54 @@ class PeopleApi:
             raise ApiProblem(404, f"no personal API token {rid} of yours that is still working")
         log.info("user %d revoked personal API token %d", uid, rid)
         return 200, {"revoked": {"id": rid}}
+
+    # ---- your passkeys (passkeys.py) --------------------------------------------------------------------
+
+    def _passkeys(self):
+        if self.app.passkeys is None:
+            raise ApiProblem(409, PASSKEYS_OFF, "passkeys_off")
+        return self.app.passkeys
+
+    def list_my_passkeys(self, acc, rid, body, who, base_url, now_ms):
+        uid = self._me(who)
+        return 200, {"passkeys": [passkeys_mod.passkey_view(p) for p in acc.passkeys(uid)],
+                     "on": self.app.passkeys is not None, "can_add": who.via == "session"}
+
+    @staticmethod
+    def _in_a_browser(who) -> int:
+        """Adding a passkey: only a browser session, never a personal token or the proxy (QV-695)."""
+        uid = PeopleApi._me(who)
+        if who.via != "session":
+            raise ApiProblem(403, NEEDS_A_SESSION, "needs_a_session")
+        return uid
+
+    def passkey_options(self, acc, rid, body, who, base_url, now_ms):
+        pk = self._passkeys()  # off is said first: it is the server's, whoever asks
+        uid = self._in_a_browser(who)
+        return 200, {"options": pk.register_options(self._user(acc, uid))}
+
+    def add_my_passkey(self, acc, rid, body, who, base_url, now_ms, client=""):
+        pk = self._passkeys()  # off is said first: it is the server's, whoever asks
+        uid = self._in_a_browser(who)
+        credential = body.get("credential")
+        if not isinstance(credential, dict):
+            raise ApiProblem(400, "credential is required: the browser's answer to navigator.credentials.create")
+        try:
+            view = pk.register(uid, _str(body, "name"), credential)
+        except passkeys_mod.PasskeyError as e:
+            log.warning("user %d: a passkey was not added: %s", uid, e.detail)
+            raise ApiProblem(e.status, e.message) from None
+        except PasskeyTaken as e:
+            raise ApiProblem(409, str(e), "passkey_taken") from None
+        except AccountError as e:
+            raise ApiProblem(400, str(e)) from None
+        # warning, not info: a passkey signs in on its own, so one that wasn't the person's must stand out (QV-695)
+        log.warning("user %d added passkey %d (%r) from %s", uid, view["id"], view["name"], client or "?")
+        return 201, {"passkey": view}
+
+    def remove_my_passkey(self, acc, rid, body, who, base_url, now_ms):
+        uid = self._me(who)
+        if not acc.remove_passkey(rid, uid):
+            raise ApiProblem(404, f"no passkey {rid} of yours")
+        log.info("user %d removed passkey %d", uid, rid)
+        return 200, {"removed": {"id": rid}}

@@ -1,12 +1,12 @@
-# Trailbeam span contract, schema version 3 (revision 3.7)
+# Trailbeam span contract, schema version 3 (revision 3.8)
 
 This file defines the OpenTelemetry spans that the `trailbeam` Python package, the `trailbeam` Node.js
 package and the Java jar `trailbeam-aws-sdk-v2` emit, and that the Trailbeam reads. The packages and Trailbeam
 are built and tested against it; what is particular to Java is in section 20. A change to anything below is a
 contract change: bump `trailbeam.schema_version`, and update this file, every package and Trailbeam in the same
 change. A revision only adds (3.1, 3.5) an optional attribute that
-older stores ignore and that Trailbeam does not require, or (3.3, 3.4, 3.6, 3.7) an optional span; it keeps
-`trailbeam.schema_version = 3` (sections 14, 16, 19, 22, 24, 26 and 28). Section 17 (the test span of `trailbeam doctor`) is not emitted by the packages and changes nothing they
+older stores ignore and that Trailbeam does not require, or (3.3, 3.4, 3.6, 3.7, 3.8) an optional span; it keeps
+`trailbeam.schema_version = 3` (sections 14, 16, 19, 22, 24, 26, 28 and 30). Section 17 (the test span of `trailbeam doctor`) is not emitted by the packages and changes nothing they
 send.
 
 The keywords **must**, **must not**, **should** and **may** are used as in RFC 2119.
@@ -29,6 +29,8 @@ accepts `4` on them with the same meaning.
 | `trailbeam publish` | `sns.publish` | `send` | client hooks (SNS clients) | once per message that SNS accepted in `Publish` / `PublishBatch` to a topic (3.4, section 21) |
 | `trailbeam put_event` | `eventbridge.put_event` | `send` | client hooks (EventBridge clients) | once per entry of a `PutEvents` call, accepted or failed (3.6, section 25) |
 | `trailbeam s3_upload` | `s3.upload` | `send` | client hooks (S3 clients) | once per `PutObject`, `CompleteMultipartUpload` or `CopyObject` call, ok or failed (3.7, section 27) |
+| `trailbeam receive` | `sns.deliver` | `receive` | Lambda wrapper (Python, Node.js, Java) | once per `aws:sns` record of a Lambda event, before the handler: SNS delivered a message straight to the function (3.8, section 29) |
+| `trailbeam outcome` | `sns.outcome` | `process` | Lambda wrapper (Python, Node.js, Java) | once per `aws:sns` record, after the handler returns or throws (3.8, section 29) |
 
 "Client hooks" are the boto3 hooks (Python), the AWS SDK v3 hooks (Node.js) and the global
 `ExecutionInterceptor` for the AWS SDK for Java v2 (Java, section 20). "Lambda wrapper" is the handler wrapper
@@ -132,13 +134,13 @@ don't order anything before it either, because its start is not observed (`trail
 | Attribute | Type | Req. | Value |
 |---|---|---|---|
 | `trailbeam.schema_version` | int | must | `3` |
-| `trailbeam.kind` | string | must | `sqs.send`, `sqs.receive`, `sqs.settle`, `sqs.outcome`, (3.3) `sqs.purge` or (3.4) `sns.publish` |
+| `trailbeam.kind` | string | must | `sqs.send`, `sqs.receive`, `sqs.settle`, `sqs.outcome`, (3.3) `sqs.purge`, (3.4) `sns.publish`, (3.6) `eventbridge.put_event`, (3.7) `s3.upload`, or (3.8) `sns.deliver` or `sns.outcome` |
 | `trailbeam.source` | string | must | `client` (client hooks) or `lambda` (Lambda wrapper) |
-| `messaging.system.name` | string | must | `aws.sqs`; (3.4) `aws.sns` on `trailbeam publish`; (3.6) `aws.eventbridge` on `trailbeam put_event`; (3.7) `aws.s3` on `trailbeam s3_upload` |
+| `messaging.system.name` | string | must | `aws.sqs`; (3.4) `aws.sns` on `trailbeam publish` and (3.8) on `sns.deliver` and `sns.outcome`; (3.6) `aws.eventbridge` on `trailbeam put_event`; (3.7) `aws.s3` on `trailbeam s3_upload` |
 | `messaging.operation.type` | string | must | from the table in section 1 |
 | `messaging.operation.name` | string | must | the SQS API action: `SendMessage`, `SendMessageBatch`, `ReceiveMessage`, `DeleteMessage`, `DeleteMessageBatch`, `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch`, (3.3) `PurgeQueue`; (3.4) the SNS action `Publish` or `PublishBatch`; or `LambdaEvent` for spans from the Lambda wrapper |
 | `messaging.destination.name` | string | must | queue name, the last path segment of the queue URL, or the last `:` field of the event source ARN; (3.4) on `trailbeam publish`, the topic name, the last `:` field of the topic ARN |
-| `aws.sqs.queue.url` | string | must, except (3.4) `trailbeam publish` | queue URL (section 6). A publish has a topic instead: `aws.sns.topic.arn` (section 21.1). |
+| `aws.sqs.queue.url` | string | must, except (3.4) `trailbeam publish` and (3.8) `sns.deliver` and `sns.outcome` | queue URL (section 6). A publish, and an SNS delivery to a function, have a topic instead: `aws.sns.topic.arn` (sections 21.1 and 29.1). |
 | `messaging.client.id` | string | must | consumer or producer identity (section 5) |
 | `process.pid` | int | must | OS process ID |
 | `thread.name` | string | should (Python) | `threading.current_thread().name`; not set in Node.js |
@@ -274,7 +276,8 @@ true:
 - `trailbeam.result` is not `ok` or `failed`, or `trailbeam.outcome` is not one of the four values in section 4.4.
 
 A Trailbeam built before revision 3.3 rejects a `trailbeam purge` as an unknown kind, with that reason; nothing else
-in the export is affected (section 18). One built before 3.4 does the same with a `trailbeam publish` (section 21).
+in the export is affected (section 18). One built before 3.4 does the same with a `trailbeam publish` (section 21),
+and one built before 3.8 with `sns.deliver` and `sns.outcome` (section 29, which has their own checks, 29.3).
 
 Trailbeam reads integer attributes sent as decimal strings as integers. It keeps every attribute of
 the span as JSON in the row, and uses only the ones this contract names.
@@ -887,8 +890,12 @@ remove messages that arrive within 60 seconds of its end. Trailbeam calls that s
 start to 60 seconds after its end, the purge's **window**.
 
 **How Trailbeam reads it.** Only `trailbeam.result = ok` purges count. A message is on the queue of its latest
-receive, else of its send (its `current_queue` in the API). For a message on a purged queue that has no final
-delete (section 4.3) and no delete inferred from a Lambda outcome:
+receive, else of its send (its `current_queue` in the API). A purge is of the queue its span names, matched by
+**queue key**: the account, region and name that `aws.sqs.queue.url` says, as for every other queue view, not by
+name alone. Two queues called `orders` in different accounts or regions are two queues, and a purge of one changes
+no message of the other. A key that says less (no URL, or an emulator's URL that names no region) is the one queue
+it fits that says more, when there is exactly one; when two fit, it is neither. For a message on a purged queue
+that has no final delete (section 4.3) and no delete inferred from a Lambda outcome:
 
 - **Purged:** the purge started after the message's newest step ended, on the hosts' clocks (`clock`, section
   9a: newest step's end < purge's start). Trailbeam shows it as "Purged (observed: PurgeQueue at *start of the
@@ -1543,8 +1550,8 @@ and version ID it keeps as it does an upload's.
 In the API (`GET /api/messages/{message_id}`, [`openapi.yaml`](openapi.yaml)) the upload is an `s3_upload` step
 (`source: s3_upload`, `joined_by: bucket_key_time`, `reached`, `s3_delivery_ms`). Like an SNS publish it is the bucket's
 step, not the message's: it does not change the message's first seen, last seen, state or list pages. Each store keeps
-`s3_upload` spans apart from messages (SQLite: rows of `spans` with no message, the key in `message_id`, schema 24;
-Postgres: `s3_uploads`, and the receives' notifications in `s3_receives`, schema 18, with their ETag and version ID
+`s3_upload` spans apart from messages (SQLite: rows of `spans` with no message, the key in `message_id`, schema 24, and the receives' notifications by
+decoded key in `s3_receives` from schema 25; Postgres: `s3_uploads`, and the receives' notifications in `s3_receives`, schema 18, with their ETag and version ID
 from schema 19), and retention drops one by its own time against the cutoff of the bucket's name
 (`--retention-queues` takes it like a queue name).
 
@@ -1601,3 +1608,130 @@ Not verified:
 
 `trailbeam.schema_version` stays `3`: the span is optional and the receive is unchanged. A Trailbeam built before 3.7
 rejects `trailbeam s3_upload` as an unknown kind, in `partial_success`, and stores the rest of the export.
+
+## 29. SNS delivered straight to a Lambda function (revision 3.8)
+
+A topic can have a Lambda function as a subscriber, with no queue in between. SNS then invokes the function
+asynchronously with one `aws:sns` record per invocation ([Lambda with SNS](https://docs.aws.amazon.com/lambda/latest/dg/with-sns.html)).
+Before 3.8 the wrappers saw no SQS record in such an event and emitted nothing, so the publish of section 21 joined no
+message and the delivery was not on any timeline. Lambda handles a failed asynchronous invocation itself: by default
+it tries twice more, about 1 and then 2 minutes later, and then **discards** the event unless the function has an
+on-failure destination or a dead-letter queue ([error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)).
+That loss is what 3.8 makes visible.
+
+The Python, Node.js and Java Lambda wrappers implement this section. A Java handler takes one event type, so the jar
+has a wrapper of its own for SNS, `TrailbeamSnsLambdaWrapper` (and the base class `TrailbeamSnsHandler`); Python's and
+Node.js's one wrapper handles both. .NET and Go have no Lambda wrapper. HTTP/S subscribers and FIFO
+topics are not covered (Lambda supports SNS triggers for standard topics only).
+
+### 29.1 `sns.deliver`
+
+For each record with `EventSource` `aws:sns` whose `Sns` object has a `MessageId` and a `TopicArn` that pass section
+21.3's envelope checks (`Type` `Notification`, the ID and ARN forms there), the wrapper emits one `trailbeam receive`
+before the handler runs, and flushes it, as for an SQS record (section 4.2). A record that fails the checks gets no
+span. The span has the attributes of section 3 with `trailbeam.source = lambda`, `messaging.operation.name =
+LambdaEvent`, `trailbeam.start_observed = false` and a `trailbeam.order.returned` tick and no `issued` tick (sections 2
+and 2a: Lambda's asynchronous queue made the delivery, out of the wrapper's sight), and these:
+
+| Attribute | Type | Req. | Value |
+|---|---|---|---|
+| `trailbeam.kind` | string | must | `sns.deliver` |
+| `messaging.system.name` | string | must | `aws.sns` |
+| `messaging.operation.type` | string | must | `receive` |
+| `messaging.destination.name` | string | must | the topic name, the last `:` field of `Sns.TopicArn` |
+| `messaging.message.id` | string | must | `Sns.MessageId` |
+| `aws.sns.topic.arn` | string | must | `Sns.TopicArn`, verbatim |
+| `trailbeam.sns.message_id`, `trailbeam.sns.topic_arn` | string | must | the same two values: the `Sns` object is the envelope of section 21.3, so 21.5's join applies to it unchanged |
+| `trailbeam.sns.timestamp_ms` | int | when valid | `Sns.Timestamp`, as section 21.3 reads an envelope's |
+| `trailbeam.sns.publish_id` | string | when present | `Sns.MessageAttributes["trailbeam.publish_id"].Value`, when its `Type` is `String` and it passes 21.3's check (a Lambda record writes message attributes as `{"Type", "Value"}`) |
+| `trailbeam.sns.subscription_arn` | string | when valid | the record's `EventSubscriptionArn`, if it starts with the topic ARN and `:` |
+| `faas.name`, `faas.invocation_id` | string | must | as section 4.2 |
+
+The span carries **no** `aws.sqs.queue.url`, `trailbeam.receive_count`, receipt-handle hash, `trailbeam.queue.arn`,
+`trailbeam.batch.*`, body or tenant attributes: SNS gives no receipt handle and no receive count, and 3.8 captures no
+body (`Sns.Message`, `Subject` and the signature are never read or exported).
+
+### 29.2 `sns.outcome`
+
+After the handler returns or throws, one `trailbeam outcome` per such record, zero-length at that moment, with
+`issued = returned` (section 2a), the attributes of section 3 and of 29.1's table but `trailbeam.sns.message_id`,
+`trailbeam.sns.topic_arn`, `trailbeam.sns.timestamp_ms`, `trailbeam.sns.publish_id` and `trailbeam.start_observed`,
+and:
+
+| Attribute | Type | Req. | Value |
+|---|---|---|---|
+| `trailbeam.kind` | string | must | `sns.outcome` |
+| `messaging.operation.type` | string | must | `process` |
+| `trailbeam.outcome` | string | must | `success` (the handler returned) or `failed_exception` (it threw) |
+| `trailbeam.error_type` | string | must if `failed_exception` | as section 4.4 |
+| `trailbeam.error_message` | string | may | as section 15.5, with the **topic's** name in the error-text list (`capture.error_queues`) |
+
+Lambda ignores what an asynchronous invocation returns, so there is no `batchItemFailures` and no
+`failed_reported` or `failed_invalid_response`. A timeout or out-of-memory kill leaves the delivery with no outcome,
+as for SQS.
+
+### 29.3 How Trailbeam reads it
+
+- Trailbeam reads `sns.deliver` as a receive and `sns.outcome` as an outcome of the message **`~aws.sns~<MessageId>`**
+  (`aws.sns` is a system with named keys, `server/src/trailbeam/server/systems.py`), so it is never the SQS message of
+  a queue subscriber, whose ID differs, nor an SQS message whose application chose the same text. It rejects one, in
+  `partial_success`, whose `messaging.operation.name` is not `LambdaEvent` (as an unknown kind), whose
+  `messaging.system.name` is not `aws.sns`, that lacks `messaging.destination.name`, `messaging.message.id` or
+  `faas.invocation_id`, whose `aws.sns.topic.arn` is not a valid topic ARN naming that topic, or (outcome) whose
+  `trailbeam.outcome` is not `success` or `failed_exception`. SQS's fields on such a span (queue URL, receipt hash,
+  receive count) are not read.
+- **Attempts.** Each `sns.deliver` is one attempt, numbered in time order. An outcome belongs to the latest attempt
+  with its `faas.invocation_id` that is not after it, so the pairing holds whether or not Lambda reuses the request
+  ID on a retry (29.4).
+- **The publish is the message's send.** A recorded `trailbeam publish` joins the deliveries exactly as section 21.5
+  joins receives (by `trailbeam.sns.message_id` and topic ARN, or by publish ID), and is shown as the observed
+  `published` step with `sends_this_message: true`; `send_observed` is true. For an SQS subscriber of the same topic
+  the publish stays the topic's step of section 21.5, unchanged, and lists the function's delivery among the messages
+  it reached, under the topic's name. Without a recorded publish, the message shows section 21.5's "Arrived via SNS".
+- **Order** is section 9a's. The delivery's start is not observed, so nothing orders the publish before it (they show
+  as one "concurrent, order unknown" group); the clocks and the function's ticks order both before the outcome.
+- **State**, worked out from the latest attempt, with no queue and no delete: `processed` when its handler returned;
+  `processing` while it has no outcome and Trailbeam's Lambda timeout has not passed; otherwise (it threw, or ended
+  with no outcome, which Lambda retries like an error) `probably_dropped` when 3 or more attempts were seen, the first
+  and Lambda's default 2 retries, else `failed`. Both come with a notice (`sns_probably_dropped`,
+  `sns_attempt_failed`) that names the on-failure destination and the dead-letter queue. Trailbeam does not read the
+  function's `MaximumRetryAttempts`, maximum event age or destinations, so a function set to fewer retries shows
+  `failed` where its event was in fact discarded, and one with a destination shows `probably_dropped` where the event
+  was kept.
+- Such a message is on no queue: it is never on the Stuck list, no purge applies to it, and no delete is inferred
+  after a success.
+
+In the API (`GET /api/messages/{message_id}`, [`openapi.yaml`](openapi.yaml)) the deliveries are `received` steps with
+`topic_arn` and `subscription_arn` and a `receive_count` of null, the outcomes `lambda_outcome` steps, and the states
+above are values of `State`. Each store keeps the spans as message rows (no schema change).
+
+### 29.4 Verified and not verified
+
+Verified (2026-11-28):
+
+- The event's shape (`EventSource`, `EventSubscriptionArn`, the `Sns` object with `Type`, `MessageId`, `TopicArn`,
+  `Timestamp`, `MessageAttributes` as `{"Type", "Value"}`), that SNS invokes the function asynchronously, at least
+  once, and for standard topics only: [Lambda with SNS](https://docs.aws.amazon.com/lambda/latest/dg/with-sns.html).
+  The sample event is `python/tests/fixtures/aws_docs_sns_event.json`.
+- Two retries by default, the waits, and that an event that fails every attempt or expires is discarded unless an
+  on-failure destination or a dead-letter queue is set: [error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html).
+- The Python, Node.js and Java wrappers on the Lambda base images' Runtime Interface Emulator, with events of that
+  shape: the conformance kit's step 6 ([`SCENARIO-LAMBDA.md`](../conformance/SCENARIO-LAMBDA.md)).
+
+Not verified (they need a run on AWS):
+
+- That the `Sns.MessageId` a function gets is the `MessageId` the `Publish` returned. The docs' sample shows one ID,
+  and the HTTP/S envelope's `MessageId` is the publish's (section 21.6), but no page says so for Lambda. If it differs,
+  a delivery joins no publish by the envelope key, and shows "Arrived via SNS" unless the publish ID joins it.
+- Whether `aws_request_id` repeats across Lambda's retries of one event. 29.3's pairing works either way.
+- That published message attributes, `trailbeam.publish_id` among them, reach the function's record.
+
+## 30. Changes in revision 3.8
+
+| 3.7 | 3.8 |
+|---|---|
+| an SNS message delivered straight to a Lambda function had no span, and its publish joined nothing | the Python, Node.js and Java wrappers emit `sns.deliver` before the handler and `sns.outcome` after it, per `aws:sns` record (29.1, 29.2) |
+| | Trailbeam keys these deliveries `~aws.sns~<MessageId>`, joins the publish as the message's send, and shows `processed`, `failed` or `probably_dropped` from the latest attempt (29.3) |
+
+`trailbeam.schema_version` stays `3`: the two kinds are optional, and nothing else changes. A Trailbeam built before
+3.8 rejects both as unknown kinds, in `partial_success`, and stores the rest of the export.

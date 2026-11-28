@@ -27,6 +27,7 @@ from . import s3 as s3_mod
 from . import order as order_mod
 from . import origin as origin_mod
 from . import purge as purge_mod
+from . import queues as queues_mod
 from . import rabbitmq as amqp_mod
 from . import sns as sns_mod
 from . import systems
@@ -137,6 +138,13 @@ def source_queue_of(mid: Optional[str], sends: list, receives: list, fallback: s
     return sends[0]["queue"] if sends else (receives[0]["queue"] if receives else fallback)
 
 
+def current_key_of(sends: list, receives: list, rows: list) -> str:
+    """The queue key (queues.key) of the queue a message is on: its latest receive's, else its first send's, else
+    its first row's, which is where its current queue's name comes from (contract section 18; QV-725)."""
+    r = receives[-1] if receives else (sends[0] if sends else rows[0])
+    return queues_mod.key(r["queue"], r["queue_url"])
+
+
 def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOUT_S,
           max_receive_counts: Optional[dict] = None, purges=(), publishes=(), cancels=(), put_events=(),
           s3_uploads=()) -> dict:
@@ -166,6 +174,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     latest = receives[-1] if receives else None
     source_queue = source_queue_of(mid, sends, receives, fallback_queue)
     outcomes = {(r["faas_invocation_id"]): r for r in rows if r["kind"] == "outcome"}
+    # SNS delivered straight to a Lambda function (contract section 29): each receive is one attempt, paired with
+    # its own outcome (sns.attempt_outcomes), and there is no queue and no delete.
+    sns_delivery = sns_mod.is_delivery(mid)
+    attempt_out = sns_mod.attempt_outcomes(rows) if sns_delivery else {}
+    attempt_of = {o["row"]: rec for rec, o in attempt_out.items()}
     # Proven order between the observed rows (row list index = position in ``rows``).
     order = order_mod.Order(rows)
     idx = {r["row"]: i for i, r in enumerate(rows)}
@@ -202,6 +215,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                 ev["first_receive_timestamp_ms"] = r["first_receive_ts_ms"]
             if r["dlq_source_arn"]:  # a receive on a dead-letter queue: the queue SQS moved it from (3.1, 9b)
                 ev["dlq_source_arn"] = r["dlq_source_arn"]
+            if sns_delivery:  # section 29: SNS invoked the function; the topic and subscription, no queue
+                a = sns_mod.attributes(r)
+                ev["topic_arn"] = a.get(sns_mod.TOPIC_ARN)
+                if isinstance(a.get(SUBSCRIPTION_ARN), str):
+                    ev["subscription_arn"] = a[SUBSCRIPTION_ARN]
         elif k in ("delete", "change_visibility"):
             ev = {"type": "deleted" if k == "delete" else "visibility_changed", **base,
                   "delivery": by_row.get(r["receive_row"]), "result": r["result"]}
@@ -219,10 +237,15 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
                 ev["error_type"] = r["error_type"]
             if r["outcome"] != "success" and (text := _error_message(r)) is not None:
                 ev["error_message"] = text
-            rec = next((x for x in receives if x["faas_invocation_id"] == r["faas_invocation_id"]), None)
-            if rec is not None:
-                ev["delivery"] = by_row[rec["row"]]
-            if r["outcome"] == "success":
+            if sns_delivery:
+                rec = attempt_of.get(r["row"])
+                if rec is not None:
+                    ev["delivery"] = by_row[rec]
+            else:
+                rec = next((x for x in receives if x["faas_invocation_id"] == r["faas_invocation_id"]), None)
+                if rec is not None:
+                    ev["delivery"] = by_row[rec["row"]]
+            if r["outcome"] == "success" and not sns_delivery:
                 infer(r, None, 0, _inferred(
                     "deleted_by_lambda", r["time_ns"], None,
                     "The handler succeeded for this record, so Lambda's event source mapping deletes the "
@@ -281,7 +304,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     timeout_ns = lambda_timeout_s * 1_000_000_000
     pending_lambda = False
     for r in receives:
-        if r["source"] != "lambda" or r["faas_invocation_id"] in outcomes:
+        if r["source"] != "lambda" or (r["row"] in attempt_out if sns_delivery
+                                       else r["faas_invocation_id"] in outcomes):
             continue
         if now_ns - r["time_ns"] > timeout_ns:
             infer(r, None, 0, _inferred(
@@ -297,7 +321,11 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     lambda_ok = latest is not None and latest["source"] == "lambda" and \
         outcomes.get(latest["faas_invocation_id"]) is not None and \
         outcomes[latest["faas_invocation_id"]]["outcome"] == "success"
-    if final:
+    if sns_delivery:
+        last_out = attempt_out.get(latest["row"]) if latest is not None else None
+        state = sns_mod.delivery_state(len(receives), last_out["outcome"] if last_out is not None else None,
+                                       pending_lambda)
+    elif final:
         state = "deleted"
     elif lambda_ok:
         state = "deleted_inferred"
@@ -310,7 +338,8 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     # ---- a PurgeQueue call on the message's queue (contract section 18) ---------------------------
     # The purge is observed and placed like any observed step, by the proven order; that it removed this
     # message is what SQS's documentation says a purge does, and the event says so.
-    verdict = purge_mod.classify(rows[-1]["time_ns"], current_queue, purges) if state in purge_mod.APPLIES_TO else None
+    verdict = (purge_mod.classify(rows[-1]["time_ns"], current_key_of(sends, receives, rows), purges)
+               if state in purge_mod.APPLIES_TO and not sns_delivery else None)
     steps = rows
     if verdict is not None:
         prow = purge_mod.as_row(verdict.purge)
@@ -330,7 +359,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     if publishes:
         prows = [sns_mod.as_row(x["publish"]) for x in publishes]
         steps = steps + prows
-        observed.extend(_publish_event(prow, x, delivery) for prow, x in zip(prows, publishes))
+        observed.extend(_publish_event(prow, x, delivery, sns_delivery) for prow, x in zip(prows, publishes))
         order = order_mod.Order(steps)
         idx = {r["row"]: i for i, r in enumerate(steps)}
     elif put_events:
@@ -379,7 +408,7 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         "current_queue": current_queue,
         "in_dead_letter_queue": current_queue in dlqs,
         "dead_letter_queue_move": dlq_move,
-        "send_observed": bool(sends),
+        "send_observed": bool(sends) or (sns_delivery and bool(publishes)),  # 29.3: the publish is its send
         "deliveries": len(receives),
         "successful_deliveries": successful_deliveries(rows),
         "first_seen": iso(first_ns),
@@ -390,8 +419,9 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         "groups": groups,
         "events": evs,
         "order": order_doc,
-        "notices": _notices(rows, receives, order) + ([_not_seen_notice(source_queue, src_count, mrc)]
-                                                       if dlq_move == "not_seen_on_dlq_yet" else []),
+        "notices": _notices(rows, receives, order, bool(publishes or put_events or s3_uploads))
+                   + ([_not_seen_notice(source_queue, src_count, mrc)] if dlq_move == "not_seen_on_dlq_yet" else [])
+                   + ([n] if sns_delivery and (n := sns_mod.delivery_notice(state, len(receives))) else []),
     }
 
 
@@ -421,8 +451,13 @@ PUBLISH_SOURCE = "sns_publish"    # a recorded SNS publish this message's receiv
 SNS_ENVELOPE_SOURCE = "sns_envelope"  # SNS delivered the message: its receive's envelope names the topic
 
 
-def _publish_event(prow, joined: dict, delivery: Optional[int]) -> dict:
-    """A recorded SNS publish this message's receives join, as a step of its timeline."""
+SUBSCRIPTION_ARN = "trailbeam.sns.subscription_arn"  # on an SNS delivery to a Lambda function (section 29.1)
+
+
+def _publish_event(prow, joined: dict, delivery: Optional[int], sends_this: bool = False) -> dict:
+    """A recorded SNS publish this message's receives join, as a step of its timeline. ``sends_this``: the message is
+    an SNS delivery straight to a Lambda function (section 29.3), so the publish is its own send, not the topic's
+    step before an SQS queue's."""
     a = sns_mod.attributes(prow)
     arn = a.get(sns_mod.TOPIC_ARN)
     topic = sns_mod.topic_name(arn)
@@ -435,6 +470,13 @@ def _publish_event(prow, joined: dict, delivery: Optional[int]) -> dict:
           "process_order": _ticks(prow), "topic": topic, "topic_arn": arn, "sns_message_id": prow["message_id"],
           "joined_by": by, "reached": joined["reached"], "reached_truncated": joined["reached_truncated"],
           "reason": f"Published to topic {topic}. This message is joined to the publish by {how}."}
+    if sends_this:
+        ev["sends_this_message"] = True
+        how = ("the SNS message ID" if by == [sns_mod.BY_ENVELOPE] else
+               "the trailbeam.publish_id attribute" if by == [sns_mod.BY_PUBLISH_ID] else
+               "the SNS message ID and the trailbeam.publish_id attribute")
+        ev["reason"] = (f"Published to topic {topic}, which delivered this message straight to a Lambda function: this "
+                        f"publish is its send. The function's attempts are joined to it by {how} in the event.")
     if isinstance(a.get(sns_mod.PUBLISH_ID), str):
         ev["publish_id"] = a[sns_mod.PUBLISH_ID]
     if prow["batch_entry_id"]:
@@ -634,10 +676,17 @@ def _sources_of(rows, i, j) -> list[str]:
     return order_mod._edge_sources(rows[i], rows[j])
 
 
-def _label(ev: dict) -> str:
+def _label(ev: dict, sns_delivery: bool = False) -> str:
+    """How the order's words name a step. ``sns_delivery``: the message is an SNS delivery straight to a Lambda
+    function (contract section 29), whose receives are SNS's attempts, not SQS receives."""
     t = ev["type"]
     d = ev.get("delivery")
-    of = f" of delivery {d}" if d is not None else ""
+    if sns_delivery and t == "received":
+        return f"attempt {d}" if d is not None else "an attempt"
+    if sns_delivery and t == "lambda_outcome":
+        return f"the outcome of attempt {d}" if d is not None else "the handler's outcome"
+    of = f" of delivery {d}" if d is not None else ""  # a RabbitMQ settle
+    of_receive = f" of receive {d}" if d is not None else ""  # an SQS step: SQS's word is receive (QV-746)
     if t == "sent":
         if "exchange" in ev:  # a RabbitMQ publish
             return "the publish" if ev.get("publish", 1) == 1 else f"publish {ev['publish']}"
@@ -653,11 +702,11 @@ def _label(ev: dict) -> str:
     if t == "returned":
         return "the return"
     if t == "deleted":
-        return "the delete" + of
+        return "the delete" + of_receive
     if t == "visibility_changed":
-        return "the visibility change" + of
+        return "the visibility change" + of_receive
     if t == "lambda_outcome":
-        return "the Lambda outcome" + of
+        return "the Lambda outcome" + of_receive
     if t == "queue_purged":
         return "the purge of the queue"
     if t == "published":
@@ -672,12 +721,12 @@ def _ms(ms: int) -> str:
 def _after_entry(rows, events, order, i: int, j: int, ev_id: str) -> dict:
     """Why observed event j is shown after observed event i, in plain words, per proving source."""
     a, b = rows[i], rows[j]
-    who = _label(events[i])
+    who = _label(events[i], "mid" in a.keys() and sns_mod.is_delivery(a["mid"]))
     why = []
     sources = order.edges[(i, j)]
     for src in sources:
         if src == "clock":
-            why.append(f"{who.capitalize()} ended ({iso(a['time_ns'])}) before this started ({iso(b['start_ns'])}), "
+            why.append(f"{who[:1].upper() + who[1:]} ended ({iso(a['time_ns'])}) before this started ({iso(b['start_ns'])}), "
                        f"on the hosts' clocks.")
         elif src == "process_order":
             why.append(f"Same process: {who} returned before this call was issued.")
@@ -758,7 +807,7 @@ def _not_seen_notice(queue: str, count: int, mrc: int) -> dict:
     return {"code": "dlq_move_not_seen", "message":
             f"Receive count reached maxReceiveCount; not seen on the DLQ yet. The last receive on {queue} had "
             f"receive count {count}, and {queue}'s maxReceiveCount is {mrc} as configured, so unless that receive "
-            f"deletes the message, SQS moves it to its dead-letter queue instead of delivering it again. This is "
+            f"deletes the message, SQS moves it to its dead-letter queue instead of making it visible again. This is "
             f"inferred from the configured value, and that receive may still be in progress. No receive from the "
             f"dead-letter queue has "
             f"reported the move yet, so no move is shown. Trailbeam does not receive from the dead-letter queue to "
@@ -786,7 +835,7 @@ def _expiry_reason(rows, p) -> str:
     if stale:
         return ("The visibility timeout expired before the delete: SQS accepted the delete, but the message "
                 "was received again, so the delete came too late to remove it.")
-    return "The visibility timeout expired before the message was deleted, so SQS delivered it again."
+    return "The visibility timeout expired before the message was deleted, so the message was received again."
 
 
 def successful_deliveries(rows) -> int:
@@ -814,7 +863,10 @@ def first_seen_ns(rows) -> tuple[int, str]:
     return min(r["time_ns"] for r in rows), HOST_CLOCK
 
 
-def _notices(rows, receives, order=None) -> list[dict]:
+def _notices(rows, receives, order=None, upstream_joined: bool = False) -> list[dict]:
+    """``upstream_joined``: an SNS publish, EventBridge PutEvents entry or S3 upload joined the message. Its
+    producer is instrumented and on the page; the SQS send was the AWS service's own, which nothing can
+    instrument, so no send_not_observed (QV-728)."""
     out = []
     if order is not None and order.conflicts:
         out.append({"code": "order_conflict", "message":
@@ -832,13 +884,13 @@ def _notices(rows, receives, order=None) -> list[dict]:
         if receives and any(r["key_id"] not in rkeys for r in unmatched):
             out.append({"code": "key_mismatch", "message":
                         "A delete or visibility change for this message used a different receipt-hash key than "
-                        "its receives (trailbeam.receipt_handle.key_id differs), so it cannot be joined to a delivery. "
+                        "its receives (trailbeam.receipt_handle.key_id differs), so it cannot be joined to a receive. "
                         "Use the same TRAILBEAM_RECEIPT_HASH_KEY everywhere."})
         else:
             out.append({"code": "unmatched_handle", "message":
                         "A delete or visibility change carries this message ID, but no stored receive has its "
-                        "receipt-handle hash, so it is not attached to a delivery."})
-    if not any(r["kind"] == "send" for r in rows):
+                        "receipt-handle hash, so it is not attached to a receive."})
+    if not upstream_joined and not any(r["kind"] == "send" for r in rows):
         out.append({"code": "send_not_observed", "message":
                     "No trailbeam send span for this message: the producer is not instrumented, or the send is older "
                     "than the stored data."})

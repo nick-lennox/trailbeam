@@ -40,7 +40,7 @@ INSERT INTO spans (trace_id, span_id, kind, time_ns, queue, message_id, attribut
 def raw(path) -> list[dict]:
     """Every span as it arrived: from schema 10 its body is back in ``attributes`` (body_table.py), which are
     compared parsed, and ``body_id``, where the body is kept, is left out, as is a ``service_version`` (schema 16)
-    that is NULL: a row stored before 16 gets one, which says the version was not kept."""
+    or ``seq`` (schema 29) that is NULL: a row stored before 16 or 29 gets one, which says it was not kept."""
     c = sqlite3.connect(path)
     c.row_factory = sqlite3.Row
     try:
@@ -49,7 +49,7 @@ def raw(path) -> list[dict]:
         else:
             sql = "SELECT * FROM spans ORDER BY row"
         return [{k: json.loads(r[k]) if k == "attributes" else r[k] for k in r.keys()
-                 if k != "body_id" and not (k == "service_version" and r[k] is None)}
+                 if k != "body_id" and not (k in ("service_version", "seq") and r[k] is None)}
                 for r in c.execute(sql)]
     finally:
         c.close()
@@ -146,7 +146,7 @@ def test_the_fixture_is_a_schema_5_file():
 def test_a_file_from_main_upgrades_in_place_and_keeps_every_span(from_main):
     before = raw(from_main)
     db = Database(from_main, store_bodies=frozenset({"orders"}))
-    assert db.migrated == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+    assert db.migrated == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]
     db.close()
     assert raw(from_main) == before  # every row, every column, same row IDs
     assert meta_version(from_main) == str(LATEST)
@@ -166,7 +166,17 @@ def test_a_file_from_main_upgrades_in_place_and_keeps_every_span(from_main):
                                        (21, "OpenID Connect sign-ins and identities", True),
                                        (22, "RabbitMQ settle kinds in the unjoined settle index", True),
                                        (23, "EventBridge PutEvents indexes", True),
-                                       (24, "S3 upload indexes", True)]
+                                       (24, "S3 upload indexes", True),
+                                       (25, "S3 receives by decoded object key", True),
+                                       (26, "alert rules, channels, state and checks", True),
+                                       (27, "dashboards and their widgets", True),
+                                       (28, "passkeys and their challenges", True),
+                                       (29, "spans.seq: when each span reached the server", True),
+                                       (30, "alert outbox", True),
+                                       (31, "server settings (AWS reads)", True),
+                                       (32, "messages.current_key: purges by queue key", True),
+                                       (33, "redrive log", True),
+                                       (34, "triage of causes and their threads", True)]
     assert schema(from_main) == schema_new_file(from_main + ".new")
 
 
@@ -201,6 +211,37 @@ def test_schema_10_takes_the_bodies_out_of_the_spans_and_keeps_each_once(from_ma
         assert by_id[body_id] == (mid, before[row])
     # the send and the receive of a message carried the same text: one row
     assert len(stored) == len({(m, b) for m, b in by_id.values()}) < len(carried)
+
+
+def test_schema_25_lists_the_s3_receives_stored_before_it(tmp_path):
+    """QV-563: a file at 24 has its S3 receives only in spans; the upgrade puts each in s3_receives, key decoded."""
+    import sys
+    sys.path.insert(0, str(HERE))
+    from spans import SEC, T0, Consumer, to_proto
+
+    path = str(tmp_path / "s3.sqlite")
+    db = Database(path, store_bodies=frozenset({"orders"}))
+    et = T0 // 1_000_000 + 800
+    spans = [Consumer().s3_receive(T0 + 3 * SEC, f"sqs-{k}", f"rh-{k}", event_time_ms=et, sent_ms=et + 300,
+                                   start=T0 + 2 * SEC, key=k, etag="9dd4e461268c8034f5c8564e155c67a6")
+             for k in ("a+dir%2Fred.jpg", "other.jpg")]
+    db.insert(decode(to_proto(spans).SerializeToString(), "application/x-protobuf").records)
+    want = [(r["mid"], r["event_time_ms"]) for r in db.s3_receivers("photos", "a dir/red.jpg", 0, 2 ** 62)]
+    db.close()
+    assert want == [("sqs-a+dir%2Fred.jpg", et)]
+    c = sqlite3.connect(path, isolation_level=None)  # back to 24, as 24 left it
+    c.executescript(f"""DROP TABLE s3_receives; {migrations.S3_INDEXES}
+                        UPDATE schema_version SET version = 24 WHERE version = {migrations.LATEST};
+                        UPDATE meta SET value = '24' WHERE key = 'schema_version';""")
+    c.close()
+    db = Database(path, store_bodies=frozenset({"orders"}))
+    try:
+        assert db.migrated == list(range(25, migrations.LATEST + 1))
+        assert [(r["mid"], r["event_time_ms"]) for r in db.s3_receivers("photos", "a dir/red.jpg", 0, 2 ** 62)] == want
+        assert db.query("SELECT COUNT(*) AS n FROM s3_receives")[0]["n"] == 2
+    finally:
+        db.close()
+    assert schema(path) == schema_new_file(str(tmp_path / "new.sqlite"))
 
 
 def schema_new_file(path) -> dict:
@@ -251,6 +292,19 @@ def test_opening_again_does_not_migrate_again(from_main):
     assert db.migrated == []
     db.close()
     assert [v for v, *_ in version_rows(from_main)] == list(range(5, LATEST + 1))
+
+
+def test_schema_32_gives_every_message_the_key_of_its_queue(tmp_path):
+    path = file_at(tmp_path, 31)
+    c = sqlite3.connect(path)
+    c.execute("UPDATE messages SET current_key = ''")  # as a file from before 32 has it, once the column is added
+    c.commit()
+    c.close()
+    db = Database(path)
+    assert db.migrated == list(range(32, LATEST + 1))
+    [s] = db.summaries(["m1"])
+    db.close()
+    assert s["current_key"] == "orders"  # the schema 1 span has no URL: its key is its name (queues.key)
 
 
 # ---- every older version ---------------------------------------------------------------------------

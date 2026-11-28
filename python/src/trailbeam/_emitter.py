@@ -83,13 +83,17 @@ class Emitter:
 
     def emit(self, name: str, operation: str, queue_name: str, queue_url: str, attrs: dict,
              parent=None, start_ns: Optional[int] = None, end_ns: Optional[int] = None,
-             start_observed: bool = True, order: Optional[tuple] = None) -> None:
-        kind, op_type = KINDS[name]
+             start_observed: bool = True, order: Optional[tuple] = None, kind: Optional[str] = None,
+             system: Optional[str] = None) -> None:
+        """``kind`` and ``system``, when given, replace the span name's ``trailbeam.kind`` and
+        ``messaging.system.name`` (3.8: an SNS delivery is a ``trailbeam receive`` of kind ``sns.deliver``)."""
+        default_kind, op_type = KINDS[name]
+        kind = kind or default_kind
         base = {
             "trailbeam.schema_version": SCHEMA_VERSION,
             "trailbeam.kind": kind,
             "trailbeam.source": self.source,
-            "messaging.system.name": SYSTEMS.get(name, "aws.sqs"),
+            "messaging.system.name": system or SYSTEMS.get(name, "aws.sqs"),
             "messaging.operation.type": op_type,
             "messaging.operation.name": operation,
             "messaging.client.id": self.client_id,

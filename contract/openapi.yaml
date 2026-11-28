@@ -33,8 +33,9 @@ info:
     of the first admin being created.
 
     - No admin yet: with `TRAILBEAM_TOKEN` set, the API needs it (`Authorization: Bearer` or
-      `x-trailbeam-key`) or the `trailbeam_session` cookie the login page sets. Without it, every
-      request is served.
+      `x-trailbeam-key`) or the `trailbeam_session` cookie the login page sets, admin routes too: without
+      it they answer 401, and only with it 403 (there is no admin yet). Without `TRAILBEAM_TOKEN`, every
+      request but admin routes is served.
     - Once an admin exists: the API needs a person, an admin or a member. That means a personal API
       token (`Authorization: Bearer tbp_...`) or a sign-in session (the `trailbeam_sid` cookie, or
       `__Host-trailbeam_sid` over HTTPS), from an email and password or from single sign-on. `TRAILBEAM_TOKEN` then works only for ingest and
@@ -45,9 +46,11 @@ info:
 
     Accounts are a preview: the server ignores them unless it runs with `--accounts`
     (`TRAILBEAM_ACCOUNTS=1`). Off, the rules without an admin apply, whatever the store holds, and
-    `/api/users`, `/api/tokens/ingest` and `/api/me/tokens` behave as on a store without accounts.
+    `/api/users` and `/api/tokens/ingest` behave as on a store without accounts, and `/api/me/tokens` and
+    `/api/me/passkeys` answer 403 (users and roles are off). An admin made earlier is kept, and works again
+    once the server runs with them on.
 
-    **People and tokens.** The first admin is made with `trailbeam users create --role admin`, with
+    **People and tokens.** The first admin is made with `trailbeam users create --accounts --role admin`, with
     `TRAILBEAM_ADMIN_EMAIL` and `TRAILBEAM_ADMIN_PASSWORD_FILE`, or with the one-time link
     `trailbeam start` prints (`/setup#code=...`). After that, admins manage people and ingest tokens with
     `/api/users` and `/api/tokens/ingest` (the web screen's People and Tokens pages) or with
@@ -59,6 +62,15 @@ info:
     `/login/oidc` sends the browser to the identity provider, and `/login/oidc/callback` is where the
     provider sends it back (the redirect URI to register there). They start the same sign-in session as a
     password does, and are not part of this API either.
+
+    **Sign in with GitHub** (with `--github-client-id` and `--public-url`) adds two web pages of the same
+    kind: `/login/github` sends the browser to GitHub, and `/login/github/callback` is where GitHub sends
+    it back (the OAuth app's callback URL). They start the same sign-in session too.
+
+    **Passkeys** (WebAuthn, with `--public-url` and `pip install "trailbeam[server,passkeys]"`): the sign-in
+    page's Sign in with a passkey posts JSON to `/login/passkey/options` for a challenge and to `/login/passkey`
+    with the signed answer, which starts the same session. They are part of the sign-in page, not of this API.
+    Anyone signed in adds and removes their own passkeys with `/api/me/passkeys`.
 servers:
   - url: http://127.0.0.1:4318
     description: A Trailbeam server started with its defaults.
@@ -68,7 +80,7 @@ tags:
   - name: Problems
     description: Messages delivered more than once, and messages with no final delete.
   - name: Events
-    description: The recorded steps of every message in a time window, and their counts over time.
+    description: The recorded steps of every message in a time window, the events the Event explorer lists (inferred ones included), and their counts over time.
   - name: Tenants
     description: Per-tenant counts and tenant name search.
   - name: Queues
@@ -79,6 +91,30 @@ tags:
     description: Who can sign in, and their role. Admins only.
   - name: Tokens
     description: Ingest tokens (admins only) and your own personal API tokens.
+  - name: Account
+    description: Your own account. Your passkeys, which sign you in instead of a password.
+  - name: Dashboards
+    description: |
+      Dashboards, their widgets, and what each widget draws over a time range (the hosted app's dashboards). A
+      preview: answered only while `TRAILBEAM_DASHBOARDS` is on (1, true, yes or on); off, every route is a `404`.
+  - name: Alerts
+    description: |
+      "Alert me" rules on Stuck's causes, the channels alerts go to (Slack, a signed webhook, email), and what
+      each rule said at the last check. Answered only while the scheduled check is on (`TRAILBEAM_ALERT_CHECK`);
+      off, every route is a `404`.
+  - name: Settings
+    description: |
+      The server's settings. Admins only (anyone, before accounts exist).
+  - name: Redrive
+    description: |
+      Moving every message in a dead-letter queue back to the queues they came from, with SQS's message move
+      task, and the log of who asked for it. Available only while AWS is on and an admin has named the
+      dead-letter queues to redrive (`redrive` in `/api/settings/aws`); until then no route makes an AWS call.
+  - name: Triage
+    description: |
+      Triage on Stuck's causes: who has a cause, whether it is resolved (now or in the next version) or ignored
+      (for a time or until N more messages), whether it regressed, and its thread of notes. Members read and
+      act; an admin deletes anyone's note. Before accounts exist, whoever the server lets in does.
   - name: Ingest
     description: Where the packages and the OpenTelemetry Collector send spans. Not part of the API.
 security:
@@ -107,13 +143,13 @@ paths:
               examples:
                 open:
                   summary: A server without a token or an admin
-                  value: {"auth": "off", "via": "none", "user": null, "sign_out": false}
+                  value: {"auth": "off", "via": "none", "user": null, "sign_out": false, "features": {"dashboards": false, "alerts": false, "accounts": false}}
                 person:
                   summary: With a personal API token, once an admin exists
-                  value: {"auth": "accounts", "via": "personal_token", "user": {"id": 2, "email": "ana@example.com", "name": "Ana", "role": "member"}, "sign_out": false}
+                  value: {"auth": "accounts", "via": "personal_token", "user": {"id": 2, "email": "ana@example.com", "name": "Ana", "role": "member"}, "sign_out": false, "features": {"dashboards": true, "alerts": true, "accounts": true}}
                 proxy:
                   summary: Signed in by a proxy in front of the server (`--proxy-auth-header`)
-                  value: {"auth": "accounts", "via": "proxy", "user": {"id": 3, "email": "bo@example.com", "name": "bo", "role": "member"}, "sign_out": true}
+                  value: {"auth": "accounts", "via": "proxy", "user": {"id": 3, "email": "bo@example.com", "name": "bo", "role": "member"}, "sign_out": true, "features": {"dashboards": false, "alerts": false, "accounts": true}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -132,10 +168,15 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [users]
+                required: [users, sends_email]
                 properties:
                   users: {type: array, items: {$ref: '#/components/schemas/User'}}
-              example: {"users": [{"id": 1, "email": "ada@example.com", "name": "Ada", "role": "admin", "status": "active", "created_at_ms": 1795400000000, "last_sign_in_ms": 1795480000000, "you": true, "single_sign_on": false}, {"id": 2, "email": "ben@example.com", "name": "Ben", "role": "member", "status": "invited", "created_at_ms": 1795410000000, "last_sign_in_ms": null, "you": false, "single_sign_on": true}]}
+                  sends_email:
+                    type: boolean
+                    description: |
+                      The server has a mail server set up (`TRAILBEAM_SMTP_HOST`), so adding a person and making
+                      a link email the link to them. Added in 0.5.
+              example: {"sends_email": false, "users": [{"id": 1, "email": "ada@example.com", "name": "Ada", "role": "admin", "status": "active", "created_at_ms": 1795400000000, "last_sign_in_ms": 1795480000000, "you": true, "single_sign_on": false, "passkeys": 1}, {"id": 2, "email": "ben@example.com", "name": "Ben", "role": "member", "status": "invited", "created_at_ms": 1795410000000, "last_sign_in_ms": null, "you": false, "single_sign_on": true, "passkeys": 0}]}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
@@ -144,9 +185,17 @@ paths:
       tags: [People]
       summary: Add a person and get their invite link
       description: |
-        Adds a person with no password yet, and returns their one-time invite link. Give the link to them
-        privately: whoever opens it chooses the password. It lasts 7 days. `name` defaults to the part of
-        the email before `@`, and `role` to `member`. Needs an admin. Added in 0.5.
+        Adds a person with no password yet, and makes their one-time invite link. It lasts 7 days. With a
+        mail server set up (`TRAILBEAM_SMTP_HOST`), the server emails the link to them, unless `send_email`
+        is `false`; once sent, the answer leaves out `link.url`. Otherwise, or when sending fails, the answer
+        has the link: give it to them privately, since whoever opens it chooses the password. `name` defaults
+        to the part of the email before `@`, and `role` to `member`. Needs an admin. Added in 0.5.
+
+        Only someone signed in in a browser gets the link, shown or emailed. With a personal API token or a
+        sign-in through the proxy the person is still added, but the answer leaves out `link.url`, nothing is
+        emailed (`email` is `null`), and `send_email` `true` gets `403` (`reason` `needs_a_session`) with
+        nobody added: whoever opens the link is signed in and could add a passkey that outlives the token,
+        and the caller chose the address it would go to. Make or email a link from the People page instead.
       requestBody:
         required: true
         content:
@@ -158,6 +207,7 @@ paths:
                 email: {type: string, maxLength: 254}
                 name: {type: string, maxLength: 200}
                 role: {type: string, enum: [admin, member], default: member}
+                send_email: {$ref: '#/components/schemas/SendEmail'}
             example: {"email": "ben@example.com", "name": "Ben", "role": "member"}
       responses:
         '201':
@@ -166,7 +216,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/UserWithLink'}
-              example: {"user": {"id": 2, "email": "ben@example.com", "name": "Ben", "role": "member", "status": "invited", "created_at_ms": 1795410000000, "last_sign_in_ms": null, "you": false, "single_sign_on": false}, "link": {"kind": "invite", "url": "http://127.0.0.1:4318/set-password#code=8bV1q0Jm0h6rWw2y7mM5c3xQKk0p0b2N7Hn8yZtq1sE", "expires_at_ms": 1796014800000}}
+              example: {"user": {"id": 2, "email": "ben@example.com", "name": "Ben", "role": "member", "status": "invited", "created_at_ms": 1795410000000, "last_sign_in_ms": null, "you": false, "single_sign_on": false, "passkeys": 0}, "link": {"kind": "invite", "url": "http://127.0.0.1:4318/set-password#code=8bV1q0Jm0h6rWw2y7mM5c3xQKk0p0b2N7Hn8yZtq1sE", "expires_at_ms": 1796014800000}, "email": null}
         '400': {$ref: '#/components/responses/BadBody'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -223,7 +273,7 @@ paths:
       tags: [People]
       summary: Remove a person
       description: |
-        Removes the person with their sessions, personal API tokens and links. The last admin who can sign
+        Removes the person with their sessions, personal API tokens, passkeys and links. The last admin who can sign
         in can't be removed (`409`, `reason` `last_admin`). Needs an admin. Added in 0.5.
       parameters: [{$ref: '#/components/parameters/user_id'}]
       responses:
@@ -258,13 +308,21 @@ paths:
       description: |
         A new one-time link for the person: an invite (`kind` `invite`, 7 days) if they have no password
         yet, else a password reset (`kind` `reset`, 24 hours). It replaces their earlier link. Opening it
-        and choosing a password ends their other sessions. A disabled person gets a `409`. Send `{}` as the
-        body. Needs an admin. Added in 0.5.
+        and choosing a password ends their other sessions and removes their passkeys. A disabled person
+        gets a `409`. With a mail server set up, the link is emailed to them as when adding a person
+        (`send_email`). Send `{}` as the body. Needs an admin. Added in 0.5.
+
+        A personal API token or a sign-in through the proxy gets `403` (`reason` `needs_a_session`), emailed
+        or not, with the person's earlier link kept: whoever opens a link is signed in and could add a
+        passkey that outlives the token. Make one from the People page, signed in in a browser.
       parameters: [{$ref: '#/components/parameters/user_id'}]
       requestBody:
         content:
           application/json:
-            schema: {type: object}
+            schema:
+              type: object
+              properties:
+                send_email: {$ref: '#/components/schemas/SendEmail'}
             example: {}
       responses:
         '201':
@@ -280,6 +338,64 @@ paths:
         '409': {$ref: '#/components/responses/Conflict'}
         '413': {$ref: '#/components/responses/BodyTooLarge'}
         '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/users/{user_id}/passkeys:
+    get:
+      operationId: list-user-passkeys
+      x-example-request: /api/users/2/passkeys
+      tags: [People]
+      summary: List a person's passkeys
+      description: |
+        The passkeys that can sign the person in, as their own Account page lists them, so an admin can see
+        one the person didn't add. `on` says whether this server has passkeys on. Needs an admin. Added in 0.5.
+      parameters: [{$ref: '#/components/parameters/user_id'}]
+      responses:
+        '200':
+          description: Their passkeys, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [passkeys, 'on']
+                properties:
+                  passkeys: {type: array, items: {$ref: '#/components/schemas/Passkey'}}
+                  'on': {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NoSuchThing'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: remove-user-passkeys
+      x-example-request: /api/users/2/passkeys
+      tags: [People]
+      summary: Remove all of a person's passkeys
+      description: |
+        None of them can sign the person in any more. Their sessions stay: a password reset link
+        (`POST /api/users/{user_id}/link`) ends those and removes the passkeys too, once the person uses it.
+        `passkeys` says how many were removed. Needs an admin. Added in 0.5.
+      parameters: [{$ref: '#/components/parameters/user_id'}]
+      responses:
+        '200':
+          description: Removed.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [removed]
+                properties:
+                  removed:
+                    type: object
+                    additionalProperties: false
+                    required: [id, passkeys]
+                    properties: {id: {type: integer}, passkeys: {type: integer, minimum: 0}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NoSuchThing'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
         '500': {$ref: '#/components/responses/InternalError'}
         '503': {$ref: '#/components/responses/StoreUnreachable'}
   /api/tokens/ingest:
@@ -404,6 +520,9 @@ paths:
         A new personal API token that acts as you, with your role. `secret` is the token, shown only in this
         answer. `expires_in_days` from 1 to 3650; leave it out or send null for a token that works until it
         is revoked. Needs a person. Added in 0.5.
+
+        A personal API token can't create one (`403`, `reason` `needs_a_session`): sign in in a browser, or
+        through the proxy, so that a short-lived token can't leave behind one that outlives it.
       requestBody:
         required: true
         content:
@@ -447,6 +566,153 @@ paths:
       parameters: [{$ref: '#/components/parameters/token_id'}]
       responses:
         '200': {$ref: '#/components/responses/Revoked'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NoSuchThing'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/me/passkeys:
+    get:
+      operationId: list-my-passkeys
+      tags: [Account]
+      summary: List your passkeys
+      description: |
+        The passkeys that can sign you in (WebAuthn: Face ID, Touch ID, Windows Hello, a phone or a security
+        key). `on` says whether this server has passkeys on: they need `--public-url` (`TRAILBEAM_PUBLIC_URL`)
+        and `pip install "trailbeam[server,passkeys]"`. With them off the list still answers, and the passkeys
+        in it can't sign anyone in until they are on again. `can_add` says whether this request may add one:
+        only when signed in in a browser, not with a personal API token or through the proxy. Needs a person:
+        otherwise `403`. Added in 0.5.
+      responses:
+        '200':
+          description: Your passkeys, oldest first.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [passkeys, 'on', can_add]
+                properties:
+                  passkeys: {type: array, items: {$ref: '#/components/schemas/Passkey'}}
+                  'on': {type: boolean}
+                  can_add: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: add-my-passkey
+      tags: [Account]
+      summary: Add a passkey
+      description: |
+        Saves the passkey the browser made with `navigator.credentials.create`, from the options of
+        `POST /api/me/passkeys/options`. `credential` is the browser's answer as JSON, its binary fields in
+        base64url (the shape of `PublicKeyCredential.toJSON()`). The challenge in it works once, for 5 minutes.
+        The passkey must check the person (user verification). `400`: the answer doesn't check out, or its
+        challenge ran out or was used. `409`: passkeys are off (`reason` `passkeys_off`), or the passkey is saved
+        already or you have 20, the most one person can have (`passkey_taken`). Needs a browser session: a
+        personal API token or a sign-in through the proxy gets `403` (`reason` `needs_a_session`), so a token
+        can't add a passkey that outlives it. Each passkey added is logged with the client's address. Added in
+        0.5.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, credential]
+              properties:
+                name: {type: string, maxLength: 100, description: 'What the list calls it, such as `Chrome on Mac`.'}
+                credential: {type: object, description: The browser's answer to `navigator.credentials.create`.}
+            example: {"name": "Chrome on Mac", "credential": {"id": "...", "rawId": "...", "type": "public-key", "response": {"clientDataJSON": "...", "attestationObject": "...", "transports": ["internal"]}}}
+      responses:
+        '201':
+          description: The passkey, saved.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [passkey]
+                properties:
+                  passkey: {$ref: '#/components/schemas/Passkey'}
+        '400': {$ref: '#/components/responses/BadBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/me/passkeys/options:
+    post:
+      operationId: passkey-options
+      tags: [Account]
+      summary: Start adding a passkey
+      description: |
+        What the browser's `navigator.credentials.create` needs to make a passkey for you on this server: its
+        `publicKey` options as JSON, binary fields in base64url, with a new challenge that works once, for 5
+        minutes. The relying party is the host name of `--public-url`; your passkeys are left out
+        (`excludeCredentials`), so an authenticator doesn't make a second one. Send `{}`. `409` while passkeys
+        are off (`reason` `passkeys_off`). Needs a browser session, as adding one does (`403`, `reason`
+        `needs_a_session`). Added in 0.5.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {type: object}
+            example: {}
+      responses:
+        '200':
+          description: The options.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [options]
+                properties:
+                  options:
+                    type: object
+                    description: '`PublicKeyCredentialCreationOptions` as JSON (`rp`, `user`, `challenge`, `pubKeyCredParams`, `authenticatorSelection` and more).'
+                    required: [rp, user, challenge, pubKeyCredParams]
+        '400': {$ref: '#/components/responses/BadBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/Conflict'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/me/passkeys/{passkey_id}:
+    delete:
+      operationId: remove-my-passkey
+      x-example-request: /api/me/passkeys/1
+      tags: [Account]
+      summary: Remove one of your passkeys
+      description: |
+        It can't sign you in any more. Sessions it started stay until they end or you sign out there. Only your
+        own passkeys: another person's is a `404`. The authenticator still holds it: remove it there too. Needs
+        a person. Added in 0.5.
+      parameters: [{$ref: '#/components/parameters/passkey_id'}]
+      responses:
+        '200':
+          description: Removed.
+          headers: {Cache-Control: {$ref: '#/components/headers/NoStore'}}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [removed]
+                properties:
+                  removed:
+                    type: object
+                    additionalProperties: false
+                    required: [id]
+                    properties: {id: {type: integer}}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NoSuchThing'}
@@ -1032,6 +1298,115 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/timeline-events:
+    get:
+      operationId: list-timeline-events
+      x-example-request: /api/timeline-events?from_ms=1794852337380&to_ms=1794852337386&limit=5
+      tags: [Events]
+      summary: List the Event explorer's events, inferred ones included
+      description: |
+        Returns what happened to the messages active in a time window, one event per thing that
+        happened, newest first, made from each message's timeline. Unlike `GET /api/events`, this
+        includes what a timeline infers: an expired visibility timeout, a move to the dead-letter
+        queue, the Lambda trigger's delete after a successful handler, and a Lambda invocation that
+        never reported an outcome. This is what the Event explorer lists, here and in the hosted app.
+
+        The events are made by the same rules as `eventsOfTimeline` in `@trailbeam/ui`, so the field
+        names are that function's, in camelCase. A field an event has no value for is left out.
+
+        The messages read are those with a stored span in the window, or up to the Lambda timeout
+        before it, most recently active first, at most `limit` of them. Only their events in the
+        window, both ends included, are returned. A message's stored body (contract section 15) is
+        on the event whose span carried it, for queues the server stores bodies for.
+
+        The window is `from_ms` to `to_ms`, both included. Without them it is the last `since_s`
+        seconds, by default a day.
+      parameters:
+        - $ref: '#/components/parameters/window_from_ms'
+        - $ref: '#/components/parameters/window_to_ms'
+        - $ref: '#/components/parameters/since_s'
+        - $ref: '#/components/parameters/lambda_timeout_s'
+        - name: limit
+          in: query
+          description: The largest number of messages to read. `capped` says when the window had more.
+          schema: {type: integer, minimum: 1, maximum: 2000, default: 1000}
+        - name: queue
+          in: query
+          description: |
+            Only the messages with a span on these queues in the window, and only their events on
+            them: up to 10 queues, comma-separated, each a queue's key (`key` in `GET /api/flows`) or
+            its name. The limit is then of these queues' messages, so a busier queue doesn't take a
+            quieter one's places. A queue of the same name in another account or region is another
+            queue; a name that more than one queue has is a 400 that lists their keys. A move to the
+            dead-letter queue is on the queue the message left, and is found by asking for the
+            dead-letter queue too when its receive is the message's only span in the window.
+          schema: {type: string}
+          example: 123456789012/eu-west-1/orders
+      responses:
+        '200':
+          description: The events of the window's messages, newest first.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TimelineEventPage'}
+              example:
+                from_ms: 1794852337380
+                to_ms: 1794852337386
+                events:
+                - key: m-pay-2:e4
+                  ms: 1794852337385
+                  event: receive
+                  status: ok
+                  queue: payments
+                  messageId: m-pay-2
+                  producer: checkout-api
+                  detail: ''
+                  source: package
+                  hasPage: true
+                  live: true
+                  tenant: globex
+                  attrs:
+                    message.ApproximateReceiveCount: 2
+                    message.tenant: globex
+                    message.tenantSource: message_attribute
+                    message.BodySize: 40
+                    message.SentTimestamp: 1794852336914
+                    message.ApproximateFirstReceiveTimestamp: 1794852336919
+                    queue.account: '123456789012'
+                    queue.region: us-east-1
+                  service: orders-worker
+                  consumer: orders-worker
+                  receiveCount: 2
+                  call: ReceiveMessage
+                - key: m-pay-2:e3
+                  ms: 1794852337385
+                  event: visibility_expired
+                  status: ok
+                  queue: payments
+                  messageId: m-pay-2
+                  producer: checkout-api
+                  detail: Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive
+                  source: inferred
+                  hasPage: true
+                  live: true
+                  tenant: globex
+                  attrs:
+                    message.tenant: globex
+                    message.tenantSource: message_attribute
+                    message.BodySize: 40
+                    queue.account: '123456789012'
+                    queue.region: us-east-1
+                  service: sqs
+                  consumer: orders-worker
+                  receiveCount: 1
+                messages: 5
+                capped: true
+                bodies_capped: false
+                queues: [payments]
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '501': {$ref: '#/components/responses/NotImplemented'}
   /api/causes:
     get:
       operationId: list-causes
@@ -1198,6 +1573,98 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/queues/now:
+    get:
+      operationId: get-queues-now
+      x-example-request: /api/queues/now?keys=billing
+      tags: [Queues]
+      summary: Get what is in several queues now
+      description: |
+        `/api/queues/{queue}/now` for several queues in one request: what the Overview asks for its queues. Each
+        queue's answer is the one `/api/queues/{queue}/now` gives, by the key or name it was asked by.
+
+        With AWS reads on, the queues are read from AWS together: one CloudWatch GetMetricData per region for all
+        of them, kept a minute, so every viewer who asks for the same queues that minute gets the kept read. Only
+        the CloudWatch metrics the Overview's health uses are read: the age of the oldest message, messages sent
+        and deleted, and the dead-letter queue's depth. The queue's depth and messages in flight are SQS's own
+        counts, from GetQueueAttributes. CloudWatch bills each metric read, so a person's requests may have at most
+        3,000 metrics read that the server had not kept, a minute (everyone using the shared token, or no token,
+        counts as one). Past that, a queue's `aws.errors` says CloudWatch was not read this time.
+      parameters:
+        - name: keys
+          in: query
+          description: The queues' keys or names, comma-separated, 100 at most. Left out, no queue is answered.
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: The most messages to read for each queue, oldest first (default and maximum 1000).
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 1000}
+        - name: minutes
+          in: query
+          description: As for `/api/queues/{queue}/now`.
+          schema: {type: integer, minimum: 1, maximum: 576000}
+        - $ref: '#/components/parameters/lambda_timeout_s'
+      responses:
+        '200':
+          description: Each queue's messages now, by the key or name asked.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [minutes, queues, errors]
+                additionalProperties: false
+                properties:
+                  minutes:
+                    type: [integer, 'null']
+                    description: The `minutes` asked, or null when none was.
+                  queues:
+                    type: object
+                    description: Each queue's answer, as `/api/queues/{queue}/now` gives it, by the key or name asked.
+                    additionalProperties: {$ref: '#/components/schemas/QueueNow'}
+                  errors:
+                    type: object
+                    description: Why a key or name was not read (a name more than one queue has), by the key or name.
+                    additionalProperties: {type: string}
+              example:
+                minutes: null
+                errors: {}
+                queues:
+                  billing:
+                    queue: {key: 123456789012/eu-west-1/billing, name: billing, account: '123456789012', region: eu-west-1,
+                            fifo: false}
+                    nowMs: 1794855600000
+                    config: {visibilityTimeoutS: null, retentionS: null, maxReceiveCount: 5, dlq: null, arn: null,
+                             lambdaTimeoutS: 900, visibilityKnown: false}
+                    held:
+                    - id: 7c0e5a52-1b2f-4f0e-9a51-3d1f0b6a9e10
+                      producer: billing-api
+                      consumer: billing-worker
+                      sentMs: 1794855580000
+                      receiveCount: 1
+                      state: in_flight
+                      lastReceiveMs: 1794855590000
+                      untilMs: 1794855620000
+                      leftS: 20
+                      used: 0.3333333333333333
+                      timeoutS: 30
+                      events: []
+                    capped: false
+                    instrumented: {visible: 0, inFlight: 1}
+                    totals: null
+                    uninstrumented: null
+                    notSeenOnDlq: []
+                    seenOnDlq: 0
+                    deleted:
+                    - {id: 0b9e7d3c-55a4-4c47-8f0e-2a6d1c9e8b71, atMs: 1794855571000}
+                    producers:
+                    - {name: billing-api, n: 1}
+                    aws: {status: not_configured, detail: 'AWS reads are off on this server, so the queue''s settings and depth are not read. An admin turns them on in Settings, under AWS.', accountId: null, region: null, readAt: null, settings: null, series: {}, triggers: null, errors: []}
+                    live: {status: not_configured, detail: 'AWS reads are off on this server, so the queue''s settings and depth are not read. An admin turns them on in Settings, under AWS.', readAt: null, visibilityTimeoutS: null, retentionS: null, delayS: null, maxReceiveCount: null, dlq: null, fifo: null, visible: null, inFlight: null, oldestS: null, dlqDepth: null, oldestAsOf: null, dlqAsOf: null, oldestUnpublished: false, dlqUnpublished: false, windows: [], stuck: 1, nearDlq: null}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '501': {$ref: '#/components/responses/NotImplemented'}
   /api/queues/{queue}/series:
     get:
       operationId: get-queue-series
@@ -1205,8 +1672,10 @@ paths:
       tags: [Queues]
       summary: Get a queue's series
       description: |
-        Returns one queue's figures per time bucket: what the queue page charts. Every figure counts spans
-        your services reported. Nothing here reads the queue itself.
+        Returns one queue's figures per time bucket: what the queue page charts. Every figure in `series` counts
+        spans your services reported. Nothing here reads the queue itself. `aws` is what AWS says about the queue
+        over the window (its settings, CloudWatch at the step, its Lambda triggers) when AWS reads are on for it;
+        while they are off its `status` is `not_configured` and no AWS call is made.
 
         - `sends`: messages sent to the queue, except sends SQS deduplicated on a FIFO queue.
         - `receives`: receives from the queue. `re_receives`: the receives among them with a receive count of 2 or
@@ -1293,6 +1762,106 @@ paths:
                   handler_samples: 210
                 versions:
                 - {service: orders-worker, version: 1.4.3, first_ms: 1794853140000}
+                aws: {status: not_configured, detail: 'AWS reads are off on this server, so the queue''s settings and depth are not read. An admin turns them on in Settings, under AWS.', accountId: null, region: null, readAt: null, settings: null, series: {}, triggers: null, errors: []}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '501': {$ref: '#/components/responses/NotImplemented'}
+  /api/queues/{queue}/now:
+    get:
+      operationId: get-queue-now
+      x-example-request: /api/queues/billing/now
+      tags: [Queues]
+      summary: Get what is in a queue now
+      description: |
+        Returns the messages your services sent or received that are in the queue right now, each visible or in
+        flight, worked out from their spans: "In ‹queue› now" on the Overview. Trailbeam never receives from the
+        queue, so this lists only instrumented messages. While AWS reads are off (the default, see
+        `/api/settings/aws`), or on but not for this queue, no AWS call is made: it can't say what else the queue
+        holds (`totals` and `uninstrumented` are null), and the queue's own settings are not known (`config`).
+        With reads on for the queue, `config` has the queue's settings from GetQueueAttributes, `totals` SQS's own
+        counts, and `uninstrumented` what the spans don't account for.
+
+        - A message is in the queue when it has a send or receive on this queue, no accepted delete of its latest
+          receive and no Lambda success for it, it was not purged, and its latest receive is not on another queue
+          (one received on its dead-letter queue has left). One sent longer ago than the queue's retention period
+          (14 days, SQS's longest, when it was not read) has left too.
+        - A received message is in flight until its visibility timeout runs out, counted from its latest receive. The
+          timeout is the queue's, or SQS's default of 30 s when it was not read (`config.visibilityKnown` is false),
+          or the one an accepted ChangeMessageVisibility on that receive set, counted from that change. After that
+          the message is visible.
+          A message never received is visible.
+        - `notSeenOnDlq`: messages received `maxReceiveCount` times (the queue's redrive policy when read, else as
+          configured for the queue on this server)
+          whose last timeout ran out. SQS moves such a message to the dead-letter queue on the next receive attempt,
+          so it is not listed as in the queue. Inferred, not observed.
+        - `deleted`: accepted deletes and Lambda successes on the queue in the past minute. `seenOnDlq`: messages
+          SQS moved from this queue to a dead-letter queue in the past hour, as receives from the dead-letter queue
+          reported.
+
+        - `aws`: what AWS says about the queue (its settings, its CloudWatch figures over the past `minutes` when
+          that is given, and its Lambda triggers), and `live`: the queue's figures worked out from that and the
+          spans, as the Overview's queue card shows them. `aws.status` is `not_configured` while reads are off.
+
+        The fields are the hosted app's, in its camelCase, so the shared view reads either. `{queue}` is the queue's
+        key, URL-encoded, or its name when only one queue has that name, as for `/api/queues/{queue}/series`.
+        SQLite and Postgres both answer. A store without per-queue events (a third-party `Store`) answers 501.
+      parameters:
+        - name: queue
+          in: path
+          required: true
+          description: The queue's key or name.
+          schema: {type: string}
+        - name: limit
+          in: query
+          description: The most messages to read, oldest first (default and maximum 1000). `capped` says when there were more.
+          schema: {type: integer, minimum: 1, maximum: 1000, default: 1000}
+        - name: minutes
+          in: query
+          description: |
+            With AWS reads on: read CloudWatch over the past this many minutes (at least 60), at one minute, or five
+            past six hours, as the Overview does. Left out, no CloudWatch figures are read, only GetQueueAttributes and
+            the Lambda triggers.
+          schema: {type: integer, minimum: 1, maximum: 576000}
+        - $ref: '#/components/parameters/lambda_timeout_s'
+      responses:
+        '200':
+          description: The instrumented messages in the queue now.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/QueueNow'}
+              example:
+                queue: {key: 123456789012/eu-west-1/billing, name: billing, account: '123456789012', region: eu-west-1,
+                        fifo: false}
+                nowMs: 1794855600000
+                config: {visibilityTimeoutS: null, retentionS: null, maxReceiveCount: 5, dlq: null, arn: null,
+                         lambdaTimeoutS: 900, visibilityKnown: false}
+                held:
+                - id: 7c0e5a52-1b2f-4f0e-9a51-3d1f0b6a9e10
+                  producer: billing-api
+                  consumer: billing-worker
+                  sentMs: 1794855580000
+                  receiveCount: 1
+                  state: in_flight
+                  lastReceiveMs: 1794855590000
+                  untilMs: 1794855620000
+                  leftS: 20
+                  used: 0.3333333333333333
+                  timeoutS: 30
+                  events: []
+                capped: false
+                instrumented: {visible: 0, inFlight: 1}
+                totals: null
+                uninstrumented: null
+                notSeenOnDlq: []
+                seenOnDlq: 0
+                deleted:
+                - {id: 0b9e7d3c-55a4-4c47-8f0e-2a6d1c9e8b71, atMs: 1794855571000}
+                producers:
+                - {name: billing-api, n: 1}
+                aws: {status: not_configured, detail: 'AWS reads are off on this server, so the queue''s settings and depth are not read. An admin turns them on in Settings, under AWS.', accountId: null, region: null, readAt: null, settings: null, series: {}, triggers: null, errors: []}
+                live: {status: not_configured, detail: 'AWS reads are off on this server, so the queue''s settings and depth are not read. An admin turns them on in Settings, under AWS.', readAt: null, visibilityTimeoutS: null, retentionS: null, delayS: null, maxReceiveCount: null, dlq: null, fifo: null, visible: null, inFlight: null, oldestS: null, dlqDepth: null, oldestAsOf: null, dlqAsOf: null, oldestUnpublished: false, dlqUnpublished: false, windows: [], stuck: 1, nearDlq: null}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -1362,6 +1931,87 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
         '501': {$ref: '#/components/responses/NotImplemented'}
+  /api/trace-messages:
+    get:
+      operationId: list-trace-messages
+      x-example-request: /api/trace-messages?trace_id=fadabf9618f075ceef41ce1aae47aab3&from_ms=1794852000000&to_ms=1794855600000
+      tags: [Messages]
+      summary: Find the messages of a trace
+      description: |
+        Returns the messages with a span in the trace, most recently active first. Only spans that
+        ended in the time window are read. Without `trace_id` the list is empty. The top bar's search
+        uses this for a trace ID.
+      parameters:
+        - name: trace_id
+          in: query
+          description: The trace ID, 32 hex digits in any case.
+          schema: {type: string}
+          example: fadabf9618f075ceef41ce1aae47aab3
+        - name: limit
+          in: query
+          description: The largest number of messages to return.
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - $ref: '#/components/parameters/window_from_ms'
+        - $ref: '#/components/parameters/window_to_ms'
+        - $ref: '#/components/parameters/since_s'
+      responses:
+        '200':
+          description: The trace's messages and the window that was searched.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TraceMessages'}
+              example:
+                trace_id: fadabf9618f075ceef41ce1aae47aab3
+                from_ms: 1794852000000
+                to_ms: 1794855600000
+                messages:
+                - message_id: m-bill-1
+                  last_seen_ms: 1794852337462
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/services:
+    get:
+      operationId: list-services
+      x-example-request: /api/services?from_ms=1794852000000&to_ms=1794855599999
+      tags: [Messages]
+      summary: List the services that send spans
+      description: |
+        Returns each service with a span that ended in the time window: its spans in the window,
+        when its newest span ended, and that span's `service.version`. A service with spans in the
+        window just before, of the same length, and none in this one is listed too, with
+        `gone_quiet` set and its newest span from then. Gone quiet services come first, then the
+        most recent span first. The Services page uses this.
+      parameters:
+        - $ref: '#/components/parameters/window_from_ms'
+        - $ref: '#/components/parameters/window_to_ms'
+        - $ref: '#/components/parameters/since_s'
+      responses:
+        '200':
+          description: The services and the windows that were read.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Services'}
+              example:
+                from_ms: 1794852000000
+                to_ms: 1794855599999
+                previous_from_ms: 1794848400000
+                services:
+                - service: billing-worker
+                  spans: 0
+                  last_span_ms: 1794851200000
+                  version: 1.8.0
+                  gone_quiet: true
+                - service: orders-api
+                  spans: 1204
+                  last_span_ms: 1794855590000
+                  version: 2.4.0
+                  gone_quiet: false
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/tenants/search:
     get:
       operationId: search-tenants
@@ -1734,6 +2384,1191 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/IngestStatus'}
               example: {"code": 14, "message": "Trailbeam can't reach its store (the database is down or unreachable). Nothing in this export was stored. Retry after 1 s."}
+  /api/settings/aws:
+    get:
+      operationId: get-aws-settings
+      x-example-request: /api/settings/aws
+      tags: [Settings]
+      summary: Read the AWS settings
+      description: |
+        Whether the server reads what AWS says about its queues (their settings, CloudWatch depth and age,
+        Lambda triggers), which queues, and whether the reads can work. Off by default: with reads off the
+        server makes no AWS call of any kind. The credentials are boto3's own (environment variables, a
+        profile, an instance or task role) and are never kept by Trailbeam; the reads need only
+        `sqs:GetQueueAttributes`, `cloudwatch:GetMetricData` and `lambda:ListEventSourceMappings`. Only the
+        settings decide where those credentials read: a queue is read only in `accountId` (else the
+        credentials' own account, from `sts:GetCallerIdentity`, which needs no permission), in `region` or
+        one of `regions`, and only when the store has spans for it. Needs an admin.
+      responses:
+        '200':
+          description: The settings and what the reads can do.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AwsSettingsView'}
+              example: {"settings": {"enabled": false, "queues": [], "redrive": [], "region": null, "regions": [], "accountId": null, "updatedAt": null, "updatedBy": null}, "status": {"on": false, "queues": 0, "boto3": true, "credentials": null, "region": null, "problem": null}}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    patch:
+      operationId: change-aws-settings
+      tags: [Settings]
+      summary: Change the AWS settings
+      description: |
+        Sets the fields given and keeps the others. `queues` is a list of names, or one text with a name per
+        line; names are trimmed, and empty lines and repeats dropped. `redrive`, the dead-letter queues to
+        redrive, is given the same way. `regions` likewise, one per line or with commas. An empty `region` or
+        `accountId` clears it. Reads are on once `enabled` is true and at least one queue is named. Every AWS
+        read kept from
+        before the change is dropped. Needs an admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                enabled: {type: boolean}
+                queues:
+                  oneOf: [{type: array, items: {type: string}}, {type: string}]
+                redrive:
+                  oneOf: [{type: array, items: {type: string}}, {type: string}]
+                region: {type: [string, 'null']}
+                regions:
+                  oneOf: [{type: array, items: {type: string}}, {type: string}, {type: 'null'}]
+                accountId: {type: [string, 'null']}
+            example: {"enabled": true, "queues": ["orders", "billing-*"], "region": "eu-west-1"}
+      responses:
+        '200':
+          description: The settings after the change.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/AwsSettingsView'}
+        '400':
+          description: A field has a value the settings do not take. `error` says which, as a sentence.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+              example: {"error": "orders queue is not a queue name. A queue name has up to 80 letters, digits, hyphens and underscores, and a FIFO queue's ends in .fifo. Use * to match any part of a name, as in orders-*."}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/redrive:
+    get:
+      operationId: get-redrive
+      x-example-request: /api/redrive
+      tags: [Redrive]
+      summary: Read the redrive log
+      description: |
+        Whether redrive is available on this server (`on`, with `reason` the sentence why not), whether you may
+        start and cancel one (`canRedrive`: an admin, or anyone before accounts exist), and the latest 50
+        redrives asked for, newest first. The moves still open are read from SQS (`sqs:ListMessageMoveTasks`)
+        first, at most every 5 s; a move SQS calls finished stays open until the dead-letter queue's depth is
+        read again a minute later, because SQS can say `COMPLETED` before it has moved everything.
+      responses:
+        '200':
+          description: Redrive on this server, and its log.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: ['on', reason, canRedrive, log]
+                properties:
+                  'on': {type: boolean}
+                  reason: {type: [string, 'null']}
+                  canRedrive: {type: boolean}
+                  log: {type: array, items: {$ref: '#/components/schemas/RedriveEntry'}}
+              example: {"on": false, "reason": "Redrive needs AWS turned on. An admin turns on AWS in Settings, under AWS, and names the dead-letter queues Trailbeam may redrive.", "canRedrive": true, "log": []}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/redrive/gates:
+    post:
+      operationId: check-redrive
+      tags: [Redrive]
+      summary: Whether dead-letter queues can be redriven
+      description: |
+        For each dead-letter queue, whether you may redrive it now, and if not why, as one sentence for the
+        button that stays off. Send `messageId`, a message in the queue, when its account and region are not
+        known (a message's timeline does not carry them): its spans' queue URL gives them. `dlq` in the answer is
+        the place the gate used, to send with `preview-redrive` and `start-redrive`. `code`: `not_configured` (AWS is off, or boto3 is missing), `dlq_not_named` (the
+        settings' `redrive` doesn't name it, or it is not an SQS queue name), `no_account` (its spans name another
+        AWS account than the settings', or a region they don't allow) or `not_manager` (only an admin can
+        redrive; someone who isn't one gets it for every queue as soon as AWS is on, before any other check, so the
+        answer doesn't say which names are on the redrive list or which account and regions are allowed). Makes no
+        AWS call. With no account ID in the settings, `preview-redrive` and `start-redrive` then
+        ask AWS for the credentials' own (`sts:GetCallerIdentity`) and refuse a queue whose spans name another: a
+        redrive goes only to the settings' account and regions, and its ARN is built from them, never taken from
+        spans.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dlqs]
+              properties:
+                dlqs: {type: array, maxItems: 100, items: {$ref: '#/components/schemas/RedrivePlace'}}
+            example: {"dlqs": [{"name": "orders-dlq", "account": "123456789012", "region": "eu-west-1"}]}
+      responses:
+        '200':
+          description: One gate per queue, in the order asked.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [gates]
+                properties:
+                  gates: {type: array, items: {$ref: '#/components/schemas/RedriveGate'}}
+        '400': {$ref: '#/components/responses/BadBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/redrive/preview:
+    post:
+      operationId: preview-redrive
+      tags: [Redrive]
+      summary: What a redrive would move
+      description: |
+        The dead-letter queue's depth now (`sqs:GetQueueAttributes`) and any move already running on it
+        (`sqs:ListMessageMoveTasks`), for the confirmation. Reads only. Needs an admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dlq]
+              properties:
+                dlq: {$ref: '#/components/schemas/RedrivePlace'}
+            example: {"dlq": {"name": "orders-dlq", "account": "123456789012", "region": "eu-west-1"}}
+      responses:
+        '200':
+          description: What would move.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [preview, dlqArn]
+                properties:
+                  preview: {$ref: '#/components/schemas/RedrivePreview'}
+                  dlqArn: {type: string}
+        '400': {$ref: '#/components/responses/BadBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/RedriveRefused'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/redrive/start:
+    post:
+      operationId: start-redrive
+      tags: [Redrive]
+      summary: Redrive a dead-letter queue
+      description: |
+        Starts moving every message in the dead-letter queue back to the queue each came from
+        (`sqs:StartMessageMoveTask` with no destination), unless a move is already running on it. SQS moves
+        the whole queue, oldest first, not only `messageIds` (at most 200, the messages picked, kept on the
+        entry), and each message moved gets a new message ID. The request is written to the log whatever SQS
+        answers, with your name. Needs an admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [dlq]
+              properties:
+                dlq: {$ref: '#/components/schemas/RedrivePlace'}
+                messageIds: {type: array, maxItems: 200, items: {type: string}}
+            example: {"dlq": {"name": "orders-dlq", "account": "123456789012", "region": "eu-west-1"}, "messageIds": ["m-orders-1"]}
+      responses:
+        '200':
+          description: The move started; its log entry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [entry]
+                properties:
+                  entry: {$ref: '#/components/schemas/RedriveEntry'}
+        '400': {$ref: '#/components/responses/BadBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '409': {$ref: '#/components/responses/RedriveRefused'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/redrive/cancel:
+    post:
+      operationId: cancel-redrive
+      tags: [Redrive]
+      summary: Cancel a running redrive
+      description: |
+        Asks SQS to cancel the move of the log entry `id` (`sqs:CancelMessageMoveTask`) and records who asked on
+        the entry, whose status becomes `CANCELLING`. SQS can keep moving after a cancel, and messages already
+        moved stay in their source queue, so the final count is read later. Needs an admin.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id]
+              properties:
+                id: {type: string, pattern: '^[0-9a-f]{32}$', description: "The log entry's `id`."}
+            example: {"id": "0f1e2d3c4b5a69788796a5b4c3d2e1f0"}
+      responses:
+        '200':
+          description: The cancel was asked for; the entry.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [entry]
+                properties:
+                  entry: {$ref: '#/components/schemas/RedriveEntry'}
+        '400': {$ref: '#/components/responses/BadBody'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404':
+          description: No entry with this ID that a cancel can be asked for.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Error'}
+        '409': {$ref: '#/components/responses/RedriveRefused'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage:
+    get:
+      operationId: list-triage
+      tags: [Triage]
+      summary: The triage of Stuck's causes
+      description: |
+        The triage of every cause Stuck groups now (`causes`, by cause ID, the IDs of `GET /api/causes`), the
+        IDs in the filter `status` asks for (`listed`, in Stuck's order), how many causes each filter holds, who is
+        who (`people`), and who a cause may be assigned to (`assignable`). Reading it also stores what it found:
+        an ignore whose time is up or whose count is reached ends, and a resolved cause with a failure that
+        reached the server after the resolve is marked regressed, each once. Needs a member (anyone, before
+        accounts exist).
+      parameters:
+        - name: status
+          in: query
+          description: |
+            The filter: `open` (the default, and what any other value reads as), `mine` and `unassigned` (of the
+            open causes), `resolved`, `ignored` or `all`.
+          schema: {type: string}
+          example: open
+      responses:
+        '200':
+          description: Every cause's triage, and the filter's causes.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [filter, filters, causes, listed, counts, people, assignable, capped]
+                properties:
+                  filter: {$ref: '#/components/schemas/TriageFilter'}
+                  filters: {type: array, items: {$ref: '#/components/schemas/TriageFilter'}}
+                  causes:
+                    type: object
+                    additionalProperties: {$ref: '#/components/schemas/Triage'}
+                    description: By cause ID.
+                  listed: {type: array, items: {type: string}, description: The IDs of the causes in the filter.}
+                  counts:
+                    type: object
+                    additionalProperties: {type: integer, minimum: 0}
+                    description: How many causes each filter holds, by filter.
+                  people: {$ref: '#/components/schemas/TriagePeople'}
+                  assignable: {type: array, items: {$ref: '#/components/schemas/TriagePerson'}}
+                  capped: {type: boolean, description: More messages are stuck than Stuck reads; some causes may be missing.}
+              example: {"filter": "open", "filters": ["open", "mine", "unassigned", "resolved", "ignored", "all"], "causes": {}, "listed": [], "counts": {"open": 0, "mine": 0, "unassigned": 0, "resolved": 0, "ignored": 0, "all": 0}, "people": {"me": "none", "names": {}, "members": []}, "assignable": [], "capped": false}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    get:
+      operationId: get-cause-triage
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e
+      tags: [Triage]
+      summary: One cause's triage and thread
+      description: |
+        The cause's triage, and its thread of notes and changes, newest first (at most 200 lines; `total` is how
+        many it has). A cause with no unfinished messages now is read from its triage row (`current` false).
+        `versions`: the consumer versions the cause has been seen on, which "resolved in a new version" excuses.
+        Needs a member.
+      responses:
+        '200':
+          description: The cause's triage and thread.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, label, queue, current, versions, triage, thread, people, assignable, undoMs]
+                properties:
+                  id: {type: string}
+                  label: {type: string}
+                  queue: {type: string}
+                  current: {type: boolean, description: Whether Stuck has the cause now.}
+                  versions: {type: array, items: {type: string}}
+                  triage: {$ref: '#/components/schemas/Triage'}
+                  thread:
+                    type: object
+                    additionalProperties: false
+                    required: [items, total]
+                    properties:
+                      items: {type: array, items: {$ref: '#/components/schemas/TriageThreadItem'}}
+                      total: {type: integer, minimum: 0}
+                  people: {$ref: '#/components/schemas/TriagePeople'}
+                  assignable: {type: array, items: {$ref: '#/components/schemas/TriagePerson'}}
+                  undoMs: {type: integer, description: How long after a change its Undo works, in ms.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}/status:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    post:
+      operationId: set-cause-status
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e/status
+      tags: [Triage]
+      summary: Resolve, ignore or reopen a cause
+      description: |
+        `resolved`, now (`mode` `now`, the default) or in the next version (`next_version`: failures on the
+        versions the cause has been seen on don't count against it); `ignored` for `forS` seconds (3600, 86400 or
+        604800), until `more` more messages (10 or 100), or with neither until someone takes it off; or `open`.
+        Resolving an ignored cause, or ignoring a resolved one, replaces the status, and any status change clears
+        a Regressed tag. `token` is for `POST /api/triage/undo`, `null` when nothing changed. Needs a member, or
+        anyone before accounts exist.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [open, resolved, ignored]}
+                mode: {type: string, enum: [now, next_version]}
+                forS: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
+                more: {type: [integer, 'null'], enum: [10, 100, null]}
+            example: {"status": "ignored", "more": 10}
+      responses:
+        '200': {$ref: '#/components/responses/TriageToken'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}/assign:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    post:
+      operationId: assign-cause
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e/assign
+      tags: [Triage]
+      summary: Assign a cause
+      description: |
+        To a person on the server (a user ID from `assignable`), or to nobody (`null`). Assigning someone else
+        emails them, when the server has a mail server. A person who isn't on the server is refused, named only
+        when this server's triage names them already. Needs a member; before accounts exist there is nobody to
+        assign.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assignee]
+              properties:
+                assignee: {type: [string, 'null']}
+            example: {"assignee": "2"}
+      responses:
+        '200': {$ref: '#/components/responses/TriageToken'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}/notes:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    post:
+      operationId: add-cause-note
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e/notes
+      tags: [Triage]
+      summary: Post a note on a cause
+      description: |
+        Up to 2,000 characters, not blank, with no control characters or text-direction marks. From a message
+        page, `messageId` names the message, which must have the cause now. At most 500 notes a cause. Needs a
+        member, or anyone before accounts exist.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: {type: string}
+                messageId: {type: [string, 'null']}
+            example: {"body": "Stripe's status page shows an incident; retrying after it ends."}
+      responses:
+        '201':
+          description: The note's ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id: {type: string}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/notes/{note_id}:
+    parameters:
+      - {$ref: '#/components/parameters/TriageNoteId'}
+    patch:
+      operationId: edit-cause-note
+      x-example-request: /api/triage/notes/8d0c6c2e-1f4b-4a52-9a77-3b1f5e2d9c40
+      tags: [Triage]
+      summary: Edit a note
+      description: Its `body`, checked as a new note's. Only the person who wrote it (`403` for anyone else).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: {type: string}
+            example: {"body": "Fixed in 1.4.4."}
+      responses:
+        '200': {$ref: '#/components/responses/TriageDone'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: delete-cause-note
+      x-example-request: /api/triage/notes/8d0c6c2e-1f4b-4a52-9a77-3b1f5e2d9c40
+      tags: [Triage]
+      summary: Delete a note
+      description: |
+        Its author, or an admin (say, for a pasted secret); anyone before accounts exist. The line stays in the
+        thread with the text gone and who deleted it.
+      responses:
+        '200': {$ref: '#/components/responses/TriageDone'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/undo:
+    post:
+      operationId: undo-cause-change
+      tags: [Triage]
+      summary: Undo a status or assignee change
+      description: |
+        Puts the cause back as it was before the change `token` names, and takes the change out of the thread.
+        Only for the person who made it, within a minute, and while nobody has changed the cause since; notes
+        posted since stay.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string}
+            example: {"token": "0c9d6f4a-8b2e-4d17-a3c5-6e1f2b7d9a80"}
+      responses:
+        '200': {$ref: '#/components/responses/TriageDone'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/dashboards:
+    get:
+      operationId: list-dashboards
+      x-example-request: /api/dashboards
+      tags: [Dashboards]
+      summary: List the dashboards
+      description: |
+        Every dashboard, starred first, then the latest changed. `canUnlock`: whether you may lift someone
+        else's lock (an admin, or anyone before accounts exist). A preview, answered only while
+        `TRAILBEAM_DASHBOARDS` is on.
+      responses:
+        '200':
+          description: The dashboards.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [dashboards, canUnlock]
+                properties:
+                  dashboards: {type: array, items: {$ref: '#/components/schemas/Dashboard'}}
+                  canUnlock: {type: boolean}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardsOff'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: add-dashboard
+      tags: [Dashboards]
+      summary: Make a dashboard
+      description: |
+        A dashboard named `name` (trimmed, at most 80 characters). Its definition is `imported` (a definition
+        as JSON text, as the hosted app's Import takes it), else `def`, else empty. Every definition is checked
+        as the hosted app checks it, at most 256 KB, and holds at most 50 widgets, 5 queries a widget and 19
+        columns a queue table, so what it draws stays affordable to work out. `time`: the preset the dashboard
+        opens at. You are its owner. Needs a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: {type: string}
+                def: {$ref: '#/components/schemas/DashboardDef'}
+                imported: {type: string}
+                time: {$ref: '#/components/schemas/DashboardTime'}
+            example: {"name": "Orders", "def": {"variables": [], "sections": [], "widgets": [{"id": "w1", "type": "number", "title": "DLQ depth", "queries": [{"measure": "dlq_depth"}], "rule": {"crit": 0}, "layout": {"x": 0, "y": 0, "w": 3, "h": 2}}]}}
+      responses:
+        '201': {$ref: '#/components/responses/OneDashboard'}
+        '400': {$ref: '#/components/responses/DashboardRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardsOff'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/dashboards/{dashboard_id}:
+    parameters:
+      - {$ref: '#/components/parameters/DashboardId'}
+    get:
+      operationId: get-dashboard
+      x-example-request: /api/dashboards/a1b2c3d4
+      tags: [Dashboards]
+      summary: One dashboard
+      description: The dashboard and its definition.
+      responses:
+        '200': {$ref: '#/components/responses/OneDashboard'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    patch:
+      operationId: change-dashboard
+      x-example-request: /api/dashboards/a1b2c3d4
+      tags: [Dashboards]
+      summary: Rename, redefine, star or change a dashboard's time range
+      description: |
+        Any of `name`, `def` (the whole definition, checked) and `time`, which change only while the dashboard
+        is unlocked, and `starred`, which always does. `version`: change it only if it is still at that
+        version (else `409`). Needs a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                def: {$ref: '#/components/schemas/DashboardDef'}
+                time: {$ref: '#/components/schemas/DashboardTime'}
+                starred: {type: boolean}
+                version: {type: integer}
+            example: {"starred": true}
+      responses:
+        '200': {$ref: '#/components/responses/OneDashboard'}
+        '400': {$ref: '#/components/responses/DashboardRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '409': {$ref: '#/components/responses/DashboardBusy'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+    delete:
+      operationId: remove-dashboard
+      x-example-request: /api/dashboards/a1b2c3d4
+      tags: [Dashboards]
+      summary: Delete a dashboard
+      description: The dashboard and its widgets. A locked one is refused (`400`). Needs a member.
+      responses:
+        '200': {$ref: '#/components/responses/DashboardRemoved'}
+        '400': {$ref: '#/components/responses/DashboardRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardsOff'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/dashboards/{dashboard_id}/lock:
+    parameters:
+      - {$ref: '#/components/parameters/DashboardId'}
+    post:
+      operationId: lock-dashboard
+      x-example-request: /api/dashboards/a1b2c3d4/lock
+      tags: [Dashboards]
+      summary: Lock or unlock a dashboard
+      description: |
+        `lock` true locks it under your name (a locked one stays as it is); false unlocks it, which only
+        whoever locked it, or an admin, may (`403`). An unlock is written only if no one changed the dashboard
+        since it was checked; after such a race it is checked again, and after three races it is `409`. Needs a
+        member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [lock]
+              properties:
+                lock: {type: boolean}
+            example: {"lock": true}
+      responses:
+        '200':
+          description: The dashboard after, and who holds its lock.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [dashboard, lockedBy]
+                properties:
+                  dashboard: {$ref: '#/components/schemas/Dashboard'}
+                  lockedBy: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/DashboardRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '409': {$ref: '#/components/responses/DashboardBusy'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/dashboards/{dashboard_id}/duplicate:
+    parameters:
+      - {$ref: '#/components/parameters/DashboardId'}
+    post:
+      operationId: duplicate-dashboard
+      x-example-request: /api/dashboards/a1b2c3d4/duplicate
+      tags: [Dashboards]
+      summary: Copy a dashboard
+      description: A copy named "<name> copy", unlocked, owned by you. Needs a member.
+      responses:
+        '201': {$ref: '#/components/responses/OneDashboard'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/dashboards/{dashboard_id}/widgets:
+    parameters:
+      - {$ref: '#/components/parameters/DashboardId'}
+    post:
+      operationId: add-dashboard-widget
+      x-example-request: /api/dashboards/a1b2c3d4/widgets
+      tags: [Dashboards]
+      summary: Add a widget
+      description: |
+        `widget` at the end of the definition, checked as a whole definition is; without a text `id` it gets
+        one. Refused while the dashboard is locked. Needs a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [widget]
+              properties:
+                widget: {$ref: '#/components/schemas/DashboardWidget'}
+      responses:
+        '201': {$ref: '#/components/responses/DashboardWithWidget'}
+        '400': {$ref: '#/components/responses/DashboardRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '409': {$ref: '#/components/responses/DashboardBusy'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/dashboards/{dashboard_id}/widgets/{widget_id}:
+    parameters:
+      - {$ref: '#/components/parameters/DashboardId'}
+      - {$ref: '#/components/parameters/WidgetId'}
+    patch:
+      operationId: change-dashboard-widget
+      x-example-request: /api/dashboards/a1b2c3d4/widgets/w1
+      tags: [Dashboards]
+      summary: Replace a widget
+      description: |
+        The first widget with this ID becomes `widget` (its ID stays), checked as a whole definition is.
+        Refused while the dashboard is locked. Needs a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [widget]
+              properties:
+                widget: {$ref: '#/components/schemas/DashboardWidget'}
+      responses:
+        '200': {$ref: '#/components/responses/DashboardWithWidget'}
+        '400': {$ref: '#/components/responses/DashboardRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '409': {$ref: '#/components/responses/DashboardBusy'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+    delete:
+      operationId: remove-dashboard-widget
+      x-example-request: /api/dashboards/a1b2c3d4/widgets/w1
+      tags: [Dashboards]
+      summary: Remove a widget
+      description: Every widget with this ID. Refused while the dashboard is locked. Needs a member.
+      responses:
+        '200': {$ref: '#/components/responses/OneDashboard'}
+        '400': {$ref: '#/components/responses/DashboardRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '409': {$ref: '#/components/responses/DashboardBusy'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/dashboards/{dashboard_id}/measures:
+    parameters:
+      - {$ref: '#/components/parameters/DashboardId'}
+    get:
+      operationId: get-dashboard-measures
+      x-example-request: /api/dashboards/a1b2c3d4/measures?range=1h
+      tags: [Dashboards]
+      summary: What every widget draws
+      description: |
+        Each widget's figures over a time range, worked out from the stored spans as the hosted dashboard
+        works them out: its measures' lines, its events, its queues and its alert state. A widget with its own
+        `time` keeps it. Queue measures (depth, age, headroom) need figures from AWS, which this server does
+        not read: they have none, and `noDepth` says so. Infinity and NaN are the strings `Infinity`,
+        `-Infinity` and `NaN`. A query has at most 10 lines and then one `Other (k)` line. Once the answer holds
+        8 MB of JSON or has taken 5 seconds, the widgets left come back with only `skipped` (and `skipped` at the
+        top counts them): ask for each on its own.
+      parameters:
+        - {$ref: '#/components/parameters/DashboardRange'}
+        - {$ref: '#/components/parameters/DashboardFrom'}
+        - {$ref: '#/components/parameters/DashboardTo'}
+        - {$ref: '#/components/parameters/DashboardBuckets'}
+        - {$ref: '#/components/parameters/DashboardData'}
+      responses:
+        '200': {$ref: '#/components/responses/DashboardMeasures'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/dashboards/{dashboard_id}/widgets/{widget_id}/measures:
+    parameters:
+      - {$ref: '#/components/parameters/DashboardId'}
+      - {$ref: '#/components/parameters/WidgetId'}
+    get:
+      operationId: get-dashboard-widget-measures
+      x-example-request: /api/dashboards/a1b2c3d4/widgets/w1/measures?range=1h
+      tags: [Dashboards]
+      summary: What one widget draws
+      description: As `get-dashboard-measures`, for the first widget with this ID.
+      parameters:
+        - {$ref: '#/components/parameters/DashboardRange'}
+        - {$ref: '#/components/parameters/DashboardFrom'}
+        - {$ref: '#/components/parameters/DashboardTo'}
+        - {$ref: '#/components/parameters/DashboardBuckets'}
+        - {$ref: '#/components/parameters/DashboardData'}
+      responses:
+        '200': {$ref: '#/components/responses/DashboardMeasures'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/DashboardGone'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/alerts/rules:
+    get:
+      operationId: list-alert-rules
+      x-example-request: /api/alerts/rules
+      tags: [Alerts]
+      summary: List the alert rules
+      description: |
+        Every "Alert me" rule, oldest first, each with whether it is muted and its state at the last check
+        (`null` before the first). Also how often the check runs (`everyMin`, and `checkEvery` and `cadence` in
+        words), the quiet periods a rule may pick at that interval, the snoozes, and the most rules allowed.
+        Needs a member.
+      responses:
+        '200':
+          description: The rules, and the choices a rule's form offers.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [rules, checkEvery, everyMin, cadence, quietChoices, defaultQuiet, snoozes, max]
+                properties:
+                  rules: {type: array, items: {$ref: '#/components/schemas/AlertRule'}}
+                  checkEvery: {type: string}
+                  everyMin: {type: integer, minimum: 1, maximum: 1440}
+                  cadence: {type: string}
+                  quietChoices: {type: array, items: {type: integer}, description: Quiet periods in seconds.}
+                  defaultQuiet: {type: integer}
+                  snoozes: {type: array, items: {type: integer}, description: Snoozes in seconds.}
+                  max: {type: integer}
+              example: {"rules": [], "checkEvery": "every 5 minutes", "everyMin": 5, "cadence": "Trailbeam checks every 5 minutes, so an alert can arrive up to 5 minutes after it happens.", "quietChoices": [1800, 3600, 21600, 86400, 604800], "defaultQuiet": 21600, "snoozes": [3600, 14400, 86400], "max": 100}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertsOff'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: add-alert-rule
+      tags: [Alerts]
+      summary: Make an alert rule
+      description: |
+        A rule on one of Stuck's causes (`causeId`, from `GET /api/causes`), sent to `channels` (channel IDs).
+        `mode` `every` alerts at every check that finds new messages with the cause; `quiet` alerts once,
+        then again only after `quietS` seconds with none, one of `quietChoices`. A cause has one rule: when it
+        has one already, that rule is answered with `existed` true and `200`. At most 100 rules. Needs a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [causeId, channels, mode]
+              properties:
+                causeId: {type: string}
+                channels: {type: array, items: {type: string}}
+                mode: {type: string, enum: [quiet, every]}
+                quietS: {type: integer}
+            example: {"causeId": "c1", "channels": ["0b6c1e52-7d3f-4a8e-9c21-5f4d2a7b8e10"], "mode": "quiet", "quietS": 21600}
+      responses:
+        '200': {$ref: '#/components/responses/AlertRuleExisted'}
+        '201': {$ref: '#/components/responses/AlertRuleMade'}
+        '400': {$ref: '#/components/responses/AlertRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/alerts/rules/{rule_id}:
+    parameters:
+      - {$ref: '#/components/parameters/AlertRuleId'}
+    patch:
+      operationId: change-alert-rule
+      x-example-request: /api/alerts/rules/4f1c2b9e-0d7a-4c55-9a3e-2b8e6f0c1d2a
+      tags: [Alerts]
+      summary: Change an alert rule
+      description: Its `channels`, `mode` and `quietS`, checked as for a new rule. Needs a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channels, mode]
+              properties:
+                channels: {type: array, items: {type: string}}
+                mode: {type: string, enum: [quiet, every]}
+                quietS: {type: integer}
+            example: {"channels": ["0b6c1e52-7d3f-4a8e-9c21-5f4d2a7b8e10"], "mode": "every"}
+      responses:
+        '200': {$ref: '#/components/responses/OneAlertRule'}
+        '400': {$ref: '#/components/responses/AlertRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+    delete:
+      operationId: remove-alert-rule
+      x-example-request: /api/alerts/rules/4f1c2b9e-0d7a-4c55-9a3e-2b8e6f0c1d2a
+      tags: [Alerts]
+      summary: Delete an alert rule
+      description: The rule and its state. `removed` false when there was no such rule. Needs a member.
+      responses:
+        '200': {$ref: '#/components/responses/AlertRemoved'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertsOff'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/alerts/rules/{rule_id}/mute:
+    parameters:
+      - {$ref: '#/components/parameters/AlertRuleId'}
+    post:
+      operationId: mute-alert-rule
+      x-example-request: /api/alerts/rules/4f1c2b9e-0d7a-4c55-9a3e-2b8e6f0c1d2a/mute
+      tags: [Alerts]
+      summary: Mute, snooze or unmute an alert rule
+      description: |
+        `forS` `null` mutes the rule until someone unmutes it; `3600`, `14400` or `86400` snoozes it for that
+        many seconds; `0` unmutes it. A muted rule sends nothing. Needs a member.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [forS]
+              properties:
+                forS: {type: [integer, 'null'], enum: [null, 0, 3600, 14400, 86400]}
+            example: {"forS": 3600}
+      responses:
+        '200': {$ref: '#/components/responses/OneAlertRule'}
+        '400': {$ref: '#/components/responses/AlertRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/alerts/channels:
+    get:
+      operationId: list-alert-channels
+      x-example-request: /api/alerts/channels
+      tags: [Alerts]
+      summary: List the alert channels
+      description: |
+        Every channel, oldest first, with the outcome of its last send. A channel's address is never answered,
+        only `shown`: a Slack URL up to its team, a webhook up to its host, an email channel's addresses.
+        `canManage`: whether you may add, change, test and remove channels. Needs a member.
+      responses:
+        '200':
+          description: The channels.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [channels, max, canManage]
+                properties:
+                  channels: {type: array, items: {$ref: '#/components/schemas/AlertChannel'}}
+                  max: {type: integer}
+                  canManage: {type: boolean}
+              example: {"channels": [], "max": 20, "canManage": true}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertsOff'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    post:
+      operationId: add-alert-channel
+      tags: [Alerts]
+      summary: Add an alert channel
+      description: |
+        `kind` `webhook` (a signed JSON `POST`), `slack` (a Slack incoming webhook) or `email` (up to 10
+        addresses, sent through the mail server set with `TRAILBEAM_SMTP_HOST`). `target` is the URL or the
+        addresses. A webhook must be `https` on a public host, and a Slack URL must start with
+        `https://hooks.slack.com/services/`, unless the server runs with
+        `TRAILBEAM_ALERT_ALLOW_PRIVATE_WEBHOOKS=1`. `minTone` `critical` sends only critical alerts; anything
+        else is `warning`. `name` defaults to the kind. A webhook's signing secret is in this answer only. At
+        most 20 channels. Needs an admin (anyone, before accounts exist).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [kind, target]
+              properties:
+                kind: {type: string, enum: [webhook, slack, email]}
+                name: {type: string}
+                target: {type: string}
+                minTone: {type: string, enum: [warning, critical]}
+            example: {"kind": "webhook", "name": "On-call", "target": "https://hooks.example.com/trailbeam", "minTone": "warning"}
+      responses:
+        '201':
+          description: The channel, and a webhook's signing secret (`null` for the other kinds).
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [channel, secret]
+                properties:
+                  channel: {$ref: '#/components/schemas/AlertChannel'}
+                  secret: {type: [string, 'null'], description: "`whsec_` and 48 hex digits. Shown once."}
+        '400': {$ref: '#/components/responses/AlertRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertsOff'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/alerts/channels/{channel_id}:
+    parameters:
+      - {$ref: '#/components/parameters/AlertChannelId'}
+    patch:
+      operationId: change-alert-channel
+      x-example-request: /api/alerts/channels/0b6c1e52-7d3f-4a8e-9c21-5f4d2a7b8e10
+      tags: [Alerts]
+      summary: Change an alert channel
+      description: |
+        Any of `name`, `target` (checked as for a new channel) and `minTone`. A channel's kind can't change.
+        Needs an admin (anyone, before accounts exist).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: {type: string}
+                target: {type: string}
+                minTone: {type: string, enum: [warning, critical]}
+            example: {"minTone": "critical"}
+      responses:
+        '200':
+          description: The channel after the change.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [channel]
+                properties:
+                  channel: {$ref: '#/components/schemas/AlertChannel'}
+        '400': {$ref: '#/components/responses/AlertRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+    delete:
+      operationId: remove-alert-channel
+      x-example-request: /api/alerts/channels/0b6c1e52-7d3f-4a8e-9c21-5f4d2a7b8e10
+      tags: [Alerts]
+      summary: Remove an alert channel
+      description: |
+        `removed` false when there was no such channel. Needs an admin (anyone, before accounts exist).
+      responses:
+        '200': {$ref: '#/components/responses/AlertRemoved'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertsOff'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/alerts/channels/{channel_id}/test:
+    parameters:
+      - {$ref: '#/components/parameters/AlertChannelId'}
+    post:
+      operationId: test-alert-channel
+      x-example-request: /api/alerts/channels/0b6c1e52-7d3f-4a8e-9c21-5f4d2a7b8e10/test
+      tags: [Alerts]
+      summary: Send a test alert
+      description: |
+        Sends a sample alert to the channel now, and notes the outcome on it (`lastAt`, `lastOk`,
+        `lastDetail`). A send that fails is a `200` with `ok` false and the reason. Its links start with
+        `--public-url`, else with the address this request reached the server at. Needs an admin (anyone,
+        before accounts exist).
+      responses:
+        '200':
+          description: Whether the channel took the test alert.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [ok]
+                properties:
+                  ok: {type: boolean}
+                  error: {type: string, description: Why the send failed. Only when `ok` is false.}
+              example: {"ok": false, "error": "The endpoint did not answer in time."}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '503': {$ref: '#/components/responses/StoreUnreachable'}
+  /api/alerts/state:
+    get:
+      operationId: list-alert-state
+      x-example-request: /api/alerts/state
+      tags: [Alerts]
+      summary: What every rule says now
+      description: |
+        Every rule's state as the last check left it: dashboard rules under their dashboard and widget, "Alert
+        me" rules under `dashboardId` `rule` and the rule's ID. `checkedAt`: when the last check ran (`null`:
+        never). `hasChannel`: whether any channel exists, without which nothing is sent. Needs a member.
+      responses:
+        '200':
+          description: The states, and when the check last ran.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [alerts, checkedAt, hasChannel, checkEvery, everyMin]
+                properties:
+                  alerts: {type: array, items: {$ref: '#/components/schemas/AlertState'}}
+                  checkedAt: {type: [integer, 'null'], description: ms since the epoch.}
+                  hasChannel: {type: boolean}
+                  checkEvery: {type: string}
+                  everyMin: {type: integer, minimum: 1, maximum: 1440}
+              example: {"alerts": [], "checkedAt": null, "hasChannel": false, "checkEvery": "every 5 minutes", "everyMin": 5}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/AlertsOff'}
+        '500': {$ref: '#/components/responses/InternalError'}
 components:
   headers:
     NoStore:
@@ -1764,7 +3599,7 @@ components:
       type: apiKey
       in: cookie
       name: trailbeam_sid
-      description: The cookie that signing in sets, with an email and password or with single sign-on (OpenID Connect, `/login/oidc`). Over HTTPS it is named `__Host-trailbeam_sid`. It works on the API and the web screen once an admin exists, never on ingest.
+      description: The cookie that signing in sets, with an email and password, with single sign-on (OpenID Connect, `/login/oidc`) or with GitHub (`/login/github`). Over HTTPS it is named `__Host-trailbeam_sid`. It works on the API and the web screen once an admin exists, never on ingest.
     proxySignIn:
       type: apiKey
       in: header
@@ -1788,6 +3623,73 @@ components:
       description: |
         An ingest token (`tbi_` and 40 letters and digits) sent as `Authorization: Bearer`. Ingest only.
   parameters:
+    TriageCauseId:
+      name: cause_id
+      in: path
+      required: true
+      description: The cause's ID, from `GET /api/causes` or `GET /api/triage`.
+      schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'}
+      example: 3f2a9c1b7d4e
+    TriageNoteId:
+      name: note_id
+      in: path
+      required: true
+      description: The note's ID, from the cause's thread.
+      schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'}
+      example: 8d0c6c2e-1f4b-4a52-9a77-3b1f5e2d9c40
+    AlertRuleId:
+      name: rule_id
+      in: path
+      required: true
+      description: The rule's ID, from `GET /api/alerts/rules`.
+      schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'}
+      example: 4f1c2b9e-0d7a-4c55-9a3e-2b8e6f0c1d2a
+    AlertChannelId:
+      name: channel_id
+      in: path
+      required: true
+      description: The channel's ID, from `GET /api/alerts/channels`.
+      schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'}
+      example: 0b6c1e52-7d3f-4a8e-9c21-5f4d2a7b8e10
+    DashboardId:
+      name: dashboard_id
+      in: path
+      required: true
+      description: The dashboard's ID, from `GET /api/dashboards`.
+      schema: {type: string}
+      example: a1b2c3d4
+    WidgetId:
+      name: widget_id
+      in: path
+      required: true
+      description: The widget's `id` in the dashboard's definition.
+      schema: {type: string}
+      example: w1
+    DashboardRange:
+      name: range
+      in: query
+      description: A preset range ending now. Without it, or `from` and `to`, the dashboard's `time`, else the past hour.
+      schema: {type: string, enum: [5m, 15m, 1h, 4h, 1d, 2d, 7d, 30d]}
+    DashboardFrom:
+      name: from
+      in: query
+      description: The range's start, in ms since the epoch, with `to`. At most 30 days before `to`.
+      schema: {type: integer, minimum: 0}
+    DashboardTo:
+      name: to
+      in: query
+      description: The range's end, in ms since the epoch, excluded.
+      schema: {type: integer, minimum: 0}
+    DashboardBuckets:
+      name: n
+      in: query
+      description: How many buckets a line has.
+      schema: {type: integer, minimum: 1, maximum: 200, default: 60}
+    DashboardData:
+      name: data
+      in: query
+      description: '`1` adds `data`: the events the figures were worked out from (the hosted app''s EventData).'
+      schema: {type: string, enum: ['1', 'true']}
     user_id:
       name: user_id
       in: path
@@ -1795,6 +3697,13 @@ components:
       description: The person's ID, from `GET /api/users`.
       schema: {type: integer, minimum: 1}
       example: 2
+    passkey_id:
+      name: passkey_id
+      in: path
+      required: true
+      description: The passkey's ID, from the list.
+      schema: {type: integer, minimum: 1}
+      example: 1
     token_id:
       name: token_id
       in: path
@@ -1858,11 +3767,173 @@ components:
       description: The length of the time window in seconds, when `from_ms` is not given.
       schema: {type: integer, minimum: 1, maximum: 34560000, default: 86400}
   responses:
+    TriageGone:
+      description: No cause or note with this ID. `error` says which.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "That cause can't be found any more. Reload the page."}
+    TriageRefused:
+      description: The change is refused, in the words the Issues page shows. `error` says why.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "Pick how long to ignore it."}
+    TriageToken:
+      description: The change, and the token its Undo takes (`null` when nothing changed).
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [token]
+            properties:
+              token: {type: [string, 'null']}
+          example: {"token": "0c9d6f4a-8b2e-4d17-a3c5-6e1f2b7d9a80"}
+    TriageDone:
+      description: Done.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ok]
+            properties:
+              ok: {type: boolean, const: true}
+          example: {"ok": true}
+    AlertsOff:
+      description: No such route, or alerts are off (`TRAILBEAM_ALERT_CHECK`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "no such endpoint: GET /api/alerts/rules"}
+    AlertGone:
+      description: No rule, channel or cause with this ID, or alerts are off. `error` says which.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "That alert was deleted."}
+    AlertRefused:
+      description: The form is refused, in the words the Alerts page shows. `error` says why.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "The webhook must be on a public host, not a private or local address."}
+    AlertRemoved:
+      description: Whether there was one to remove.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [removed]
+            properties:
+              removed: {type: boolean}
+          example: {"removed": true}
+    OneAlertRule:
+      description: The rule after the change.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [rule]
+            properties:
+              rule: {$ref: '#/components/schemas/AlertRule'}
+    AlertRuleMade:
+      description: The new rule.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/AlertRuleAnswer'}
+    AlertRuleExisted:
+      description: The cause had a rule already; this is that rule, unchanged.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/AlertRuleAnswer'}
+    DashboardsOff:
+      description: No such route, or dashboards are off (`TRAILBEAM_DASHBOARDS`).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "no such endpoint: GET /api/dashboards"}
+    DashboardGone:
+      description: No dashboard (or widget) with this ID, or dashboards are off.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "This dashboard no longer exists."}
+    DashboardRefused:
+      description: |
+        The change is refused, in the hosted app's words: no name, a definition that fails its checks (which
+        widget, and why), JSON that does not parse, or a dashboard that is locked.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "Widget 2: queries has an unknown measure \"depth\"."}
+    DashboardBusy:
+      description: Someone changed the dashboard between your read and your change. Reload it and try again.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "Someone else changed this dashboard at the same moment. Reload it and try again."}
+    DashboardRemoved:
+      description: Whether there was a dashboard to delete.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [removed]
+            properties:
+              removed: {type: boolean}
+    OneDashboard:
+      description: The dashboard.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [dashboard]
+            properties:
+              dashboard: {$ref: '#/components/schemas/Dashboard'}
+    DashboardWithWidget:
+      description: The dashboard after, and the widget as stored.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [dashboard, widget]
+            properties:
+              dashboard: {$ref: '#/components/schemas/Dashboard'}
+              widget: {$ref: '#/components/schemas/DashboardWidget'}
+    DashboardMeasures:
+      description: Each widget's figures, in the definition's order.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [dashboard, time, now, capped, skipped, widgets]
+            properties:
+              dashboard: {type: string}
+              time: {$ref: '#/components/schemas/DashboardRangeTimes'}
+              now: {type: integer, description: The time the events were read up to, ms.}
+              capped: {type: boolean, description: 'More messages had spans in the range than were read (2000): the oldest are missing.'}
+              skipped: {type: integer, description: 'How many widgets were skipped: the answer was already 8 MB, or had taken 5 seconds.'}
+              widgets:
+                type: array
+                items:
+                  oneOf:
+                    - {$ref: '#/components/schemas/WidgetMeasures'}
+                    - {$ref: '#/components/schemas/WidgetSkipped'}
+              data: {type: object, description: 'With `data=1`: the events, queues and queue figures the measures read.'}
     Forbidden:
       description: |
         Signed in, but not allowed: the route needs an admin, or a person (`/api/me/tokens` with the shared
-        token), or the server has no admin yet. Also a request that changes something sent by another
-        site's page (`reason` `csrf`).
+        token), or the server has no admin yet (with `TRAILBEAM_TOKEN` set, only once the request has it), or
+        users and roles are off on this server (`/api/me/tokens` and `/api/me/passkeys` without `--accounts`).
+        Also a request that changes something sent by another site's page (`reason` `csrf`).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
@@ -1876,18 +3947,27 @@ components:
     Conflict:
       description: |
         The change can't be made now. `reason`: `last_admin` (it would leave no admin who can sign in),
-        `email_taken`, `disabled` (a link for a disabled person), or `closes_open_ingest` (see
-        `create-ingest-token`).
+        `email_taken`, `disabled` (a link for a disabled person), `closes_open_ingest` (see
+        `create-ingest-token`), `passkeys_off` (this server has no passkeys) or `passkey_taken` (the passkey is
+        saved already, or you have the most one person can have).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
           example: {"error": "the server must keep at least one admin who can sign in: make someone else an admin first", "reason": "last_admin"}
     NoSuchThing:
-      description: No person or token has this ID (for a token, none that is still working).
+      description: No person, token or passkey has this ID (for a token, none that is still working).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/Error'}
           example: {"error": "no person with ID 7"}
+    RedriveRefused:
+      description: |
+        The redrive can't be done now. `error` says why, as a sentence: redrive is not on for this queue, a move
+        is already running on it, or what AWS answered (a denied action names the permission to add).
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "Redrive is not turned on for orders-dlq. An admin adds it to the dead-letter queues to redrive in Settings, under AWS."}
     BodyTooLarge:
       description: The request body is over 16 KiB, or was sent without a `Content-Length`.
       content:
@@ -1964,6 +4044,234 @@ components:
           schema: {$ref: '#/components/schemas/Error'}
           example: {"error": "no spans for message ID 'nope'"}
   schemas:
+    DashboardTime:
+      type: [string, 'null']
+      enum: [5m, 15m, 1h, 4h, 1d, 2d, 7d, 30d, null]
+      description: The preset range the dashboard opens at; null is the past hour.
+    DashboardWidget:
+      type: object
+      description: |
+        A widget's definition, as the hosted app's (lib/dashboards/types.ts `Widget`): stored and answered exactly
+        as given, so fields not named here are kept too.
+      required: [id, type, title, layout]
+      properties:
+        id: {type: string}
+        type: {type: string, enum: [timeseries, heatmap, distribution, number, gauge, toplist, queue_table, status_grid, event_list, queue_flow, note]}
+        title: {type: string}
+        filter: {type: string, description: "The Event explorer's query language; `$name` stands for a variable."}
+        queries:
+          type: array
+          items:
+            type: object
+            required: [measure]
+            properties:
+              measure: {type: string}
+              group_by: {type: string}
+        layout:
+          type: object
+          required: [x, y, w, h]
+          properties: {x: {type: number}, y: {type: number}, w: {type: number}, h: {type: number}}
+    DashboardDef:
+      type: object
+      required: [widgets]
+      properties:
+        variables:
+          type: array
+          items:
+            type: object
+            required: [name, field, value]
+            properties: {name: {type: string}, field: {type: string}, value: {type: string}}
+        sections:
+          type: array
+          items:
+            type: object
+            required: [id, title]
+            properties: {id: {type: string}, title: {type: string}}
+        widgets: {type: array, items: {$ref: '#/components/schemas/DashboardWidget'}}
+    AlertRule:
+      type: object
+      additionalProperties: false
+      description: An "Alert me" rule on one of Stuck's causes (the hosted app's Rule record).
+      required: [id, kind, causeKey, causeId, label, queue, channels, mode, quietS, mutedUntil, mutedBy, mutedAt, createdBy, createdAt, updatedAt]
+      properties:
+        id: {type: string}
+        kind: {type: string, const: cause}
+        causeKey: {type: string, description: The cause's lasting key; a rule follows it when the cause's ID changes.}
+        causeId: {type: string}
+        label: {type: string, description: The cause in words, as Stuck shows it.}
+        queue: {type: string}
+        channels: {type: array, items: {type: string}, description: Channel IDs.}
+        mode: {type: string, enum: [quiet, every]}
+        quietS: {type: integer, description: The quiet period in seconds; 0 with mode every.}
+        mutedUntil: {type: [integer, 'null'], description: "ms since the epoch; null: not muted. 8640000000000000: until someone unmutes it."}
+        mutedBy: {type: [string, 'null']}
+        mutedAt: {type: [integer, 'null']}
+        createdBy: {type: string, description: "The person's ID, or how the request was let in."}
+        createdAt: {type: integer, description: ms since the epoch.}
+        updatedAt: {type: integer, description: ms since the epoch.}
+        muted: {type: boolean, description: Muted now. In lists and after a mute only.}
+        state:
+          description: Its state at the last check; null before the first. In lists and after a mute only.
+          oneOf: [{$ref: '#/components/schemas/AlertState'}, {type: 'null'}]
+    AlertRuleAnswer:
+      type: object
+      additionalProperties: false
+      required: [rule, existed]
+      properties:
+        rule: {$ref: '#/components/schemas/AlertRule'}
+        existed: {type: boolean}
+    AlertChannel:
+      type: object
+      additionalProperties: false
+      description: Where alerts go. Its address and signing secret are never answered.
+      required: [id, kind, name, shown, minTone, signed, createdBy, createdAt, lastAt, lastOk, lastDetail]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [webhook, slack, email]}
+        name: {type: string, maxLength: 60}
+        shown: {type: string, description: "The address, cut short: a Slack URL up to its team, a webhook up to its host, an email channel's addresses."}
+        minTone: {type: string, enum: [warning, critical]}
+        signed: {type: boolean, description: Whether sends are signed (webhooks).}
+        createdBy: {type: [string, 'null']}
+        createdAt: {type: [integer, 'null']}
+        lastAt: {type: [integer, 'null'], description: "When it was last sent to, ms since the epoch; null: never."}
+        lastOk: {type: [boolean, 'null']}
+        lastDetail: {type: [string, 'null'], description: What the last send said, up to 300 characters.}
+      example: {"id": "0b6c1e52-7d3f-4a8e-9c21-5f4d2a7b8e10", "kind": "webhook", "name": "On-call", "shown": "https://hooks.example.com/…", "minTone": "warning", "signed": true, "createdBy": "1", "createdAt": 1795400000000, "lastAt": null, "lastOk": null, "lastDetail": null}
+    AlertState:
+      type: object
+      additionalProperties: false
+      description: How one rule stood at the last check.
+      required: [dashboardId, widgetId, dashboardName, title, tone, value, limit, queue, since, checkedAt]
+      properties:
+        dashboardId: {type: string, description: "The dashboard's ID, or `rule` for an \"Alert me\" rule."}
+        widgetId: {type: string, description: "The widget's ID, or the rule's."}
+        dashboardName: {type: string}
+        title: {type: string}
+        tone: {type: string, enum: [good, warning, critical]}
+        value: {type: string, description: The figure, as shown.}
+        limit: {type: string, description: The limit it was checked against, in words.}
+        queue: {type: string}
+        since: {type: integer, description: "When it took this tone, ms since the epoch."}
+        checkedAt: {type: integer, description: ms since the epoch.}
+      example: {"dashboardId": "rule", "widgetId": "4f1c2b9e-0d7a-4c55-9a3e-2b8e6f0c1d2a", "dashboardName": "", "title": "Lambda timeout on orders", "tone": "critical", "value": "3", "limit": "new messages after 6 hours quiet", "queue": "orders", "since": 1795400000000, "checkedAt": 1795400300000}
+    Dashboard:
+      type: object
+      additionalProperties: false
+      description: The hosted app's Dashboard record (lib/dashboards/types.ts), with what this server keeps besides.
+      required: [id, name, def, time, starred, lockedBy, lockedById, createdBy, createdById, updatedBy, createdAt, updatedAt, version]
+      properties:
+        id: {type: string}
+        name: {type: string, maxLength: 80}
+        def: {$ref: '#/components/schemas/DashboardDef'}
+        time: {$ref: '#/components/schemas/DashboardTime'}
+        starred: {type: boolean}
+        lockedBy: {type: [string, 'null'], description: "The display name of who locked it, to show; null: not locked."}
+        lockedById: {type: [string, 'null'], description: "Their person ID, which decides who may unlock it."}
+        createdBy: {type: string, description: "The owner's display name, or how the request was let in."}
+        createdById: {type: [string, 'null'], description: "The owner's person ID; null before accounts, or by a token."}
+        updatedBy: {type: string}
+        createdAt: {type: integer, description: ms since the epoch.}
+        updatedAt: {type: integer, description: ms since the epoch.}
+        version: {type: integer, description: One more on every change. Send it back with a change to make it only if no one else changed it.}
+      example: {"id": "a1b2c3d4", "name": "Orders", "def": {"variables": [], "sections": [], "widgets": [{"id": "w1", "type": "number", "title": "DLQ depth", "queries": [{"measure": "dlq_depth"}], "rule": {"crit": 0}, "layout": {"x": 0, "y": 0, "w": 3, "h": 2}}]}, "time": null, "starred": false, "lockedBy": null, "lockedById": null, "createdBy": "Ada", "createdById": "1", "updatedBy": "Ada", "createdAt": 1795400000000, "updatedAt": 1795400000000, "version": 1}
+    DashboardRangeTimes:
+      type: object
+      additionalProperties: false
+      required: [from, to]
+      properties:
+        from: {type: integer}
+        to: {type: integer}
+        label: {type: string}
+        preset: {type: string}
+    MeasureNumber:
+      description: A number, or `Infinity`, `-Infinity` or `NaN` as text.
+      anyOf:
+        - {type: number}
+        - {type: string, enum: [Infinity, -Infinity, NaN]}
+    WidgetMeasures:
+      type: object
+      additionalProperties: false
+      required: [id, type, title, filter, time, queries, alert, queueOnlyTerms, noDepth]
+      properties:
+        id: {type: [string, 'null']}
+        type: {type: [string, 'null']}
+        title: {type: [string, 'null']}
+        filter: {type: string, description: The filter the widget runs, with the variables put in.}
+        time: {$ref: '#/components/schemas/DashboardRangeTimes'}
+        queries:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [measure, label, unit, groupBy, depthMissing, noHistory, lines]
+            properties:
+              measure: {type: string}
+              label: {type: string}
+              unit: {type: string}
+              groupBy: {type: [string, 'null']}
+              depthMissing: {type: boolean, description: A queue measure no queue has a figure for.}
+              noHistory: {type: boolean, description: A measure with no history over the range.}
+              lines:
+                type: array
+                description: |
+                  One per value of the group-by field, or one for all of it; largest first. At most 10, then
+                  the rest as one line named `Other (k)`, with `others`: k, each point the sum of theirs (a
+                  measure whose figures add up) or the largest.
+                items:
+                  type: object
+                  additionalProperties: false
+                  required: [name, now, points]
+                  properties:
+                    name: {type: string}
+                    now: {$ref: '#/components/schemas/MeasureNumber'}
+                    points: {type: array, items: {$ref: '#/components/schemas/MeasureNumber'}}
+                    others: {type: integer, description: On the `Other (k)` line only, how many lines it holds.}
+        buckets:
+          type: array
+          description: A timeseries of the events measure, its events per bucket, ok and failed.
+          items:
+            type: object
+            additionalProperties: false
+            required: [ok, err]
+            properties: {ok: {type: integer}, err: {type: integer}}
+        events: {type: array, items: {type: object}, description: 'Event lists, distributions and heatmaps: the matching events, newest first, up to 500.'}
+        eventsCapped: {type: boolean}
+        queues:
+          type: array
+          description: |
+            Queue tables and status grids, per queue the filter leaves, in name order: at most 200, the queues
+            with the most events in the range, and fewer once the request has taken 5 seconds (`queuesCapped`).
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, tone, values]
+            properties:
+              name: {type: string}
+              tone: {type: [string, 'null']}
+              values: {type: object, additionalProperties: {anyOf: [{$ref: '#/components/schemas/MeasureNumber'}, {type: 'null'}]}}
+        queuesTotal: {type: integer, description: Queue tables and status grids, how many queues the filter leaves.}
+        queuesCapped: {type: boolean, description: 'Queue tables and status grids: `queues` holds fewer than `queuesTotal`.'}
+        alert:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [tone, value, limit, queue]
+          properties:
+            tone: {type: string}
+            value: {type: string}
+            limit: {type: string}
+            queue: {type: string}
+        queueOnlyTerms: {type: array, items: {type: string}}
+        noDepth: {type: [string, 'null'], description: Why queue measures have no figure here.}
+    WidgetSkipped:
+      type: object
+      additionalProperties: false
+      required: [id, type, title, skipped]
+      properties:
+        id: {type: [string, 'null']}
+        type: {type: [string, 'null']}
+        title: {type: [string, 'null']}
+        skipped: {type: string, description: 'Why this widget has no figures here, and where to ask for them.'}
     Me:
       type: object
       additionalProperties: false
@@ -1982,6 +4290,17 @@ components:
           description: |
             Whether `GET /logout` signs this request out: true for a sign-in cookie, and for `proxy` when the
             server has `--proxy-auth-sign-out-url` (the proxy's own sign-out). Added in 0.5.
+        features:
+          type: object
+          additionalProperties: false
+          required: [dashboards, alerts, accounts]
+          description: |
+            Which parts that are off by default this server has on, so a client can show their pages without
+            asking routes that answer 404 while off. Added in 0.5.
+          properties:
+            dashboards: {type: boolean, description: '`/api/dashboards` answers (`TRAILBEAM_DASHBOARDS` is on).'}
+            alerts: {type: boolean, description: '`/api/alerts` answers (`TRAILBEAM_ALERT_CHECK` is on).'}
+            accounts: {type: boolean, description: 'Users and roles are on (`TRAILBEAM_ACCOUNTS`, `--accounts`): people can be made and sign in.'}
         user:
           oneOf:
             - type: 'null'
@@ -1994,6 +4313,34 @@ components:
                 name: {type: string}
                 role: {type: string, enum: [admin, member]}
           description: The person, for a session, a personal API token or a proxy's sign-in. Otherwise null.
+        sign_in:
+          type: object
+          additionalProperties: false
+          required: [password, identities]
+          description: |
+            How the person can sign in, for the Account page. Only with a person on a server with accounts.
+            Added in 0.5.
+          properties:
+            password: {type: boolean, description: Whether they have a password. Without one they sign in another way.}
+            identities:
+              type: array
+              description: Their accounts at an identity provider, oldest first.
+              items:
+                type: object
+                additionalProperties: false
+                required: [provider, label, 'on', email, last_sign_in_ms]
+                properties:
+                  provider: {type: string, enum: [sso, github], description: Single sign-on (OpenID Connect) or GitHub.}
+                  label:
+                    oneOf: [{type: 'null'}, {type: string}]
+                    description: The sign-in page's name for it (`--oidc-label`, or GitHub). Null when it is off.
+                  'on':
+                    type: boolean
+                    description: Whether this server offers this way in now. An account at a provider that is off can't sign in.
+                  email: {type: string, description: The email the provider gave at the last sign-in.}
+                  last_sign_in_ms:
+                    oneOf: [{type: 'null'}, {type: integer}]
+                    description: When they last signed in this way. Null before the first time.
     Error:
       type: object
       additionalProperties: false
@@ -2002,12 +4349,12 @@ components:
         error: {type: string, description: What was wrong with the request.}
         reason:
           type: string
-          enum: [last_admin, email_taken, disabled, closes_open_ingest, csrf]
+          enum: [last_admin, email_taken, disabled, closes_open_ingest, csrf, no_mail_server, passkeys_off, passkey_taken, needs_a_session]
           description: On some `403` and `409` answers of the people and token routes, a word for the cause.
     User:
       type: object
       additionalProperties: false
-      required: [id, email, name, role, status, created_at_ms, last_sign_in_ms, you, single_sign_on]
+      required: [id, email, name, role, status, created_at_ms, last_sign_in_ms, you, single_sign_on, passkeys]
       properties:
         id: {type: integer}
         email: {type: string}
@@ -2027,25 +4374,54 @@ components:
           description: |
             The person has signed in with single sign-on (OIDC). Removing them doesn't keep them out: their next
             single sign-on creates them again, as a new person with the default role. Disable them instead.
+        passkeys:
+          type: integer
+          minimum: 0
+          description: |
+            How many passkeys can sign the person in. `GET /api/users/{user_id}/passkeys` lists them and
+            `DELETE` removes them. Added in 0.5.
     UserLink:
       type: object
       additionalProperties: false
-      required: [kind, url, expires_at_ms]
+      required: [kind, expires_at_ms]
       properties:
         kind: {type: string, enum: [invite, reset]}
         url:
           type: string
           description: |
-            `/set-password#code=...` on this server, as the request reached it. The code is after `#`, so
-            browsers never send it in a request. It works once, and is shown only in this answer.
+            `/set-password#code=...` on this server, at `--public-url` if it is set, else as the request reached
+            it. The code is after `#`, so browsers never send it in a request. It works once, and is shown only
+            in this answer. Left out once the link was emailed to the person, and always for a personal
+            API token or a sign-in through the proxy: only a browser session sees it.
         expires_at_ms: {type: integer}
     UserWithLink:
       type: object
       additionalProperties: false
-      required: [user, link]
+      required: [user, link, email]
       properties:
         user: {$ref: '#/components/schemas/User'}
         link: {$ref: '#/components/schemas/UserLink'}
+        email:
+          description: The email with the link, or `null` when none was sent for.
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [sent, to, error]
+              properties:
+                sent: {type: boolean}
+                to: {type: string, description: The person's email address.}
+                error:
+                  type: ['string', 'null']
+                  description: |
+                    Why the mail server didn't take it, when `sent` is false. `link.url` is there then, for
+                    someone signed in in a browser.
+    SendEmail:
+      type: boolean
+      description: |
+        Email the link to the person. Default: `true` when the server has a mail server set up
+        (`TRAILBEAM_SMTP_HOST`) and the request is a browser session, else `false`. `true` without one is a
+        `409` (`no_mail_server`), and from a personal API token or the proxy a `403` (`needs_a_session`).
     IngestToken:
       type: object
       additionalProperties: false
@@ -2059,6 +4435,20 @@ components:
         created_by: {type: ['string', 'null'], description: The email of the person who created it, if they still have an account.}
         last_used_ms: {type: ['integer', 'null'], description: Written about once a minute per replica.}
         revoked_at_ms: {type: ['integer', 'null']}
+    Passkey:
+      type: object
+      additionalProperties: false
+      required: [id, name, created_at_ms, last_used_ms, synced]
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        created_at_ms: {type: integer}
+        last_used_ms: {type: ['integer', 'null'], description: The last sign-in with it; null before the first.}
+        synced:
+          type: boolean
+          description: |
+            Whether the authenticator says it is backed up: a passkey synced by a password manager or a cloud
+            keychain, on every device signed in there, rather than one kept on a single device or security key.
     PersonalToken:
       type: object
       additionalProperties: false
@@ -2085,7 +4475,13 @@ components:
         timeout. `purged`: a recorded `PurgeQueue` call that SQS accepted on the message's queue started
         after the message's newest step ended, so SQS removed it (contract section 18); `purge` says which
         call. `not_deleted`: none of these.
-      enum: [deleted, deleted_inferred, purged, processing, not_deleted]
+        An SNS message delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29, added in
+        3.8) is on no queue and has states of its own, from its latest attempt: `processed` (the handler returned),
+        `processing`, `failed` (it threw or ended without an outcome, and fewer than 3 attempts were seen: Lambda may
+        retry it) and `probably_dropped` (3 or more attempts seen, the latest failed: Lambda discards the event after
+        its default 2 retries unless the function has an on-failure destination or a dead-letter queue; Trailbeam
+        does not read those settings).
+      enum: [deleted, deleted_inferred, purged, processing, not_deleted, processed, failed, probably_dropped]
     Purge:
       type: object
       description: |
@@ -2249,6 +4645,63 @@ components:
         visibility_timeout: {type: [integer, 'null'], description: 'Visibility changes: the new timeout, in seconds.'}
         trace_id: {type: string}
         span_id: {type: string}
+    TimelineEventPage:
+      type: object
+      additionalProperties: false
+      required: [from_ms, to_ms, events, messages, capped, bodies_capped, queues]
+      properties:
+        from_ms: {type: integer, description: The start of the window the request used, in Unix milliseconds.}
+        to_ms: {type: integer, description: The end of the window the request used, in Unix milliseconds. Included.}
+        events:
+          type: array
+          items: {$ref: '#/components/schemas/TimelineEvent'}
+        messages: {type: integer, minimum: 0, description: The number of messages read.}
+        capped: {type: boolean, description: 'True when more messages than `limit` had spans in the window: the oldest of them were not read.'}
+        bodies_capped: {type: boolean, description: True when some stored bodies were left out, because the answer's bodies reached 4,000,000 characters.}
+        queues: {type: array, items: {type: string}, description: The queues of the events, sorted.}
+    TimelineEvent:
+      type: object
+      additionalProperties: false
+      description: One thing that happened to a message, as the Event explorer lists it (`Ev` in `@trailbeam/ui`). A field with no value is left out.
+      required: [key, ms, event, status, queue, messageId, service, producer, consumer, detail, source, hasPage]
+      properties:
+        key: {type: string, description: 'The message ID and the timeline event''s `id`: unique in the answer.'}
+        ms: {type: integer, description: When it happened, in Unix milliseconds.}
+        event:
+          type: string
+          enum: [send, receive, delete, visibility_change, processing_error, visibility_expired, dead_letter, filtered]
+          description: '`filtered` (a Lambda event filter dropped the message) comes only from the hosted app''s AWS records.'
+        status: {type: string, enum: [ok, error]}
+        queue: {type: string, description: The queue's name. For a move to the dead-letter queue, the queue it left.}
+        messageId: {type: string}
+        service: {type: string, description: 'The service that did it: the producer, the consumer, or `sqs` for what SQS did.'}
+        producer: {type: string, description: The service that sent the message, or empty when the send wasn't observed.}
+        consumer: {type: string}
+        tenant: {type: string, description: The message's tenant (contract 15.3).}
+        receiveCount: {type: integer, description: The receive count of the receive the event belongs to.}
+        durationMs: {type: number, description: 'Processing time: from the receive to the delete, or to a Lambda outcome.'}
+        waitMs: {type: integer, description: 'On a first receive: how long the message waited in the queue.'}
+        sizeBytes: {type: integer, description: 'On a send: the body size the span carried.'}
+        deduplicated: {type: boolean, description: On a send to a FIFO queue that SQS deduplicated.}
+        detail: {type: string, description: 'One line about the event, or empty.'}
+        source: {type: string, enum: [otel, package, cloudtrail, function_logs, inferred], description: 'Where the event is known from: `inferred` when the timeline infers it.'}
+        hasPage: {type: boolean, description: True. The message has a timeline page.}
+        live: {type: boolean, description: True. Read from recorded spans, not sample data.}
+        attrs:
+          type: object
+          description: 'What the spans said about the message and its queue, by the query language''s field names (`message.ApproximateReceiveCount`, `message.tenant`, `queue.region` and others).'
+          additionalProperties: {type: [string, number]}
+        body: {description: 'The message''s stored body, parsed when it is JSON, on the event whose span carried it.'}
+        call: {type: string, description: 'The call the event was: `SendMessage`, `SendMessageBatch`, `ReceiveMessage`, `DeleteMessage`, the Lambda trigger''s calls, or `Delete (inferred)`. On a RabbitMQ message, its AMQP method: `basic.publish`, `basic.return`, `basic.deliver`, `basic.ack`, `basic.nack`, `basic.reject`, or how its channel closed.'}
+        system:
+          type: string
+          enum: [rabbitmq]
+          description: |
+            On a RabbitMQ message's events only; an SQS event leaves it out. Its kinds are SQS's, so both count
+            together: a publish is a `send` (an unroutable one, `basic.return`, a failed `send`), a delivery a
+            `receive`, an ack a `delete`, a requeue, a refusal or a closed channel a `processing_error`, a return to
+            the queue (inferred from the next delivery) a `visibility_expired`, and the move the `x-death` header
+            reports a `dead_letter`. `service` is `rabbitmq` for what the broker did.
     Histogram:
       type: object
       additionalProperties: false
@@ -2683,6 +5136,8 @@ components:
         routing_key_hmac: {type: string, description: 'RabbitMQ: instead of `routing_key`, its keyed hash (32 hex characters), when the package did not export the key because body capture is off for the queue (A5, revision 4.1).'}
         x_delivery_count: {type: integer, description: 'RabbitMQ: the `x-delivery-count` header: failed returns, checked against `x-delivery-limit`.'}
         x_acquired_count: {type: integer, description: 'RabbitMQ: the `x-acquired-count` header: every earlier delivery.'}
+        topic_arn: {type: [string, 'null'], description: 'An SNS delivery straight to a Lambda function (contract section 29): the topic. Its `receive_count` is null: SNS gives none.'}
+        subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`.'}
         dead_letter:
           type: object
           description: 'RabbitMQ: the newest entry of the `x-death` header (A8).'
@@ -2785,6 +5240,13 @@ components:
       properties:
         type: {const: published}
         source: {type: string, const: sns_publish, description: 'A topic-level step: the span names no SQS message.'}
+        sends_this_message:
+          type: boolean
+          const: true
+          description: |
+            Only on a message SNS delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29):
+            this publish is that message's send, and `send_observed` is true. Absent on an SQS subscriber's message,
+            for which the publish stays the topic's step.
         topic: {type: string, description: The topic's name.}
         topic_arn: {type: string}
         sns_message_id: {type: string, description: The SNS message ID SNS returned for the publish.}
@@ -3222,8 +5684,10 @@ components:
             this `message_id`; `requeue_loop`: requeued with `basic.nack` at least 3 times on one queue, which on
             RabbitMQ 4.3 and later never reaches `x-delivery-limit`; `x_death_not_a_move`: a delivery's `x-death`
             names a queue whose latest delivery is still held by its consumer or was acked, so it is not shown as
-            a move (`x-death` is publisher-controlled; span-contract-amqp.md A8).
-          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move]
+            a move (`x-death` is publisher-controlled; span-contract-amqp.md A8). An SNS delivery to a Lambda function
+            (contract section 29): `sns_attempt_failed`, the latest attempt failed and Lambda may retry it;
+            `sns_probably_dropped`, 3 or more attempts failed and the event was probably discarded.
+          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped]
         message: {type: string, description: The notice in words.}
         queue: {type: string, description: '`requeue_loop`: the queue. `x_death_not_a_move`: the queue x-death names.'}
         vhost: {type: [string, 'null'], description: '`requeue_loop`, `x_death_not_a_move`: the queue''s virtual host.'}
@@ -3300,10 +5764,122 @@ components:
               p95_in_queue_ms: {type: [integer, 'null'], description: 'The 95th percentile of the time from send to first delivery, in milliseconds: within 1% of the nearest-rank value (contract/tenants.md). Null when there was no first delivery.'}
               first_deliveries: {type: integer, description: The first deliveries the percentile is computed from.}
               dead_lettered: {type: integer, description: Messages moved to a dead-letter queue in the window.}
+    QueueNow:
+      type: object
+      additionalProperties: false
+      required: [queue, nowMs, config, held, capped, instrumented, totals, uninstrumented, notSeenOnDlq, seenOnDlq,
+                 deleted, producers, aws, live]
+      properties:
+        queue: {$ref: '#/components/schemas/QueueSeries/properties/queue'}
+        nowMs: {type: integer, description: 'The time the answer is for, in Unix milliseconds.'}
+        config:
+          type: object
+          additionalProperties: false
+          required: [visibilityTimeoutS, retentionS, maxReceiveCount, dlq, arn, lambdaTimeoutS, visibilityKnown]
+          properties:
+            visibilityTimeoutS: {type: [integer, 'null'], description: 'The queue''s VisibilityTimeout. Null when it was not read from AWS.'}
+            retentionS: {type: [integer, 'null'], description: 'The queue''s MessageRetentionPeriod. Null when it was not read from AWS.'}
+            maxReceiveCount: {type: [integer, 'null'], description: 'The queue''s redrive policy''s maxReceiveCount when it was read from AWS, else the one configured for the queue on this server, or null.'}
+            dlq: {type: [string, 'null'], description: The dead-letter queue's name, from the redrive policy read from AWS.}
+            arn: {type: [string, 'null'], description: The queue's ARN, when read from AWS.}
+            lambdaTimeoutS: {type: integer}
+            visibilityKnown: {type: boolean, description: 'The queue''s visibility timeout was read. False: the timeouts are SQS''s default of 30 s unless a visibility change set one.'}
+        held:
+          type: array
+          description: The instrumented messages in the queue, oldest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, producer, consumer, sentMs, receiveCount, state, lastReceiveMs, untilMs, leftS, used, timeoutS, events]
+            properties:
+              id: {type: string, description: The message ID.}
+              producer: {type: string, description: 'The service of its first send, or "" when no send was recorded.'}
+              consumer: {type: string, description: 'The service of its latest receive on this queue, or "".'}
+              sentMs: {type: integer, description: 'Its first send, else its latest receive''s SentTimestamp, else its first span, in Unix milliseconds.'}
+              receiveCount: {type: integer, minimum: 0, description: The receive count of its latest receive; 0 when never received.}
+              state: {type: string, enum: [visible, in_flight]}
+              lastReceiveMs: {type: [integer, 'null']}
+              untilMs: {type: [integer, 'null'], description: 'In flight: when its visibility timeout runs out.'}
+              leftS: {type: integer, minimum: 0, description: 'In flight: the seconds left, rounded up.'}
+              used: {type: number, minimum: 0, maximum: 1, description: 'In flight: the share of the timeout used.'}
+              timeoutS: {type: [integer, 'null'], description: The visibility timeout that applies to its latest receive.}
+              lastError: {type: string, description: 'Why its latest receive, or the one before it, did not end in a delete: a failed handler, or an inferred timeout.'}
+              events:
+                type: array
+                description: Its events, as `/api/timeline-events` makes them.
+                items: {$ref: '#/components/schemas/TimelineEvent'}
+        capped: {type: boolean, description: More messages matched than `limit`. The newest were not read.}
+        instrumented:
+          type: object
+          additionalProperties: false
+          required: [visible, inFlight]
+          properties:
+            visible: {type: integer, minimum: 0}
+            inFlight: {type: integer, minimum: 0}
+        totals:
+          description: What SQS says the queue holds (GetQueueAttributes), when read. Null with AWS reads off.
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [visible, inFlight, delayed]
+              properties:
+                visible: {type: integer, minimum: 0}
+                inFlight: {type: integer, minimum: 0}
+                delayed: {type: [integer, 'null'], minimum: 0}
+        uninstrumented:
+          description: SQS's totals minus the instrumented messages, never below zero. Null without totals.
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [visible, inFlight, over]
+              properties:
+                visible: {type: integer, minimum: 0}
+                inFlight: {type: integer, minimum: 0}
+                over: {type: boolean, description: The spans account for more messages than SQS holds.}
+        notSeenOnDlq:
+          type: array
+          description: Messages at maxReceiveCount whose last timeout ran out, inferred to move on the next receive attempt.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, producer, consumer, sentMs, receiveCount, timedOutMs, events]
+            properties:
+              id: {type: string}
+              producer: {type: string}
+              consumer: {type: string}
+              sentMs: {type: integer}
+              receiveCount: {type: integer}
+              timedOutMs: {type: integer, description: When its last visibility timeout ran out. Not a move time.}
+              events: {type: array, items: {$ref: '#/components/schemas/TimelineEvent'}}
+        seenOnDlq: {type: integer, minimum: 0, description: Moves to a dead-letter queue reported in the past hour.}
+        deleted:
+          type: array
+          description: Accepted deletes and Lambda successes on the queue in the past minute, oldest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, atMs]
+            properties:
+              id: {type: [string, 'null']}
+              atMs: {type: integer}
+        producers:
+          type: array
+          description: The held messages by producer, most first. A message with no recorded send is "No send observed".
+          items:
+            type: object
+            additionalProperties: false
+            required: [name, n]
+            properties:
+              name: {type: string}
+              n: {type: integer, minimum: 1}
+        aws: {$ref: '#/components/schemas/QueueAws'}
+        live: {$ref: '#/components/schemas/QueueLive'}
     QueueSeries:
       type: object
       additionalProperties: false
-      required: [queue, from_ms, to_ms, step_s, max_receive_count, series, versions]
+      required: [queue, from_ms, to_ms, step_s, max_receive_count, series, versions, aws]
       properties:
         queue:
           type: object
@@ -3318,7 +5894,10 @@ components:
         from_ms: {type: integer, description: 'The start of the time window, in Unix milliseconds.'}
         to_ms: {type: integer, description: 'The end of the time window, in Unix milliseconds.'}
         step_s: {type: integer, description: The bucket length, in seconds.}
-        max_receive_count: {type: [integer, 'null'], description: 'The maxReceiveCount configured for the queue on this server (--max-receive-count, --queue-config), which `dlq_inferred` compares with. Null when none is configured.'}
+        max_receive_count: {type: [integer, 'null'], description: 'The maxReceiveCount `dlq_inferred` compares with: the queue''s redrive policy''s when it was read from AWS, else the one configured for the queue on this server (--max-receive-count, --queue-config). Null when there is none.'}
+        aws:
+          allOf: [{$ref: '#/components/schemas/QueueAws'}]
+          description: What AWS says about the queue over the window. Its CloudWatch figures are under `series.page`.
         series:
           type: array
           description: The buckets with anything in them, oldest first.
@@ -3409,6 +5988,43 @@ components:
         from_ms: {type: integer}
         to_ms: {type: integer}
         flows: {type: array, items: {$ref: '#/components/schemas/Flow'}}
+    TraceMessages:
+      type: object
+      additionalProperties: false
+      required: [trace_id, from_ms, to_ms, messages]
+      properties:
+        trace_id: {type: [string, 'null'], description: 'The trace ID searched for, lowercased; null without one.'}
+        from_ms: {type: integer, description: 'The start of the time window, in Unix milliseconds.'}
+        to_ms: {type: integer, description: 'The end of the time window, in Unix milliseconds.'}
+        messages:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [message_id, last_seen_ms]
+            properties:
+              message_id: {type: string, description: 'The message ID, as the message page takes it.'}
+              last_seen_ms: {type: integer, description: "When the message's newest span in the trace ended, in Unix milliseconds."}
+    Services:
+      type: object
+      additionalProperties: false
+      required: [from_ms, to_ms, previous_from_ms, services]
+      properties:
+        from_ms: {type: integer, description: 'The start of the time window, in Unix milliseconds.'}
+        to_ms: {type: integer, description: 'The end of the time window, in Unix milliseconds.'}
+        previous_from_ms: {type: integer, description: 'The start of the window before, which ends at from_ms, in Unix milliseconds.'}
+        services:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [service, spans, last_span_ms, version, gone_quiet]
+            properties:
+              service: {type: string, description: "The resource's service.name; unknown_service for spans without one."}
+              spans: {type: integer, description: 'Spans that ended in the window; 0 for a service gone quiet.'}
+              last_span_ms: {type: integer, description: "When the service's newest span ended, in Unix milliseconds."}
+              version: {type: [string, 'null'], description: "The newest span's service.version, as stored; null if it had none."}
+              gone_quiet: {type: boolean, description: 'Spans in the window before and none in this one.'}
     TenantSearch:
       type: object
       additionalProperties: false
@@ -3478,6 +6094,41 @@ components:
                 empty store, while the store is unreachable, or when the store does not say. The test spans of
                 `trailbeam doctor` are probes, not spans, so they never set it. Added in 0.4.
             store: {type: string, const: unreachable, description: Present only while the store is unreachable.}
+        alert_check:
+          description: |
+            The scheduled alert check in this process (`TRAILBEAM_ALERT_CHECK`), or null when it does not run here.
+            `status` is `late` when no check has ended for two intervals (or its thread is not running), `stuck`
+            when a check has run past its deadline, `failing` when the last check raised. Added in 0.5.
+          oneOf:
+            - {type: 'null'}
+            - type: object
+              additionalProperties: false
+              required: [status, problem, every_s, deadline_s, last_at_ms, last_done_at_ms, running_since_ms, last_error]
+              properties:
+                status: {type: string, enum: [ok, failing, late, stuck]}
+                problem: {type: [string, 'null'], description: 'What is wrong, in a sentence; null when `status` is `ok`.'}
+                every_s: {type: number, description: How often a check starts, in seconds.}
+                deadline_s: {type: number, description: How long a check may run before it is reported stuck.}
+                started_at_ms: {type: [integer, 'null'], description: When the scheduler started (ms since the epoch).}
+                last_at_ms: {type: [integer, 'null'], description: When the last check began (ms since the epoch).}
+                last_done_at_ms: {type: [integer, 'null'], description: When the last check ended (ms since the epoch).}
+                running_since_ms: {type: [integer, 'null'], description: When the check under way began; null when none is.}
+                last_error: {type: [string, 'null'], description: What the last check raised; null when it went fine.}
+                ticks: {type: integer}
+                overdue: {type: integer, description: Checks that ran past the deadline since the server started.}
+                last:
+                  description: What the last check did; null before the first, after one that raised, or when there was nothing to check.
+                  oneOf:
+                    - {type: 'null'}
+                    - type: object
+                      additionalProperties: false
+                      properties:
+                        workspaces: {type: [integer, 'null']}
+                        changes: {type: [integer, 'null'], description: Changes sent.}
+                        resent: {type: [integer, 'null'], description: Changes a stopped check left in the outbox, sent by this one.}
+                        dropped: {type: [integer, 'null'], description: Changes held too long or tried too often, given up.}
+                        ms: {type: [integer, 'null']}
+                        failed: {type: integer, description: Workspaces that failed.}
         config:
           type: object
           description: The configuration this server runs with.
@@ -3500,11 +6151,391 @@ components:
               description: |
                 Whether the server believes a proxy's email header (`--proxy-auth-header`): people signed in by
                 that proxy need no Trailbeam password. Added in 0.5.
+            passkeys:
+              type: boolean
+              description: |
+                Whether people can sign in with passkeys (WebAuthn): `--public-url` is set, the store has accounts
+                and the `passkeys` extra is installed. Added in 0.5.
             trace_link:
               type: [string, 'null']
               description: |
                 The URL template of `--trace-link` (`TRAILBEAM_TRACE_LINK`) that each step's `span.trace_url` is
                 made from, null when none is set. Added in 0.5.
+            aws:
+              oneOf: [{$ref: '#/components/schemas/AwsStatus'}, {$ref: '#/components/schemas/AwsStatusShort'}, {type: 'null'}]
+              description: |
+                Whether the server reads what AWS says about its queues, and whether those reads can work (see
+                `get-aws-settings`). `on` is false until an admin turns them on. Added in 0.5. All of `AwsStatus`
+                only for an admin (anyone, before accounts exist); `AwsStatusShort` for anyone else (QV-744).
+    AwsStatus:
+      type: object
+      description: |
+        What the server's AWS reads can do. With them off nothing is looked up, so `credentials` is null and
+        `problem` is null.
+      additionalProperties: false
+      required: ['on', queues, boto3, credentials, region, problem]
+      properties:
+        'on': {type: boolean, description: 'Reads are on: switched on, with at least one queue named.'}
+        queues: {type: integer, minimum: 0, description: How many queue names or patterns the settings have.}
+        boto3: {type: [boolean, 'null'], description: 'Whether boto3 (`pip install "trailbeam[aws]"`) is installed; null when the settings could not be read.'}
+        credentials:
+          type: [string, 'null']
+          description: |
+            Where boto3 found credentials (`env`, `shared-credentials-file`, `iam-role`, `container-role`, ...),
+            null when it found none or was not asked because reads are off.
+        region: {type: [string, 'null'], description: 'The region for queues whose spans don''t say theirs: the settings'', else boto3''s own.'}
+        problem: {type: [string, 'null'], description: 'Why reads that are on can''t work, as a sentence, else null.'}
+    AwsStatusShort:
+      type: object
+      description: |
+        `/api/health`'s `config.aws` for someone who isn't an admin: whether reads are on, and whether they can work,
+        without where the credentials come from, the region or how many queues are named.
+      additionalProperties: false
+      required: ['on', problem]
+      properties:
+        'on': {type: boolean, description: 'Reads are on: switched on, with at least one queue named.'}
+        problem: {type: [string, 'null'], description: 'Null when reads are off or can work; else a sentence saying they can''t, and that an admin sees why in Settings, under AWS.'}
+    AwsSettings:
+      type: object
+      additionalProperties: false
+      required: [enabled, queues, redrive, region, regions, accountId, updatedAt, updatedBy]
+      properties:
+        enabled: {type: boolean, description: The switch. Off keeps the list of queues.}
+        redrive:
+          type: array
+          description: |
+            The dead-letter queues Trailbeam may redrive (`/api/redrive`), by exact name or a pattern with `*`.
+            Empty by default, so redrive is off until an admin names one, even with reads on. Added in 0.5.
+          items: {type: string}
+        queues:
+          type: array
+          description: |
+            The queues to read, by exact name or a pattern with `*` (such as `orders-*`). A queue none of them
+            names is never read.
+          items: {type: string}
+        region: {type: [string, 'null'], description: 'The home region: for a queue whose spans don''t say its region. When null, boto3''s own default.'}
+        regions:
+          type: array
+          items: {type: string}
+          description: |
+            The other regions a queue may be read in. A queue whose spans name a region that is neither this
+            nor the home region is never read.
+        accountId: {type: [string, 'null'], description: 'The one AWS account queues are read in; when null, the credentials'' own (sts:GetCallerIdentity). A queue whose spans name another account is never read, and every queue''s URL is built from this account, its region and its name, never taken from its spans.'}
+        updatedAt: {type: [integer, 'null'], description: 'When they were last changed, Unix milliseconds; null if never.'}
+        updatedBy: {type: [string, 'null'], description: 'Who changed them last; null if never.'}
+    RedrivePlace:
+      type: object
+      description: A dead-letter queue, with the AWS account and region of its messages' spans when known.
+      required: [name]
+      properties:
+        name: {type: string}
+        account: {type: [string, 'null']}
+        region: {type: [string, 'null']}
+        messageId: {type: string, description: 'Gates only: a message in the queue, for its account and region.'}
+    RedriveDlq:
+      type: object
+      additionalProperties: false
+      required: [name, account, region]
+      properties:
+        name: {type: string}
+        account: {type: [string, 'null']}
+        region: {type: [string, 'null']}
+    RedriveGate:
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [ok, dlq]
+          properties:
+            ok: {const: true}
+            dlq: {$ref: '#/components/schemas/RedriveDlq'}
+        - type: object
+          additionalProperties: false
+          required: [ok, code, reason, dlq]
+          properties:
+            ok: {const: false}
+            code: {enum: [not_configured, dlq_not_named, no_account, not_manager]}
+            reason: {type: string}
+            dlq: {$ref: '#/components/schemas/RedriveDlq'}
+    RedriveMove:
+      type: object
+      description: A move task, as `sqs:ListMessageMoveTasks` gives it.
+      additionalProperties: false
+      required: [handle, status, moved, toMove, failure, startedAt, destination]
+      properties:
+        handle: {type: [string, 'null'], description: 'SQS gives one only while the move runs.'}
+        status: {type: string, description: '`RUNNING`, `COMPLETED`, `CANCELLING`, `CANCELLED` or `FAILED`.'}
+        moved: {type: [integer, 'null']}
+        toMove: {type: [integer, 'null'], description: 'The size SQS gave the move when it started, not what is left.'}
+        failure: {type: [string, 'null']}
+        startedAt: {type: [integer, 'null'], description: Unix milliseconds.}
+        destination: {type: [string, 'null']}
+    RedrivePreview:
+      type: object
+      additionalProperties: false
+      required: [visible, inFlight, running]
+      properties:
+        visible: {type: [integer, 'null'], description: 'Messages in the dead-letter queue now; null when SQS gave no count.'}
+        inFlight: {type: [integer, 'null'], description: 'In flight: SQS moves them once they are visible again.'}
+        running:
+          oneOf: [{$ref: '#/components/schemas/RedriveMove'}, {type: 'null'}]
+          description: A move already running, which a redrive leaves alone.
+    TriageFilter:
+      type: string
+      enum: [open, mine, unassigned, resolved, ignored, all]
+    Triage:
+      type: object
+      additionalProperties: false
+      description: |
+        The state a cause is in now (the shared rules of @trailbeam/ui's triage.ts). Times are ms on the server's
+        clock; people are user IDs, or how a request was let in before accounts existed (`none`, `shared_token`).
+      required: [status, mode, versions, until, more, seen, ended, regressed, regressedAt, regressedVersion, regressedCount, regression, assignee, statusBy, statusAt, notes, gone]
+      properties:
+        status: {type: string, enum: [open, resolved, ignored]}
+        mode: {type: [string, 'null'], enum: [now, next_version, null], description: How it was resolved.}
+        versions: {type: array, items: {type: string}, description: The versions a "resolved in a new version" excuses.}
+        until: {type: [integer, 'null'], description: Ignored until then; null with no end, or not ignored.}
+        more: {type: [integer, 'null'], description: Ignored until this many more messages.}
+        seen: {type: [integer, 'null'], description: How many of those have come so far.}
+        ended:
+          type: [object, 'null']
+          description: The ignore this read found ended (it is stored once).
+          properties:
+            why: {type: string, enum: [time, count]}
+            at: {type: integer}
+            more: {type: integer}
+            by: {type: [string, 'null']}
+        regressed: {type: boolean, description: A failure reached the server after it was resolved.}
+        regressedAt: {type: [integer, 'null']}
+        regressedVersion: {type: [string, 'null']}
+        regressedCount: {type: [integer, 'null'], description: How many messages failed since the resolve.}
+        regression:
+          type: [object, 'null']
+          description: The regression this read found (it is stored once).
+          properties:
+            at: {type: integer}
+            version: {type: [string, 'null']}
+            count: {type: integer}
+        assignee: {type: [string, 'null']}
+        statusBy: {type: [string, 'null'], description: Who set the status; null when Trailbeam did (an ignore ended).}
+        statusAt: {type: [integer, 'null']}
+        notes: {type: integer, minimum: 0}
+        gone: {type: boolean, description: The cause has no unfinished messages now.}
+    TriageThreadItem:
+      type: object
+      additionalProperties: false
+      required: [id, kind, actor, createdAt, body, messageId, data, editedAt, deletedAt, deletedBy]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [note, assigned, unassigned, resolved, reopened, ignored, unignored, ignore_ended, regressed]}
+        actor: {type: [string, 'null'], description: Who; null when Trailbeam did it.}
+        createdAt: {type: integer}
+        body: {type: [string, 'null'], description: A note's text; null for a change and for a deleted note.}
+        messageId: {type: [string, 'null'], description: The message a note was posted from.}
+        data: {type: object, description: 'What changed: `assignee`, `mode` and `versions`, `forS`, `until`, `more`, `why`, `count`, `version`, `by`.'}
+        editedAt: {type: [integer, 'null']}
+        deletedAt: {type: [integer, 'null']}
+        deletedBy: {type: [string, 'null']}
+    TriagePeople:
+      type: object
+      additionalProperties: false
+      required: [me, names, members]
+      description: Who is who, for the words ("You", "Sam", "Sam (left)").
+      properties:
+        me: {type: string}
+        names: {type: object, additionalProperties: {type: string}, description: Names by user ID.}
+        members: {type: array, items: {type: string}, description: The user IDs on the server now.}
+    TriagePerson:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
+    RedriveEntry:
+      type: object
+      description: |
+        One redrive asked for. `outcome`: `started` (SQS started the move), `refused` (a move was already
+        running, so SQS was not asked) or `failed` (SQS refused; `detail` says why). A started one follows the
+        move: `status`, `moved` and `toMove` as SQS last gave them, `statusAt` when the status last changed, and
+        `left`, the dead-letter queue's depth read at `leftAt`, a minute after SQS called the move finished.
+      additionalProperties: false
+      required: [id, dlqName, dlqArn, accountId, region, messageIds, requestedBy, requestedByEmail, requestedAt, outcome, detail, taskHandle, status, moved, toMove, failure, statusAt, left, leftAt]
+      properties:
+        id: {type: string}
+        dlqName: {type: string}
+        dlqArn: {type: string}
+        accountId: {type: string}
+        region: {type: string}
+        messageIds: {type: array, items: {type: string}, description: 'The messages picked. SQS moves the whole queue.'}
+        requestedBy: {type: string}
+        requestedByEmail: {type: [string, 'null']}
+        requestedAt: {type: integer, description: Unix milliseconds.}
+        outcome: {enum: [started, refused, failed]}
+        detail: {type: [string, 'null']}
+        taskHandle: {type: [string, 'null']}
+        status: {type: [string, 'null']}
+        moved: {type: [integer, 'null']}
+        toMove: {type: [integer, 'null']}
+        failure: {type: [string, 'null'], description: "SQS's FailureReason, or who asked to cancel."}
+        statusAt: {type: [integer, 'null']}
+        left: {type: [integer, 'null']}
+        leftAt: {type: [integer, 'null']}
+    AwsSettingsView:
+      type: object
+      additionalProperties: false
+      required: [settings, status]
+      properties:
+        settings: {$ref: '#/components/schemas/AwsSettings'}
+        status: {$ref: '#/components/schemas/AwsStatus'}
+    AwsPoints:
+      type: array
+      description: 'CloudWatch points, oldest first: each [the start of its period in Unix milliseconds, the value].'
+      items: {type: array, minItems: 2, maxItems: 2, items: {type: number}}
+    QueueAws:
+      type: object
+      description: |
+        What AWS says about one queue (@trailbeam/ui/model's `QueueAws`), read with GetQueueAttributes,
+        GetMetricData and ListEventSourceMappings, never ReceiveMessage. `status`: `ok` (read), `not_configured`
+        (AWS reads are off, or on without boto3), `no_account` (the AWS settings don't name this queue, it is in
+        an account or region they don't allow, its name is not an SQS queue's, or the store has no spans for it)
+        or `failed` (a read failed); `detail` says why in a sentence. Added in 0.5.
+      additionalProperties: false
+      required: [status, detail, accountId, region, readAt, settings, series, triggers, errors]
+      properties:
+        status: {type: string, enum: [ok, not_configured, no_account, failed]}
+        detail: {type: [string, 'null']}
+        accountId: {type: [string, 'null']}
+        region: {type: [string, 'null']}
+        readAt: {type: [integer, 'null'], description: 'When it was read, Unix milliseconds. Reads are kept a short while: attributes 15 s, CloudWatch 60 s, triggers 5 minutes.'}
+        settings:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [arn, fifo, visibilityTimeoutS, retentionS, delayS, maxReceiveCount, dlqArn, dlqName, visible,
+                         inFlight, delayed]
+              properties:
+                arn: {type: [string, 'null']}
+                fifo: {type: boolean}
+                visibilityTimeoutS: {type: [number, 'null']}
+                retentionS: {type: [number, 'null']}
+                delayS: {type: [number, 'null']}
+                maxReceiveCount: {type: [number, 'null'], description: From the redrive policy; null when the queue has none.}
+                dlqArn: {type: [string, 'null']}
+                dlqName: {type: [string, 'null']}
+                visible: {type: [number, 'null'], description: ApproximateNumberOfMessages.}
+                inFlight: {type: [number, 'null'], description: ApproximateNumberOfMessagesNotVisible.}
+                delayed: {type: [number, 'null'], description: ApproximateNumberOfMessagesDelayed.}
+        series:
+          type: object
+          description: CloudWatch over each window asked for, by the window's ID.
+          additionalProperties:
+            type: object
+            additionalProperties: false
+            required: [periodS, fromMs, toMs, queue, dlq]
+            properties:
+              periodS: {type: integer}
+              fromMs: {type: integer}
+              toMs: {type: integer}
+              queue:
+                type: object
+                additionalProperties: false
+                required: [visible, inFlight, oldestS, sent, deleted]
+                properties:
+                  visible: {$ref: '#/components/schemas/AwsPoints'}
+                  inFlight: {$ref: '#/components/schemas/AwsPoints'}
+                  oldestS: {$ref: '#/components/schemas/AwsPoints'}
+                  sent: {$ref: '#/components/schemas/AwsPoints'}
+                  deleted: {$ref: '#/components/schemas/AwsPoints'}
+              dlq: {$ref: '#/components/schemas/AwsPoints'}
+        triggers:
+          description: The Lambda triggers on the queue; null when not read.
+          oneOf:
+            - type: 'null'
+            - type: array
+              items:
+                type: object
+                additionalProperties: false
+                required: [uuid, functionName, functionArn, state, batchSize, batchingWindowS, reportBatchItemFailures,
+                           maxConcurrency, filters, filterPatterns]
+                properties:
+                  uuid: {type: string}
+                  functionName: {type: string}
+                  functionArn: {type: [string, 'null']}
+                  state: {type: [string, 'null']}
+                  batchSize: {type: [integer, 'null']}
+                  batchingWindowS: {type: [integer, 'null']}
+                  reportBatchItemFailures: {type: boolean}
+                  maxConcurrency: {type: [integer, 'null']}
+                  filters: {type: integer, minimum: 0}
+                  filterPatterns: {type: array, items: {type: string}}
+        errors: {type: array, items: {type: string}, description: 'Reads that failed while others worked, each in a sentence.'}
+        dlqNow:
+          description: The dead-letter queue's depth from its own GetQueueAttributes, when read that way.
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [visible, at]
+              properties:
+                visible: {type: number}
+                at: {type: integer}
+    QueueLive:
+      type: object
+      description: |
+        A queue's figures from its AWS reads and its spans (@trailbeam/ui/model's `QueueLive`), as the Overview's queue
+        card, the dashboards and the alert check read them. Added in 0.5.
+      additionalProperties: false
+      required: [status, detail, readAt, visibilityTimeoutS, retentionS, delayS, maxReceiveCount, dlq, fifo, visible,
+                 inFlight, oldestS, dlqDepth, oldestAsOf, dlqAsOf, oldestUnpublished, dlqUnpublished, windows, stuck,
+                 nearDlq]
+      properties:
+        status: {type: string, enum: [ok, not_configured, no_account, failed]}
+        detail: {type: [string, 'null']}
+        readAt: {type: [integer, 'null']}
+        visibilityTimeoutS: {type: [number, 'null']}
+        retentionS: {type: [number, 'null']}
+        delayS: {type: [number, 'null']}
+        maxReceiveCount: {type: [number, 'null']}
+        dlq: {type: [string, 'null']}
+        fifo: {type: [boolean, 'null']}
+        visible: {type: [number, 'null']}
+        inFlight: {type: [number, 'null']}
+        oldestS: {type: [number, 'null']}
+        dlqDepth: {type: [number, 'null']}
+        oldestAsOf: {type: [integer, 'null'], description: 'The end of the CloudWatch period `oldestS` is from.'}
+        dlqAsOf: {type: [integer, 'null']}
+        oldestUnpublished: {type: boolean, description: CloudWatch was read and has no point for the age of the oldest message yet.}
+        dlqUnpublished: {type: boolean}
+        windows:
+          type: array
+          description: The CloudWatch windows read, finest first.
+          items:
+            type: object
+            additionalProperties: false
+            required: [periodS, fromMs, toMs, visible, inFlight, oldestS, sent, deleted, dlq]
+            properties:
+              periodS: {type: integer}
+              fromMs: {type: integer}
+              toMs: {type: integer}
+              visible: {$ref: '#/components/schemas/AwsPoints'}
+              inFlight: {$ref: '#/components/schemas/AwsPoints'}
+              oldestS: {$ref: '#/components/schemas/AwsPoints'}
+              sent: {$ref: '#/components/schemas/AwsPoints'}
+              deleted: {$ref: '#/components/schemas/AwsPoints'}
+              dlq: {$ref: '#/components/schemas/AwsPoints'}
+              stuck: {$ref: '#/components/schemas/AwsPoints'}
+              nearDlq: {$ref: '#/components/schemas/AwsPoints'}
+        stuck: {type: [integer, 'null'], description: Instrumented messages received and not settled for more than 5 minutes; null when "In ‹queue› now" was not worked out.}
+        nearDlq:
+          oneOf:
+            - type: 'null'
+            - type: object
+              additionalProperties: false
+              required: [count, inFlight]
+              properties:
+                count: {type: integer, minimum: 0, description: Messages in flight on their last allowed receive.}
+                inFlight: {type: integer, minimum: 0}
     Probe:
       type: object
       additionalProperties: false

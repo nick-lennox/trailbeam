@@ -1,17 +1,18 @@
-/* What every shell page shares: the header, the page frame, and reading Trailbeam's API on the same origin. */
-import { useEffect, useState, type ReactNode } from "react";
-import { TenantSearch, type Health } from "../src/index.ts";
+/* What every shell page shares: who is signed in, and reading Trailbeam's API on the same origin. The page frame is frame.tsx. */
+import { useEffect, useState } from "react";
+import { tenantsTime, type Health, type SignInIdentity } from "../src/index.ts";
 
 /** A tenant's messages: the Messages list, filtered (contract/tenants.md, "Tenant filter"). */
 export const tenantHref = (t: string) => `/?tenant=${encodeURIComponent(t)}`;
 export const messageHref = (id: string) => `/message?id=${encodeURIComponent(id)}`;
 
-/** Suggestions from the tenants named in the Tenants page's range: the one shown, else its default (a day). */
-const suggest = (text: string) => {
-  const since = location.pathname === "/tenants" ? new URLSearchParams(location.search).get("since_s") : null;
-  const range = since ? `&since_s=${encodeURIComponent(since)}` : "";
-  return fetch(`/api/tenants/search?q=${encodeURIComponent(text)}${range}`).then((r) => (r.ok ? r.json() : { tenants: [] })).then((d: { tenants: string[] }) => d.tenants);
-};
+/** Tenant names that start with `text`, from the Tenants page's range when it is the page shown, else the server's default (a day). */
+export function suggestTenants(text: string, signal?: AbortSignal, search = location.search, path = location.pathname): Promise<string[]> {
+  const t = path === "/tenants" ? tenantsTime((k) => new URLSearchParams(search).get(k), Date.now()) : null;
+  const range = t ? `&from_ms=${Math.floor(t.from)}&to_ms=${Math.ceil(t.to) - 1}` : "";
+  return fetch(`/api/tenants/search?q=${encodeURIComponent(text)}${range}`, { signal, headers: { Accept: "application/json" } })
+    .then((r) => (r.ok ? r.json() : { tenants: [] })).then((d: { tenants?: string[] }) => d.tenants ?? []);
+}
 
 export class ApiError extends Error {
   constructor(public status: number, message: string, public reason?: string) { super(message); }
@@ -86,6 +87,11 @@ export type Me = {
   user: { id: number; email: string; name: string; role: "admin" | "member" } | null;
   /** Whether Sign out (/logout) ends anything; absent before 0.5 (then: a session or the token's cookie). */
   sign_out?: boolean;
+  /** How the person can sign in, for the Account page; absent without a person or accounts, and before 0.5. */
+  sign_in?: { password: boolean; identities: SignInIdentity[] };
+  /** Which off-by-default parts the server has on (TRAILBEAM_DASHBOARDS, TRAILBEAM_ALERT_CHECK, TRAILBEAM_ACCOUNTS);
+      absent before 0.5. */
+  features?: { dashboards: boolean; alerts: boolean; accounts?: boolean };
 };
 
 let mePromise: Promise<Me | null> | null = null;
@@ -109,35 +115,12 @@ export function bodyAccess(me: Me | null): string {
   return "No logins: anyone who can reach this Trailbeam can read the bodies it keeps.";
 }
 
-/** The header's right end: who is signed in, and Sign out. Nothing on a server without a token or accounts.
-    Signed in by a proxy (via "proxy"): the name, and Sign out only when the server knows the proxy's sign-out. */
-export function Account({ me }: { me: Me | null }) {
-  if (!me || (me.via !== "session" && me.via !== "shared_cookie" && me.via !== "proxy")) return null;
-  const signOut = me.sign_out ?? me.via !== "proxy";
-  return (
-    <div className="flex items-center gap-3 text-sm text-sky-ink-2">
-      {me.user && (
-        <span title={`${me.user.email} (${me.user.role})`} className="max-w-48 truncate">
-          {me.user.name}{me.user.role === "admin" && <span className="ml-1 text-caption text-sky-ink-3">admin</span>}
-        </span>
-      )}
-      {signOut && <a href="/logout" className="hover:text-sky-ink">Sign out</a>}
-    </div>
-  );
-}
-
-const NAV = [["/overview", "Overview"], ["/", "Messages"], ["/events", "Events"], ["/duplicates", "Duplicates"], ["/stuck", "Stuck"], ["/tenants", "Tenants"]] as const;
-/** Only admins manage people (the page is admin-only on the server too). */
-const ADMIN_NAV = [["/people", "People"]] as const;
-/** Tokens belong to a person: anyone signed in has their own personal API tokens (admins manage ingest tokens there too). */
-const PERSON_NAV = [["/tokens", "Tokens"]] as const;
-
-/* The header's tenant box shows only once a tenant has been seen in the last 7 days (QV-217): on an install
+/* The top bar's tenant suggestions show only once a tenant has been seen in the last 7 days (QV-217): on an install
    without tenants it is a box that can find nothing. Remembered for the tab, so pages don't flicker. */
 const SEEN_KEY = "trailbeam.tenantSeen";
 const remembered = () => { try { return sessionStorage.getItem(SEEN_KEY) === "1"; } catch { return false; } };
 const remember = () => { try { sessionStorage.setItem(SEEN_KEY, "1"); } catch { /* storage off: ask again next page */ } };
-function useTenantSeen(): boolean {
+export function useTenantSeen(): boolean {
   const [seen, setSeen] = useState(remembered);
   useEffect(() => {
     if (seen) return;
@@ -152,47 +135,9 @@ function useTenantSeen(): boolean {
   return seen;
 }
 
-export function Header({ id = "" }: { id?: string }) {
-  const tenantSeen = useTenantSeen();
-  const me = useMe();
-  return (
-    <header className="flex flex-wrap items-center gap-4 border-b border-sky-line py-4">
-      <a href="/" className="text-[1.25rem] text-sky-ink">Trailbeam</a>
-      <nav className="flex gap-4 text-sm text-sky-ink-2">
-        {[...NAV, ...(me?.user?.role === "admin" ? ADMIN_NAV : []), ...(me?.user ? PERSON_NAV : [])].map(([href, label]) => {
-          // a queue's page is under the Overview, which lists the queues
-          const here = location.pathname === href || (href === "/overview" && location.pathname === "/queue");
-          return (
-            <a key={href} href={href} aria-current={here ? "page" : undefined}
-              className={here ? "text-sky-ink" : "hover:text-sky-ink"}>{label}</a>
-          );
-        })}
-      </nav>
-      <div className="ml-auto flex min-w-0 flex-1 basis-80 justify-end gap-2">
-        {tenantSeen && <TenantSearch suggest={suggest} href={tenantHref} className="w-52 shrink-0" />}
-        <form action="/message" className="flex min-w-0 flex-1 justify-end">
-          <label className="sr-only" htmlFor="id">Message ID</label>
-          <input id="id" name="id" defaultValue={id} placeholder="Message ID"
-            className="w-full max-w-sm rounded-full border border-sky-line bg-sky-2 px-4 py-1.5 font-mono text-caption text-sky-ink placeholder:text-sky-ink-3" />
-        </form>
-      </div>
-      <Account me={me} />
-    </header>
-  );
-}
-
-export function Frame({ id, children }: { id?: string; children: ReactNode }) {
-  return (
-    <div className="mx-auto max-w-[1100px] px-4 pb-16 md:px-8">
-      <Header id={id} />
-      <main className="mt-6">{children}</main>
-    </div>
-  );
-}
-
 /** The sentence under a list or a view: where the same data is as JSON. */
 export const Json = ({ href }: { href: string }) => (
-  <>The same data as JSON: <a className="font-mono text-caption text-dawn hover:underline" href={href}>{href.split("?")[0]}</a></>
+  <>The same data as JSON: <a className="font-mono text-caption text-brand hover:underline" href={href}>{href.split("?")[0]}</a></>
 );
 
 /**
@@ -200,6 +145,7 @@ export const Json = ({ href }: { href: string }) => (
  * the window of the rows on screen. Without a clipboard (a plain-http host other than localhost), the link is
  * shown in a field, selected, to copy by hand.
  */
+/** Copy a link to this page, drawn in the design system's look (every page is in the shared frame, frame.tsx). */
 export function CopyLink({ link, label = "Copy link" }: { link: () => string; label?: string }) {
   const [state, setState] = useState<{ kind: "idle" } | { kind: "copied" } | { kind: "select"; url: string }>({ kind: "idle" });
   useEffect(() => {
@@ -216,12 +162,12 @@ export function CopyLink({ link, label = "Copy link" }: { link: () => string; la
   return (
     <span className="inline-flex items-center gap-2">
       <button type="button" onClick={copy}
-        className="rounded-full border border-sky-line px-3 py-0.5 text-sm text-sky-ink-2 hover:border-sky-ink hover:text-sky-ink">
+        className="inline-flex h-10 items-center rounded-lg border border-line-strong bg-surface px-3 text-[13px] whitespace-nowrap text-ink-2 hover:text-ink">
         {state.kind === "copied" ? "Copied" : label}
       </button>
       {state.kind === "select" && (
         <input readOnly value={state.url} aria-label="Link to copy" autoFocus onFocus={(e) => e.currentTarget.select()}
-          className="w-72 rounded-full border border-sky-line bg-sky-2 px-3 py-0.5 font-mono text-caption text-sky-ink" />
+          className="h-10 w-72 rounded-lg border border-line-strong bg-canvas px-3 font-mono text-caption text-ink" />
       )}
       <span className="sr-only" aria-live="polite">{state.kind === "copied" ? "Link copied to the clipboard." : state.kind === "select" ? "Couldn't use the clipboard: the link is selected, press Ctrl+C or Cmd+C to copy." : ""}</span>
     </span>

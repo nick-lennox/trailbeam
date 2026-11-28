@@ -44,6 +44,16 @@ TONE = [
     ("below: at warn is not under", 10, {"warn": 10, "crit": 5, "below": True}),
     ("below: over both", 50, {"warn": 10, "crit": 5, "below": True}),
     ("below false is above", 50, {"warn": 10, "below": False}),
+    # a limit is a finite number; anything else sets no limit (QV-661). NaN can't be written in JSON, so its cases are in
+    # each engine's own tests (test_alerts.py, the app's test/alerts.test.ts)
+    ("warn null, crit set: null is no limit", 5, {"warn": None, "crit": 10}),
+    ("warn null, crit set, over crit", 11, {"warn": None, "crit": 10}),
+    ("crit null, over warn", 7, {"warn": 5, "crit": None}),
+    ("warn null only: no rule", 5, {"warn": None}),
+    ("both null: no rule", 5, {"warn": None, "crit": None}),
+    ("crit null, below: no rule", -1, {"crit": None, "below": True}),
+    ("a string limit is no limit", 7, {"warn": "5", "crit": 10}),
+    ("true is no limit", 5, {"crit": True}),
 ]
 
 
@@ -68,12 +78,42 @@ DIFF = [
     ("warning to critical: changed", [stored("w1", "warning", T0 - H, T0 - MIN)], [obs("w1", "critical")], T0),
     ("critical to warning: changed", [stored("w1", "critical", T0 - H, T0 - MIN)], [obs("w1", "warning")], T0),
     ("critical to OK: resolved", [stored("w1", "critical", T0 - H, T0 - MIN)], [obs("w1", "good")], T0),
-    ("a rule gone: dropped without a message", [stored("w1", "critical", T0 - H, T0 - MIN), stored("w2", "good", T0 - H, T0 - MIN)],
+    ("a firing rule deleted: dropped, no longer checked", [stored("w1", "critical", T0 - H, T0 - MIN), stored("w2", "good", T0 - H, T0 - MIN)],
      [obs("w2", "good")], T0),
+    ("an OK rule deleted: dropped without a message", [stored("w1", "good", T0 - H, T0 - MIN)], [], T0, []),
+    ("a warning rule deleted: no longer checked", [stored("w1", "warning", T0 - H, T0 - MIN)], [], T0, []),
+    ("no figure for one check: kept as it was, nothing sent", [stored("w1", "critical", T0 - H, T0 - MIN)], [], T0, ["d1/w1"]),
+    ("the figure back, still critical: the same incident", [stored("w1", "critical", T0 - H, T0 - 10 * MIN)],
+     [obs("w1", "critical")], T0, ["d1/w1"]),
+    ("the figure back and OK: resolved", [stored("w1", "critical", T0 - H, T0 - 10 * MIN)], [obs("w1", "good")], T0, ["d1/w1"]),
+    ("no figure, 1 ms short of the limit: still kept", [stored("w1", "critical", T0 - H, T0 - alerts.GONE_AFTER_MS + 1)], [], T0, ["d1/w1"]),
+    ("no figure for the whole limit: dropped, no longer checked", [stored("w1", "critical", T0 - H, T0 - alerts.GONE_AFTER_MS)], [], T0,
+     ["d1/w1"]),
+    ("an Alert me rule gone: dropped without a message", [stored("r1", "critical", T0 - H, T0 - MIN, dashboard="rule")], [], T0, []),
     ("same widget ID on two dashboards", [stored("w1", "good", T0 - H, T0 - MIN, dashboard="d1")],
      [obs("w1", "critical", dashboard="d1"), obs("w1", "critical", dashboard="d2")], T0),
     ("the order of now is kept", [stored("b", "warning", T0 - H, T0 - MIN), stored("a", "good", T0 - H, T0 - MIN)],
      [obs("c", "critical"), obs("a", "good"), obs("b", "good")], T0),
+]
+
+
+def cause_obs(tone, mode, new_count):
+    """A cause rule's figure, as check_cause_rule makes it, for the diff cases."""
+    return obs("r1", tone, dashboard="rule", dashboardName="", value=str(new_count),
+               rule={"kind": "cause", "ruleId": "r1", "mode": mode, "newCount": new_count})
+
+
+def cause_stored(tone, mode, since, checked):
+    return {**cause_obs(tone, mode, 1), "since": since, "checkedAt": checked}
+
+
+DIFF += [
+    ("every: new messages while already firing: fired again, since kept",
+     [cause_stored("critical", "every", T0 - 10 * MIN, T0 - 5 * MIN)], [cause_obs("critical", "every", 2)], T0),
+    ("every: still firing with no new messages is not sent",
+     [cause_stored("critical", "every", T0 - 10 * MIN, T0 - 5 * MIN)], [cause_obs("critical", "every", 0)], T0),
+    ("quiet: new messages while already firing: not sent again",
+     [cause_stored("critical", "quiet", T0 - 10 * MIN, T0 - 5 * MIN)], [cause_obs("critical", "quiet", 2)], T0),
 ]
 
 
@@ -162,6 +202,18 @@ SAME = [
 ]
 
 
+def every_walk():
+    """One "every" rule through checks 5 min apart, new messages at checks 1, 2 and 3 (QV-659): each of those sends."""
+    r = rule(mode="every", quietS=0)
+    arrivals = {1: ["m1"], 2: ["m2"], 3: ["m3"], 6: ["m4", "m5"]}
+    checks = []
+    msgs: list = []
+    for i in range(8):
+        msgs = msgs + arrivals.get(i, [])
+        checks.append({"at": T0 + i * 5 * MIN, "causeOf": {m: "c-abc" for m in msgs}})
+    return {"rule": r, "group": group(count=1), "checks": checks}
+
+
 def walk():
     """One quiet rule through a day of checks every 30 min: what each check sends. Memory and stored state are carried
     from check to check, as the scheduled check carries them."""
@@ -184,11 +236,18 @@ def run_walk(w):
         rd = read([{**w["group"], "count": len(c["causeOf"])}], c["causeOf"])
         prev = next((s for s in state if s["widgetId"] == w["rule"]["id"]), None)
         got = alerts.check_cause_rule(w["rule"], memory, prev, rd, c["at"], prev_at)
-        d = alerts.diff(state, [got["observed"]], c["at"])
+        d = alerts.diff(state, [got["observed"]], c["at"], [alerts.key_of(got["observed"])])
         out.append({"at": c["at"], "tone": got["observed"]["tone"], "newCount": got["observed"]["rule"]["newCount"],
                     "changes": [x["kind"] for x in d["changes"]]})
         memory, state, prev_at = got["memory"], d["next"], c["at"]
     return out
+
+
+def diff_case(n, p, o, at, present=None):
+    """present: the keys of the rules that still exist (alerts.diff); left out, the rules in now."""
+    there = present if present is not None else [alerts.key_of(x) for x in o]
+    return {"name": n, "prev": p, "now": o, "at": at, "present": there,
+            "expected": alerts.diff(copy.deepcopy(p), copy.deepcopy(o), at, there)}
 
 
 def main():
@@ -196,8 +255,7 @@ def main():
         "about": "Alert rule cases both engines must agree on (QV-627). Written by make-alerts-parity.py; see that file.",
         "version": 1,
         "toneOf": [{"name": n, "value": v, "rule": r, "expected": alerts.tone_of(v, r)} for n, v, r in TONE],
-        "diff": [{"name": n, "prev": p, "now": o, "at": at, "expected": alerts.diff(copy.deepcopy(p), copy.deepcopy(o), at)}
-                 for n, p, o, at in DIFF],
+        "diff": [diff_case(*c) for c in DIFF],
         "causeRule": [{"name": n, "rule": r, "memory": m, "prev": p, "read": rd, "at": at, "prevCheckAt": pc,
                        "expected": alerts.check_cause_rule(r, m, p, rd, at, pc)} for n, r, m, p, rd, at, pc in CAUSE],
         "sameCause": [{"rule": r, "group": g, "expected": e} for r, g, e in SAME],
@@ -206,6 +264,10 @@ def main():
         assert alerts.same_cause(c["rule"], c["group"]) is c["expected"], c
     w = walk()
     f["walk"] = {**w, "expected": run_walk(w)}
+    ew = every_walk()
+    f["everyWalk"] = {**ew, "expected": run_walk(ew)}
+    assert [x["changes"] for x in f["everyWalk"]["expected"]] == [
+        [], ["fired"], ["fired"], ["fired"], ["resolved"], [], ["fired"], ["resolved"]], f["everyWalk"]["expected"]
     OUT.write_text(json.dumps(f, indent=1) + "\n")
 
 

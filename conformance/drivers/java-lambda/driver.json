@@ -1,10 +1,12 @@
 {
   "name": "java-lambda",
-  "description": "app.trailbeam.sqs.TrailbeamSqsLambdaWrapper (Java) in public.ecr.aws/lambda/java:21, wrapping a RequestHandler<SQSEvent, SQSBatchResponse> named in TRAILBEAM_LAMBDA_HANDLER, invoked through its Runtime Interface Emulator by the kit's event source mapping (drivers/lambda-poller). Needs Docker and boto3 in the kit's Python; the image builds the jar from java/ itself.",
+  "description": "app.trailbeam.sqs.TrailbeamSqsLambdaWrapper (Java) in public.ecr.aws/lambda/java:21, wrapping a RequestHandler<SQSEvent, SQSBatchResponse> named in TRAILBEAM_LAMBDA_HANDLER, invoked through its Runtime Interface Emulator by the kit's event source mapping (drivers/lambda-poller); step 6 (SNS) runs on a second function from the image, app.trailbeam.sqs.TrailbeamSnsLambdaWrapper wrapping trailbeam.kit.SnsHandler. Needs Docker and boto3 in the kit's Python; the image builds the jar from java/ itself.",
   "setup": ["{python}", "{kit}/drivers/lambda-poller/poller.py", "build", "--name", "java-lambda",
             "--dockerfile", "{driver_dir}/Dockerfile", "--context", "java", "--context", "conformance/drivers/java-lambda"],
   "command": ["{python}", "{kit}/drivers/lambda-poller/poller.py", "run", "--name", "java-lambda",
-              "--language", "java", "--runtime", "public.ecr.aws/lambda/java:21"],
+              "--language", "java", "--runtime", "public.ecr.aws/lambda/java:21",
+              "--sns", "--sns-handler", "app.trailbeam.sqs.TrailbeamSnsLambdaWrapper::handleRequest",
+              "--sns-env", "TRAILBEAM_LAMBDA_HANDLER=trailbeam.kit.SnsHandler"],
   "variants": [
     {"name": "alone", "parent": "any",
      "about": "the wrapper with its defaults: no body capture, no error text"},

@@ -7,10 +7,12 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { CreateToken, OneTimeToken, TokensTable } from "../src/tokens/TokensViews.tsx";
 import {
-  CreateToken, OneTimeToken, TokensTable, DEFAULT_EXPIRY, EXPIRY, OPEN_INGEST_CONFIRM, revokeSentence, secretSentence, sharedSentence, shownPrefix,
+  DEFAULT_EXPIRY, EXPIRY, OPEN_INGEST_CONFIRM, revokeSentence, secretSentence, sharedSentence, shownPrefix,
 } from "../src/tokens/Tokens.tsx";
 import type { IngestToken, PersonalToken, SharedToken } from "../src/tokens/types.ts";
+import { CodeText, codeParts } from "../src/design/CodeText.tsx";
 
 const ingest = (id: number, over: Partial<IngestToken> = {}): IngestToken => ({
   id, name: `svc-${id}`, prefix: `tbi_ab${id}x`, status: "active", created_at_ms: 1795400000000, created_by: "ada@example.com",
@@ -47,8 +49,8 @@ test("a token shows only its first 8 characters; revoked and expired ones stay, 
     kind: "personal", onRevoke: noop,
     tokens: [personal(1), personal(2, { status: "revoked", revoked_at_ms: 1795500000000 }), personal(3, { status: "expired", expires_at_ms: 1795450000000 })],
   }));
-  assert.equal(shownPrefix("tbp_cd1y"), "tbp_cd1y…");
-  assert.ok(row(html, 1).includes("tbp_cd1y…"));
+  assert.equal(shownPrefix("tbp_cd1y"), "tbp_cd1y");
+  assert.ok(row(html, 1).includes("tbp_cd1y"));
   assert.ok(button(row(html, 1), "Revoke"));
   for (const id of [2, 3]) assert.ok(!button(row(html, id), "Revoke"), `row ${id}`);
   assert.ok(row(html, 2).includes("Revoked") && row(html, 2).includes("2026-11-"));
@@ -90,4 +92,23 @@ test("a new token is shown once, with how to use it", () => {
   for (const k of ["ingest", "personal"] as const) assert.match(secretSentence(k, "x"), /isn't shown again/);
   assert.match(revokeSentence("ingest", { name: "orders" }), /spans are lost/);
   assert.match(revokeSentence("personal", { name: "laptop" }), /20 seconds/);
+});
+
+test("the tokens views follow the design rules: no native title, sans labels, mono only for values", () => {
+  const html = renderToStaticMarkup(createElement(TokensTable, { kind: "personal", tokens: [personal(1, { last_used_ms: 1795400000000 })], onRevoke: noop }))
+    + renderToStaticMarkup(createElement(CreateToken, { kind: "personal", onCreate: async () => {} }));
+  assert.ok(!html.includes("title="), "hover notes are the app's Tooltip");
+  for (const th of html.matchAll(/<th[^>]*>/g)) assert.doesNotMatch(th[0], /font-mono/, th[0]);
+  for (const label of html.matchAll(/<label[^>]*>/g)) assert.doesNotMatch(label[0], /font-mono/, label[0]);
+  assert.match(row(html, 1), /font-mono[^"]*">tbp_cd1y</, "the prefix is a value");
+  assert.match(row(html, 1), /<span class="text-sm text-ink-3">never<\/span>/, "never is a word, not a value");
+});
+
+test("the sentences' code values are set in mono and the words around them aren't (QV-737)", () => {
+  const html = renderToStaticMarkup(createElement(CodeText, { text: secretSentence("ingest", "orders") }));
+  assert.match(html, /<code class="font-mono[^"]*">OTEL_EXPORTER_OTLP_HEADERS=Authorization=Bearer%20&lt;token&gt;<\/code>\./);
+  assert.match(html, /^The ingest token "orders"|^The ingest token &quot;orders&quot;/);
+  const shared = codeParts(sharedSentence(SHARED)).filter((p) => p.code).map((p) => p.text);
+  assert.deepEqual(shared, ["/metrics", "TRAILBEAM_TOKEN", "--token-file"]);
+  assert.deepEqual(codeParts(secretSentence("personal", "laptop")).filter((p) => p.code).map((p) => p.text), ["Authorization: Bearer <token>"]);
 });

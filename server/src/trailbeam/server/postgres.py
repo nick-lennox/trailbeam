@@ -153,7 +153,7 @@ from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split
 from .lookup_filter import LookupFilter, hash_key, mid_key
 from .db import gate_record
 from .otlp import RECORD_FIELDS
-from .store import (SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, ExportAbandoned, PurgeStep, Store,
+from .store import (next_seq, SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, ExportAbandoned, PurgeStep, Store,
                     StoreFull, StoreTimeout, StoreUnavailable, StuckCandidate, TenantActivity, WriterBusy)
 from .summary_table import COLUMNS, FIELDS, LISTS, ascii_lower
 
@@ -165,10 +165,11 @@ URL_SCHEMES = ("postgres://", "postgresql://")
 
 # Every column of a span row, as SQLite's spans table has them (store.py "Rows").
 SPAN_COLUMNS = (["row"] + [f for f in RECORD_FIELDS] +
-                ["attributes", "mid", "mid_source", "receive_row", "body_dropped", "body_id"])
+                ["attributes", "mid", "mid_source", "receive_row", "body_dropped", "body_id", "seq"])
 _INT = {"time_ns", "start_ns", "receive_count", "sent_ts_ms", "first_receive_ts_ms", "visibility_timeout", "pid",
-        "order_issued", "order_returned", "body_id"}
-_INSERT_COLUMNS = ["rclass", "bucket"] + list(RECORD_FIELDS) + ["attributes", "mid", "mid_source", "body_dropped", "body_id"]
+        "order_issued", "order_returned", "body_id", "seq"}
+_INSERT_COLUMNS = ["rclass", "bucket"] + list(RECORD_FIELDS) + ["attributes", "mid", "mid_source", "body_dropped", "body_id",
+                                                               "seq"]
 
 
 def _q(c: str) -> str:
@@ -1117,6 +1118,7 @@ class PostgresStore(Store):
             cols["body_dropped"].append(dropped)
             cols["body_id"].append(None if body is None else
                                    body_ids[(own, hashlib.sha256(_body_bytes(body)).digest())])
+            cols["seq"].append(next_seq())
         types = ["bigint[]" if c in _INT or c in ("rclass", "bucket") else "text[]" for c in _INSERT_COLUMNS]
         names = ", ".join(_INSERT_COLUMNS)
         stmt = (f"INSERT INTO spans ({names}) SELECT {names} FROM unnest("
@@ -1903,7 +1905,7 @@ class PostgresStore(Store):
     # Merge Append that stops after the page), so a page reads about a page of rows whatever the window.
     _STEP_COLS = ("s.time_ns, s.start_ns, s.trace_id, s.span_id, s.kind, s.mid, s.queue, s.service_name, "
                   "s.service_version, s.result, s.error_code, s.outcome, s.error_type, s.receive_count, "
-                  "s.visibility_timeout")
+                  "s.visibility_timeout, s.queue_url")
     _STEP_ORDER = 'time_ns DESC, trace_id COLLATE "C" DESC, span_id COLLATE "C" DESC'
 
     @staticmethod
@@ -1935,6 +1937,39 @@ class PostgresStore(Store):
                 got = c.execute(f"SELECT * FROM ({q}) u ORDER BY {self._STEP_ORDER} LIMIT %s", qp + [limit]).fetchall()
                 page = sorted(page + got, key=key, reverse=True)[:limit]
         return page
+
+    def trace_messages(self, trace_id: str, from_ns: int, to_ns: int, limit: int) -> list[tuple[str, int]]:
+        """As SqliteStore.trace_messages: each place's range of spans_identity, a batch of places a statement. A
+        span is in its own time's place or a later one (step_rows), so only the places from the window's first
+        bucket on; a message's spans can be in several places, so its newest is the largest of theirs."""
+        branch = ("SELECT s.mid, MAX(s.time_ns) AS last_ns FROM spans s WHERE {p} AND s.time_ns >= %s "
+                  "AND s.time_ns < %s AND s.trace_id = %s AND s.mid IS NOT NULL GROUP BY s.mid")
+        newest: dict[str, int] = {}
+        with self._reading() as c:
+            for batch in self._batches(self._places_from(c, from_ns)):
+                q, qp = _each(batch, branch, [from_ns, to_ns, trace_id], "s")
+                for r in c.execute(q, qp).fetchall():
+                    newest[r["mid"]] = max(newest.get(r["mid"], r["last_ns"]), r["last_ns"])
+        return sorted(newest.items(), key=lambda m: (-m[1], m[0]))[:limit]
+
+    def service_activity(self, from_ns: int, to_ns: int) -> list[tuple]:
+        """As SqliteStore.service_activity: each place's range of spans_identity, a batch of places a statement. A
+        span is in its own time's place or a later one (step_rows), so only the places from the window's first
+        bucket on; a service's spans can be in several places, so they are added up and the newest kept."""
+        branch = ("SELECT COALESCE(s.service_name, '') AS service, COUNT(*) AS n, MAX(s.time_ns) AS last_ns, "
+                  "(ARRAY_AGG(s.service_version ORDER BY s.time_ns DESC))[1] AS version FROM spans s "
+                  "WHERE {p} AND s.time_ns >= %s AND s.time_ns < %s GROUP BY 1")
+        out: dict[str, list] = {}
+        for r in self._walk_all(branch, [from_ns, to_ns], from_ns):
+            n, last = int(r["n"]), int(r["last_ns"])
+            o = out.get(r["service"])
+            if o is None:
+                out[r["service"]] = [n, last, r["version"]]
+            else:
+                o[0] += n
+                if last > o[1]:
+                    o[1], o[2] = last, r["version"]
+        return [(k, n, last, v) for k, (n, last, v) in out.items()]
 
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:
@@ -2009,7 +2044,7 @@ class PostgresStore(Store):
 
     def stuck_messages(self, cutoff_ns: int, limit: int, queue: Optional[str] = None, *,
                        from_ns: Optional[int] = None, after: Optional[tuple] = None,
-                       version: Optional[str] = None) -> list[StuckCandidate]:
+                       version: Optional[str] = None, keys: Optional[Iterable[str]] = None) -> list[StuckCandidate]:
         # Oldest first by stuck_first_ns, which a place's bucket doesn't bound (a message received long ago and
         # kept on its consumer is placed by its newest span; an SQS send time is SQS's clock): every place is read.
         where, p = "", [cutoff_ns]
@@ -2022,21 +2057,30 @@ class PostgresStore(Store):
         if queue:
             where += self._ON_QUEUE
             p.append(queue)
+        if keys is not None:
+            where += " AND s.current_key = ANY(%s)"
+            p.append(sorted(set(keys)))
         if version:
             where += self._BY_VERSION
             p.append(version)
+        starts = purge.stuck_starts(self, queue or None)
+        if starts:
+            where += f" AND NOT EXISTS ({_PURGED_SQL})"
+            p += [[k for k, _ in starts], [st for _, st in starts]]
         rows = self._walk_first(
             f"""SELECT s.mid, s.stuck_first_ns, s.stuck_sqs_clock, s.rclass, s.bucket FROM messages s
                 WHERE {{p}} AND s.stuck_open <> 0 AND s.stuck_first_ns IS NOT NULL AND s.stuck_first_ns < %s{where}
-                AND NOT EXISTS ({_PURGED_SQL})
                 ORDER BY s.stuck_first_ns, s.mid LIMIT %s""", p, lambda r: (r["stuck_first_ns"], r["mid"]), limit)
         return [StuckCandidate(r["mid"], r["stuck_first_ns"], bool(r["stuck_sqs_clock"])) for r in rows]
 
     def purges(self, queues) -> list[dict]:
+        cols = ", ".join(c for c in purge.COLUMNS if c != "row")
+        if queues is None:
+            with self._reading() as c:
+                return c.execute(f'SELECT id AS "row", {cols} FROM purges ORDER BY time_ns, id').fetchall()
         queues = sorted(set(queues))
         if not queues:
             return []
-        cols = ", ".join(c for c in purge.COLUMNS if c != "row")
         with self._reading() as c:
             return c.execute(f'SELECT id AS "row", {cols} FROM purges WHERE queue = ANY(%s) ORDER BY time_ns, id',
                              (queues,)).fetchall()
@@ -2512,8 +2556,11 @@ def _env_key(env: tuple) -> str:
     """The sns_receives key of an envelope key (topic ARN, SNS message ID): ARNs have no spaces."""
     return f"{_ENV}{env[0]} {env[1]}"
 # A PurgeQueue call SQS accepted on the message's queue that started after its newest step ended (contract section 18,
-# purge.classify): the message is purged, not stuck. ``s``: the messages row.
-_PURGED_SQL = """SELECT 1 FROM purges pg WHERE pg.queue = s.current_queue AND pg.result = 'ok' AND pg.start_ns > s.last_ns"""
+# purge.classify): the message is purged, not stuck. The purges are few, so they are read first and matched by queue
+# key in Python (purge.stuck_starts: a purge of "orders" in another account or region is of another queue, QV-725);
+# the parameters are their queue keys and each key's latest start. ``s``: the messages row.
+_PURGED_SQL = """SELECT 1 FROM unnest(%s::text[], %s::bigint[]) AS pg(k, st)
+   WHERE pg.k = s.current_key AND pg.st > s.last_ns"""
 
 
 def _expired(cutoff: Optional[int], bucket_end: int) -> bool:

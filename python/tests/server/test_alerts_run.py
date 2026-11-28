@@ -126,6 +126,33 @@ def test_a_regression_while_muted_or_before_the_rule_is_let_pass():
     assert c.sent == []
 
 
+# ── "every" rules ─────────────────────────────────────────────────────────────────────────────────────────────────
+
+def test_an_every_rule_sends_at_each_check_that_finds_new_messages():
+    c = Check(rule=MAKE.rule(mode="every", quietS=0))  # m1 seen at the last check
+    c()
+    assert c.sent == [], "nothing new"
+    first = c.at
+    for ids, new in ((("m1", "m2"), 1), (("m1", "m2", "m3"), 1), (("m1", "m2", "m3", "m4", "m5"), 2)):
+        c.read = MAKE.read(*ids)
+        c()
+        [x] = c.sent
+        assert x["kind"] == "fired" and x["alert"]["rule"]["newCount"] == new
+        assert x["alert"]["since"] == first, "since: when it began firing"
+    c()
+    assert [x["kind"] for x in c.sent] == ["resolved"]
+
+
+def test_an_every_rule_woken_with_new_messages_sends_one_change():
+    c = Check(rule=MAKE.rule(mode="every", quietS=0, mutedUntil=T - MIN),
+              memory=MAKE.memory(lastNewAt=T - 20 * MIN, wasMuted=True))
+    c.store.states["a"] = {"rule/r1": MAKE.firing()}
+    c.read = MAKE.read("m1", "m2")
+    c()
+    [x] = c.sent
+    assert x["kind"] == "fired" and x["alert"]["rule"]["newCount"] == 1
+
+
 # ── overlapping checks, failures ─────────────────────────────────────────────────────────────────────────────────
 
 def test_a_change_another_check_wrote_first_is_not_sent_twice():
@@ -243,6 +270,12 @@ def test_alert_needs():
     assert (n["events"], n["queues"], n["inQueue"], n["rules"], n["metrics"]) == (
         False, True, True, 3, ["deleted", "oldestS", "sent"])
     assert n["queuesOf"](["orders", "orders-dlq", "billing", "email"]) == ["orders", "orders-dlq", "billing", "email"]
+    # null, NaN or a string sets no limit, as tone_of has it (QV-661): not a rule, nothing to read for it
+    n = needs(_w("dead_lettered", {"warn": None}), _w("processing_errors", {"crit": None, "below": True}),
+              _w("oldest_age", {"warn": float("nan"), "crit": "60"}), _w("sent", "warn"))
+    assert (n["events"], n["queues"], n["rules"]) == (False, False, 0)
+    assert not run.has_rule({"def": {"widgets": [_w("dead_lettered", {"warn": None, "crit": None})]}})
+    assert run.has_rule({"def": {"widgets": [_w("dead_lettered", {"warn": None, "crit": 0})]}})
     n = needs(_w("visibility_headroom", {"warn": 80}, filter_="queue:billing"))
     assert (n["events"], n["sinceMs"], n["queues"]) == (True, H, True)
     assert n["queuesOf"](["orders", "billing"]) == ["billing"]
@@ -335,6 +368,217 @@ def test_a_check_longer_than_the_interval_is_followed_at_once_and_never_overlaps
     assert most[0] == 1
 
 
+
+def test_stopping_as_a_check_begins_does_not_wait_on_a_thread_not_yet_started(monkeypatch):
+    # QV-732: stop() landing between the check's thread being made and started joined an unstarted thread
+    about_to_start, go = threading.Event(), threading.Event()
+
+    class Held(threading.Thread):
+        def start(self):
+            if self.name == "trailbeam-alert-check-run":
+                about_to_start.set()
+                go.wait(5)
+            super().start()
+
+    monkeypatch.setattr(sched.threading, "Thread", Held)
+    s = sched.AlertScheduler(lambda: {}, 60).start()
+    assert about_to_start.wait(5)
+    stopped = []
+    t = threading.Thread(target=lambda: stopped.append(s.stop(5)))
+    t.start()
+    t.join(0.2)
+    go.set()
+    t.join(5)
+    assert stopped == [True]
+
+def _wait(cond, s=5.0):
+    import time
+    end = time.monotonic() + s
+    while not cond():
+        assert time.monotonic() < end, "timed out"
+        time.sleep(0.01)
+
+
+def test_health_says_late_when_no_check_has_ended_for_two_intervals():
+    now = [1000.0]
+    s = sched.AlertScheduler(lambda: {"workspaces": 1, "changes": 0, "failed": []}, 60, clock=lambda: now[0])
+    s.tick()
+    h = s.health()
+    assert h["status"] == "ok" and h["problem"] is None and h["last_done_at_ms"] == 1_000_000
+    assert h["last"] == {"workspaces": 1, "changes": 0, "resent": None, "dropped": None, "ms": None, "failed": 0}
+    now[0] += 2 * 60
+    assert s.health()["status"] == "ok"
+    now[0] += 1
+    h = s.health()
+    assert h["status"] == "late" and "No check has ended for 2 min; one should run every 1 min." == h["problem"]
+
+
+def test_health_says_failing_after_a_check_that_raised():
+    def check():
+        raise RuntimeError("disk full")
+
+    s = sched.AlertScheduler(check, 60)
+    s.tick()
+    assert s.health()["status"] == "failing" and "disk full" in s.health()["problem"]
+
+
+def test_a_check_past_its_deadline_is_logged_and_health_says_stuck(caplog):
+    go, began = threading.Event(), threading.Event()
+
+    def check():
+        began.set()
+        go.wait(10)
+        return {}
+
+    s = sched.AlertScheduler(check, 60, deadline_s=0.05).start()
+    try:
+        assert began.wait(5)
+        _wait(lambda: s.overdue == 1)
+        h = s.health()
+        assert h["status"] == "stuck" and "past its deadline" in h["problem"] and h["running_since_ms"]
+        assert "has not returned" in caplog.text
+    finally:
+        go.set()
+        assert s.stop(5)
+    assert s.health()["status"] == "late"  # stopped: its thread is not running
+
+
+def test_stop_waits_a_bounded_time_for_a_check_under_way():
+    go, began = threading.Event(), threading.Event()
+
+    def check():
+        began.set()
+        go.wait(10)
+        return {}
+
+    s = sched.AlertScheduler(check, 60).start()
+    try:
+        assert began.wait(5)
+        import time
+        t0 = time.monotonic()
+        assert s.stop(0.1) is False and time.monotonic() - t0 < 2
+    finally:
+        go.set()
+    assert s.stop(5) is True
+    # the default fits the container's stop grace period (docker stop: 10 s)
+    assert sched.STOP_WAIT_S < 10 and sched.DEADLINE_S * 1000 < run.LEASE_MS
+
+
+def test_stop_while_a_check_thread_is_being_started_waits_for_it(monkeypatch):
+    # QV-729: the loop published a check's thread before starting it, so a stop() in between raised
+    # "cannot join thread before it is started"
+    starting, go, ran = threading.Event(), threading.Event(), threading.Event()
+    real = threading.Thread
+
+    class SlowStart(real):
+        def start(self):
+            if self.name == "trailbeam-alert-check-run" and not starting.is_set():
+                starting.set()
+                assert go.wait(5)
+            super().start()
+
+    monkeypatch.setattr(sched.threading, "Thread", SlowStart)
+    s = sched.AlertScheduler(lambda: ran.set() or {}, 60).start()
+    assert starting.wait(5)
+    out: list = []
+
+    def stop():
+        try:
+            out.append(s.stop(5))
+        except Exception as e:  # noqa: BLE001 - the bug: RuntimeError from join
+            out.append(e)
+
+    t = real(target=stop)
+    t.start()
+    import time
+    time.sleep(0.1)  # stop() is under way while the check's thread is still being started
+    go.set()
+    t.join(10)
+    assert out == [True]
+    assert ran.is_set()  # the check that was being started ran, and stop() waited for it
+    assert not s.running and s.ticks == 1  # and no other started
+
+
+def test_a_stopped_scheduler_starts_no_other_check():
+    s = sched.AlertScheduler(dict, 60)
+    s._stop.set()
+    s._loop()
+    assert s.ticks == 0 and s._worker is None
+
+
 def test_every_s_must_be_positive():
     with pytest.raises(ValueError):
         sched.AlertScheduler(dict, 0)
+
+
+# ── a rule whose figure goes missing, and one deleted while firing (QV-660) ──────────────────────────────────────
+
+DEPTH = {"id": "d1", "name": "Orders", "def": {"variables": [], "widgets": [
+    {"id": "w1", "type": "number", "title": "Backlog", "layout": {"x": 0, "y": 0, "w": 3, "h": 2},
+     "queries": [{"measure": "messages_visible"}], "rule": {"crit": 100}}]}}
+
+
+def _depth(at, visible):
+    """The queue figures at a check: orders with ``visible`` messages, or (None) a read that had no figure."""
+    live = {} if visible is None else {"orders": {"status": "ok", "visible": visible}}
+    return {"now": at, "queues": ["orders"], "queueLive": live, "events": []}
+
+
+class Boards:
+    """Workspace "a" with dashboards and no "Alert me" rule, checked every 5 min on one store."""
+
+    def __init__(self, boards):
+        self.store = run.MemoryAlertStore()
+        self.boards, self.at, self.sent, self.visible = boards, T, [], 500
+
+    def __call__(self):
+        self.sent = []
+        run.run_alerts(run.Deps(store=self.store, dashboards=lambda only: {"a": self.boards},
+                                data=lambda ws, b: _depth(self.at, self.visible), causes=None,
+                                deliver=lambda ws, ch: self.sent.extend(ch), now=lambda: self.at, owner="me"))
+        self.at += 5 * MIN
+        return [(x["kind"], x["from"], bool(x["alert"].get("noLongerChecked"))) for x in self.sent]
+
+
+def test_a_figure_missing_for_one_check_is_not_a_new_incident():
+    b = Boards([DEPTH])
+    assert b() == [("fired", None, False)]
+    since = b.store.states["a"]["d1/w1"]["since"]
+    b.visible = None
+    assert b() == [], "a missed read sends nothing"
+    assert b.store.states["a"]["d1/w1"]["since"] == since
+    b.visible = 600
+    assert b() == [], "back and still critical: the same incident, not sent again"
+    assert b.store.states["a"]["d1/w1"]["since"] == since
+    b.visible = 3
+    assert b() == [("resolved", "critical", False)]
+
+
+def test_a_figure_missing_for_good_is_no_longer_checked_after_the_limit():
+    b = Boards([DEPTH])
+    b()
+    b.visible = None
+    sent = [b() for _ in range(run.alerts.GONE_AFTER_MS // (5 * MIN))]
+    assert sent[:-1] == [[]] * (len(sent) - 1)
+    assert sent[-1] == [("resolved", "critical", True)]
+    assert "a" not in b.store.states or not b.store.states["a"]
+    assert b() == []
+
+
+def test_a_widget_deleted_while_firing_is_no_longer_checked():
+    b = Boards([DEPTH])
+    b()
+    b.boards = [{**DEPTH, "def": {"variables": [], "widgets": [
+        {**DEPTH["def"]["widgets"][0], "id": "w2", "rule": {"crit": 10_000}}]}}]
+    assert b() == [("resolved", "critical", True)]
+    assert set(b.store.states["a"]) == {"d1/w2"}
+
+
+def test_of_two_checks_only_the_one_that_drops_the_state_sends_no_longer_checked():
+    store = run.MemoryAlertStore(states={"a": [{"dashboardId": "d1", "widgetId": "w1", "dashboardName": "Orders",
+                                                "title": "Backlog", "tone": "critical", "value": "500", "limit": "above 100",
+                                                "queue": "orders", "since": T - H, "checkedAt": T - 5 * MIN}]})
+    stale = store.alert_states("a")
+    assert len(run.record(store, "a", [], T, set())) == 1
+    store.alert_states = lambda ws: stale  # the second check read the state before the first dropped it
+    assert run.record(store, "a", [], T, set()) == []

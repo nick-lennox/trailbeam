@@ -250,6 +250,39 @@ class Consumer:
         return sp
 
 
+    def _sns_lambda(self, kind, op_type, sns_id, invocation, topic, account) -> dict:
+        arn = f"arn:aws:sns:us-east-1:{account}:{topic}"
+        return {"trailbeam.schema_version": 3, "trailbeam.kind": kind, "trailbeam.source": "lambda",
+                "messaging.system.name": "aws.sns", "messaging.operation.type": op_type,
+                "messaging.operation.name": "LambdaEvent", "messaging.destination.name": topic,
+                "messaging.message.id": sns_id, "aws.sns.topic.arn": arn, "messaging.client.id": self.client_id,
+                "process.pid": 4242, "thread.name": "MainThread", "faas.name": "orders-fn",
+                "faas.invocation_id": invocation}
+
+    def sns_deliver(self, t, sns_id, invocation, topic="orders-topic", publish_id=None, sns_ts_ms=None,
+                    account="111122223333", order=None):
+        """An SNS delivery straight to a Lambda function (contract revision 3.8, section 29.1): a trailbeam receive of
+        kind sns.deliver, with section 21.3's attributes read from the record's Sns object."""
+        a = self._sns_lambda("sns.deliver", "receive", sns_id, invocation, topic, account)
+        a.update({"trailbeam.start_observed": False, "trailbeam.sns.message_id": sns_id,
+                  "trailbeam.sns.topic_arn": a["aws.sns.topic.arn"],
+                  "trailbeam.sns.subscription_arn": a["aws.sns.topic.arn"] + ":21be56ed-a058-49f5-8c98-aedd2564c486"})
+        if sns_ts_ms is not None:
+            a["trailbeam.sns.timestamp_ms"] = sns_ts_ms
+        if publish_id:
+            a["trailbeam.sns.publish_id"] = publish_id
+        return self._s("trailbeam receive", t, a, order=order)
+
+    def sns_outcome(self, t, sns_id, outcome, invocation, topic="orders-topic", error_type=None,
+                    account="111122223333", order=None):
+        """The outcome of one SNS delivery to a Lambda function (section 29.2): kind sns.outcome."""
+        a = self._sns_lambda("sns.outcome", "process", sns_id, invocation, topic, account)
+        a["trailbeam.outcome"] = outcome
+        if error_type:
+            a["trailbeam.error_type"] = error_type
+        return self._s("trailbeam outcome", t, a, order=order)
+
+
 def _value(v) -> AnyValue:
     if isinstance(v, bool):
         return AnyValue(bool_value=v)

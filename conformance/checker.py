@@ -15,10 +15,12 @@ Standard library only, so it runs anywhere a Python 3.9+ interpreter does.
 """
 from __future__ import annotations
 
+import calendar
 import hashlib
 import hmac
 import json
 import re
+import time
 from collections import defaultdict
 from dataclasses import dataclass, field
 from typing import Any, Iterable, Optional
@@ -40,6 +42,7 @@ OPERATIONS = {
     "PurgeQueue": ("trailbeam purge", "sqs.purge", "purge", False),
 }
 LAMBDA_OP = "LambdaInvoke"  # one invocation of a Lambda function by the kit's event source mapping
+SNS_OP = "SnsInvoke"  # contract 3.8: SNS invoking the function with one aws:sns record (SCENARIO-LAMBDA.md, step 6)
 SETTLE_OPS = {"DeleteMessage", "DeleteMessageBatch", "ChangeMessageVisibility", "ChangeMessageVisibilityBatch"}
 
 # Every trailbeam.* attribute the contract defines. Anything else in the namespace is reported, so a
@@ -57,6 +60,9 @@ KNOWN_TRAILBEAM_ATTRIBUTES = {
     "trailbeam.body.offloaded_size", "trailbeam.body.envelope",
     "trailbeam.tenant", "trailbeam.tenant.source", "trailbeam.message_group_id", "trailbeam.sequence_number",
     "trailbeam.batch.size", "trailbeam.batch.index", "trailbeam.batch.reported_failure_count",
+    # 3.4 (section 21.3) and 3.8 (section 29.1): the SNS attributes of a receive and of an SNS delivery
+    "trailbeam.sns.message_id", "trailbeam.sns.topic_arn", "trailbeam.sns.timestamp_ms", "trailbeam.sns.publish_id",
+    "trailbeam.sns.subscription_arn",
 }
 
 # Section 4.2: system attributes the client hooks must ask for. ElasticMQ returns these three on every
@@ -161,7 +167,7 @@ def read_truth(lines: Iterable[str]) -> tuple[dict, list[dict]]:
     header, calls = rows[0], rows[1:]
     for i, c in enumerate(calls, 1):
         c.setdefault("call", i)
-        if c.get("op") not in OPERATIONS and c.get("op") != LAMBDA_OP:
+        if c.get("op") not in OPERATIONS and c.get("op") not in (LAMBDA_OP, SNS_OP):
             raise ValueError(f"ground truth call {i}: unknown op {c.get('op')!r}")
     return header, calls
 
@@ -643,7 +649,8 @@ def check_calls(expected: list[Expected]) -> list[Problem]:
 def check_secrets(ours: list[Span], calls: list[dict], key: str) -> list[Problem]:
     """Section 7: no receipt handle and no key may leave the process."""
     # Only handles SQS returned are secrets; the scenario's invalid handles are made up by the driver.
-    handles = {m["receipt_handle"] for c in calls for m in c.get("messages", []) + c.get("records", [])}
+    handles = {m["receipt_handle"] for c in calls for m in c.get("messages", []) + c.get("records", [])
+               if "receipt_handle" in m}  # an SNS record (SnsInvoke) has none
     problems = []
     for s in ours:
         texts = [str(v) for _, v in s.attributes.values()] + [str(v) for v in s.resource.values()]
@@ -755,10 +762,55 @@ def queue_from_arn(arn: str) -> tuple[str, str]:
     return name, f"https://sqs.{parts[3]}.amazonaws.com/{parts[4]}/{name}"
 
 
+def sns_timestamp_ms(ts: str) -> int:
+    """``2026-11-28T10:00:00.123Z`` (the poller writes 3 fractional digits) as epoch milliseconds."""
+    whole, _, frac = ts.rstrip("Z").partition(".")
+    return calendar.timegm(time.strptime(whole, "%Y-%m-%dT%H:%M:%S")) * 1000 + int((frac + "000")[:3])
+
+
+def sns_expected(c: dict, header: dict, capture: bool) -> list[Expected]:
+    """Contract 3.8 (section 29): an SNS invocation's one record gets an ``sns.deliver`` receive and an
+    ``sns.outcome``, with no queue, receipt hash, receive count or batch fields."""
+    topic = c["topic_arn"]
+    [r] = c["records"]
+    mid = r["message_id"]
+    err = c.get("function_error")
+    common = {"messaging.operation.name": LAMBDA_OPERATION, "trailbeam.source": "lambda",
+              "messaging.system.name": "aws.sns", "messaging.destination.name": topic.rsplit(":", 1)[-1],
+              "aws.sns.topic.arn": topic, "messaging.message.id": mid, "trailbeam.schema_version": SCHEMA_VERSION,
+              "faas.name": (c.get("handler") or {}).get("function_name") or header.get("function_name"),
+              "faas.invocation_id": c["request_id"]}
+    sqs_only = {"aws.sqs.queue.url", "trailbeam.receive_count", "trailbeam.receipt_handle.hmac",
+                "trailbeam.receipt_handle.key_id", "trailbeam.queue.arn", "trailbeam.batch.size", "trailbeam.batch.index",
+                "trailbeam.batch.reported_failure_count", "trailbeam.receipt_handle"}
+    rcv = {**common, "trailbeam.kind": "sns.deliver", "messaging.operation.type": "receive",
+           "trailbeam.start_observed": False, "trailbeam.sns.message_id": mid, "trailbeam.sns.topic_arn": topic,
+           "trailbeam.sns.timestamp_ms": sns_timestamp_ms(r["timestamp"]),
+           "trailbeam.sns.subscription_arn": c["subscription_arn"]}
+    outcome = "failed_exception" if err else "success"
+    out = {**common, "trailbeam.kind": "sns.outcome", "messaging.operation.type": "process", "trailbeam.outcome": outcome}
+    absent = sqs_only | {"trailbeam.start_observed"}
+    if err:
+        out["trailbeam.error_type"] = err.get("type") or True
+        if capture and err.get("message"):
+            out["trailbeam.error_message"] = err["message"]
+        elif not capture:
+            absent.add("trailbeam.error_message")
+    else:
+        absent |= {"trailbeam.error_type", "trailbeam.error_message"}
+    return [Expected(c, "receive", ("trailbeam receive", c["request_id"], mid), rcv,
+                     absent=sqs_only | {"trailbeam.order.issued", "trailbeam.outcome"}, what=f"SNS message {mid}"),
+            Expected(c, "outcome", ("trailbeam outcome", c["request_id"], mid), out, absent=absent,
+                     what=f"SNS message {mid}, {outcome}")]
+
+
 def lambda_expected(calls: list[dict], key: str, header: dict, capture: bool = False) -> list[Expected]:
     kid = key_id(key)
     out = []
     for c in calls:
+        if c["op"] == SNS_OP:
+            out += sns_expected(c, header, capture)
+            continue
         if c["op"] != LAMBDA_OP:
             continue
         name, url = queue_from_arn(c["event_source_arn"])
@@ -818,7 +870,7 @@ def lambda_expected(calls: list[dict], key: str, header: dict, capture: bool = F
 
 def _lambda_where(e: Expected) -> str:
     c = e.call
-    q = _queue_name(c.get("queue_url", ""))
+    q = _queue_name(c.get("queue_url", "")) if c["op"] != SNS_OP else "topic " + c["topic_arn"].rsplit(":", 1)[-1]
     return f"call {c['call']} invocation ({c.get('case', '?')}) on {q}, {e.op} of {e.what}"
 
 
@@ -858,7 +910,9 @@ LAMBDA_RULES = {"trailbeam.source": "3", "messaging.operation.name": "3", "trail
                 "faas.name": "4.2, 4.4", "faas.invocation_id": "4.2, 4.4", "trailbeam.queue.arn": "4.2, 6",
                 "aws.sqs.queue.url": "6", "messaging.destination.name": "6", "trailbeam.batch.size": "15.2",
                 "trailbeam.batch.index": "15.2", "trailbeam.batch.reported_failure_count": "15.2",
-                "trailbeam.body": "15", "trailbeam.body.capture_status": "15", "messaging.message.body.size": "15"}
+                "trailbeam.body": "15", "trailbeam.body.capture_status": "15", "messaging.message.body.size": "15",
+                "aws.sns.topic.arn": "29.1", "trailbeam.sns.message_id": "29.1", "trailbeam.sns.topic_arn": "29.1",
+                "trailbeam.sns.timestamp_ms": "29.1", "trailbeam.sns.subscription_arn": "29.1"}
 
 
 def check_lambda_span(e: Expected, s: Span, header: dict, problems: list) -> None:
@@ -977,6 +1031,11 @@ def lambda_coverage(calls: list[dict]) -> list[Problem]:
                 have["a record from the dead-letter queue"] += 1
     need = list(OUTCOME_VALUES) + ["a batch of two or more records", "a reported failure count above 0",
                                    "a redelivery", "a record from the dead-letter queue"]
+    sns = [c for c in calls if c["op"] == SNS_OP]
+    if sns:  # step 6 is played only with --sns; when it is, both its cases must be there
+        for c in sns:
+            have["an SNS delivery that failed" if c.get("function_error") else "an SNS delivery that succeeded"] += 1
+        need += ["an SNS delivery that succeeded", "an SNS delivery that failed"]
     missing = [n for n in need if not have[n]]
     if not missing:
         return []
@@ -988,10 +1047,10 @@ def lambda_poller_problems(calls: list[dict]) -> list[Problem]:
     """The poller must have done what Lambda does with each response, or the run tested something else."""
     problems = []
     for c in calls:
-        if c["op"] != LAMBDA_OP:
+        if c["op"] not in (LAMBDA_OP, SNS_OP):
             continue
         outcomes, _ = lambda_outcomes(c)
-        want = sorted(i for i, o in outcomes.items() if o == "success")
+        want = sorted(i for i, o in outcomes.items() if o == "success") if c["op"] == LAMBDA_OP else []
         if sorted(c.get("deleted", [])) != want:
             problems.append(Problem(f"call {c['call']} invocation ({c.get('case', '?')})",
                                     f"the poller deleted {sorted(c.get('deleted', []))}, but Lambda would delete {want}",
@@ -1076,17 +1135,25 @@ def check_lambda(header: dict, calls: list[dict], spans: list[Span], *, run: str
 
 def lambda_order(expected: list[Expected]) -> list[Problem]:
     """Contract 2 and 2a: the spans of one invocation share a moment and a tick, the outcome's tick comes after
-    the receive's, and invocations (made one after the other) are ordered by both."""
+    the receive's, and invocations (made one after the other) are ordered by both, within one execution environment
+    (one log stream, section 5). The Java kit plays step 6 on a second function: its SNS wrapper is another handler."""
     problems = []
     by_call: dict[int, dict[str, list[Expected]]] = defaultdict(lambda: defaultdict(list))
     for e in expected:
         if e.span is not None:
             by_call[e.call["call"]][e.op].append(e)
-    scopes = {e.span.get("trailbeam.order.scope") for e in expected if e.span is not None}
-    if len(scopes) > 1:
-        problems.append(Problem("run", f"{len(scopes)} different trailbeam.order.scope values in one execution "
-                                f"environment: {', '.join(sorted(map(str, scopes)))}", rule="2a"))
-    prev = None
+    def env(c: dict) -> str:
+        return (c.get("handler") or {}).get("log_stream") or ""
+
+    scopes: dict[str, set] = defaultdict(set)
+    for e in expected:
+        if e.span is not None:
+            scopes[env(e.call)].add(e.span.get("trailbeam.order.scope"))
+    for s in scopes.values():
+        if len(s) > 1:
+            problems.append(Problem("run", f"{len(s)} different trailbeam.order.scope values in one execution "
+                                    f"environment: {', '.join(sorted(map(str, s)))}", rule="2a"))
+    prevs: dict[str, tuple] = {}
     for n in sorted(by_call):
         ops = by_call[n]
         c = (ops.get("receive") or ops.get("outcome"))[0].call
@@ -1113,11 +1180,12 @@ def lambda_order(expected: list[Expected]) -> list[Problem]:
                 problems.append(Problem(where, f"clock: the receive ({rcv[0].span.end}) is after the outcome "
                                         f"({out[0].span.end})", rule="2"))
         first = (rcv or out)[0].span
+        prev = prevs.get(env(c))
         if prev is not None:
             pn, last = prev
             r, i = last.get("trailbeam.order.returned"), first.get("trailbeam.order.returned")
             if isinstance(r, int) and isinstance(i, int) and not r < i:
                 problems.append(Problem(where, f"call order: invocation {pn} ended at tick {r}, but this later one "
                                         f"starts at tick {i}", rule="2a"))
-        prev = (n, (out or rcv)[0].span)
+        prevs[env(c)] = (n, (out or rcv)[0].span)
     return problems

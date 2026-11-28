@@ -1,20 +1,24 @@
 /*
   `/`: the Messages list, or, while the store holds no span and the URL has no filter, the first-run screen
   (design QV-146). The screen polls /api/health every 2 s while the tab is visible (10 s after a failure) and, when
-  the first span is stored, shows that message and renders the list below it, without a reload.
+  the first span is stored, shows that message and renders the list below it, without a reload. The first-run
+  screen and the list (messages.tsx, the shared MessagesView) are both in the shell's frame (frame.tsx) on the design
+  system; under the first-run screen the list is a card.
 */
 import { useEffect, useRef, useState } from "react";
 import {
-  FirstRun, RUNTIME_KEY, retainedFor, storeHasSpans, storeIsEmpty, waitingStatus,
+  RUNTIME_KEY, retainedFor, storeHasSpans, storeIsEmpty, waitingStatus,
   type FirstMessage, type FirstRunStatus, type Health, type MessageSummary, type Runtime,
 } from "../src/index.ts";
-import { Frame, getHealth, getJSON } from "./chrome.tsx";
-import { MessagesList } from "./lists.tsx";
+import { FirstRun, TopBar } from "../src/design/index.ts";
+import { getHealth, getJSON } from "./chrome.tsx";
+import { ShellFrame, ShellSearch } from "./frame.tsx";
+import { MessagesPage, MessagesPanel } from "./messages.tsx";
 
 const POLL_MS = 2000;
 const BACKOFF_MS = 10_000;
 // a range or a pinned window is a filter too: a shared link shows its list, not the first-run screen
-const FILTERS = ["queue", "tenant", "body", "cursor", "range", "from_ms", "to_ms"];
+const FILTERS = ["queue", "tenant", "version", "body", "cursor", "range", "from", "to", "from_ms", "to_ms"];
 
 function savedRuntime(): Runtime {
   try { return localStorage.getItem(RUNTIME_KEY) === "node" ? "node" : "python"; } catch { return "python"; }
@@ -85,13 +89,20 @@ function FirstRunPage({ health }: { health: Health }) {
   const [runtime, setRuntime] = useState<Runtime>(savedRuntime);
   const pick = (r: Runtime) => { setRuntime(r); try { localStorage.setItem(RUNTIME_KEY, r); } catch { /* private mode */ } };
   const received = status.kind === "received";
-  useEffect(() => { document.title = received ? "Trailbeam" : "Get started · Trailbeam"; }, [received]);
+  useEffect(() => { document.title = received ? "Trailbeam" : "Get started, Trailbeam"; }, [received]);
   return (
-    <>
-      <FirstRun endpoint={`${location.origin}/v1/traces`} auth={health.config?.auth === "token" || health.config?.ingest_auth === "token" ? "token" : "off"} status={status}
-        version={health.version ?? "unknown"} runtime={runtime} onRuntime={pick} retainedFor={retainedFor(health)} />
-      {received && <div className="mt-10"><MessagesList params={{}} heading="h2" /></div>}
-    </>
+    <ShellFrame path="/">
+      <TopBar search={<ShellSearch />} />
+      <div className="max-w-4xl px-8 pt-8 pb-16">
+        <FirstRun endpoint={`${location.origin}/v1/traces`} auth={health.config?.auth === "token" || health.config?.ingest_auth === "token" ? "token" : "off"} status={status}
+          version={health.version ?? "unknown"} runtime={runtime} onRuntime={pick} retainedFor={retainedFor(health)} />
+      </div>
+      {received && (
+        <div className="mx-8 mb-16">
+          <MessagesPanel embedded />
+        </div>
+      )}
+    </ShellFrame>
   );
 }
 
@@ -102,16 +113,11 @@ export function HomePage() {
   const filtered = FILTERS.some((k) => params[k]?.trim());
   const [state, setState] = useState<HomeState>(filtered ? { kind: "list" } : { kind: "loading" });
   useEffect(() => {
-    if (filtered) { document.title = "Trailbeam"; return; }
+    if (filtered) return;
     // health can't tell (no session, store down): show the list, which says what went wrong
     getHealth(5000).then((h) => setState(storeIsEmpty(h) ? { kind: "first-run", health: h } : { kind: "list" }), () => setState({ kind: "list" }));
   }, [filtered]);
-  useEffect(() => { if (state.kind === "list") document.title = "Trailbeam"; }, [state.kind]);
-  return (
-    <Frame>
-      {state.kind === "loading" && <p className="text-sky-ink-3">Loading messages</p>}
-      {state.kind === "first-run" && <FirstRunPage health={state.health} />}
-      {state.kind === "list" && <MessagesList params={params} />}
-    </Frame>
-  );
+  if (state.kind === "first-run") return <FirstRunPage health={state.health} />;
+  if (state.kind === "list") return <MessagesPage />;
+  return <ShellFrame path="/"><p className="px-5 py-3 text-sm text-ink-3">Loading messages</p></ShellFrame>;
 }

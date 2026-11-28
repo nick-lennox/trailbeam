@@ -17,8 +17,9 @@ Pages:
   A RabbitMQ message (contract/span-contract-amqp.md; QV-307) has RabbitMQ's words instead: published to an
   exchange, routed, delivered, acked, requeued, refused, returned to the queue with its cause, and a move to a
   dead-letter queue reported by RabbitMQ's ``x-death`` header (``_amqp``).
-- ``/duplicates``: duplicate deliveries.
-- ``/stuck``: stuck messages.
+- ``/duplicates``: duplicates (messages received or handled more than once).
+- ``/issues``, and ``/stuck``, its old address: stuck messages. With the shared UI's build this is the Issues page
+  (QV-708), and ``/stuck`` redirects to it.
 - ``/tenants``: per tenant, sends, share, p95 time in queue and dead-lettered messages (contract/tenants.md).
   ``/?tenant=...`` lists one tenant's messages.
 
@@ -32,7 +33,7 @@ from html import escape
 from typing import Callable, Iterable, Optional
 from urllib.parse import quote, urlencode
 
-from . import __version__, systems
+from . import __version__, logo, sky, systems
 from .rabbitmq import DEAD_LETTER_REASONS, DLQ_SOURCE as AMQP_DLQ_SOURCE
 from .timeline import DLQ_SOURCE, SNS_ENVELOPE_SOURCE, iso
 
@@ -64,7 +65,7 @@ EVENT_LABELS = {
     "visibility_changed": "Visibility changed",
     "lambda_outcome": "Lambda outcome",
     "visibility_timeout_expired": "Visibility timeout expired",
-    "deliveries_not_observed": "Deliveries not observed",
+    "deliveries_not_observed": "Receives not observed",
     "moved_to_dead_letter_queue": "Moved to dead-letter queue",
     "deleted_by_lambda": "Deleted by Lambda",
     "lambda_invocation_ended_without_outcome": "Lambda invocation ended without an outcome",
@@ -102,6 +103,7 @@ AMQP_EVENT_LABELS = {
     "returned": "Returned to the publisher (basic.return)",
     "returned_to_queue": "Returned to the queue",
     "moved_to_dead_letter_queue": "Dead-lettered",
+    "deliveries_not_observed": "Deliveries not observed",
 }
 AMQP_ONLY_TYPES = {"routed", "acked", "requeued", "rejected", "channel_closed", "returned", "returned_to_queue"}
 
@@ -158,8 +160,10 @@ def _is_amqp_event(e: dict) -> bool:
             or op.startswith(("basic.", "channel.", "connection.")))
 
 
-def _label(e: dict) -> str:
-    labels = AMQP_EVENT_LABELS if _is_amqp_event(e) else EVENT_LABELS
+def _label(e: dict, amqp_message: bool = False) -> str:
+    """A step's heading. ``amqp_message``: the step is a RabbitMQ message's even if nothing on the step says so (an
+    inferred gap carries no AMQP operation), so it keeps RabbitMQ's words ("Deliveries not observed")."""
+    labels = AMQP_EVENT_LABELS if amqp_message or _is_amqp_event(e) else EVENT_LABELS
     return labels.get(e["type"], EVENT_LABELS.get(e["type"], e["type"]))
 
 
@@ -226,10 +230,16 @@ footer{color:#6b7385;font-size:.8em;padding:1rem 1.2rem}
 
 def handle(api: Callable[[str, dict], object], api_error: type, path: str, query: dict) -> Optional[Response]:
     """Render the page for ``path``; None if ``path`` is not a page. ``api`` is ``App.api``."""
-    pages = {"/": _index, "/message": _message, "/duplicates": _duplicates, "/stuck": _stuck, "/tenants": _tenants,
-             "/people": _people, "/tokens": _tokens}
+    pages = {"/": _index, "/message": _message, "/duplicates": _duplicates, "/stuck": _stuck, "/issues": _stuck, "/tenants": _tenants,
+             "/people": _people, "/tokens": _tokens, "/account": _account}
     page = pages.get(path)
     if page is None:
+        if path in SHELL_ONLY:
+            return _shell_only(*SHELL_ONLY[path])
+        from .ui_files import is_issue_page
+        if is_issue_page(path):
+            return _shell_only("Issue", "<code>/api/causes?cause=</code> with the issue's ID, and the "
+                               '<a href="/issues">Issues</a> page')
         return None
     try:
         return page(api, query)
@@ -240,6 +250,27 @@ def handle(api: Callable[[str, dict], object], api_error: type, path: str, query
 
 
 # ---- pages ------------------------------------------------------------------------------------
+
+
+# The shell's pages that have no server-rendered version (ui_files.SHELL_PAGES): without the shared UI's build, each
+# says so, as /people does, and where its data is in the API, instead of a bare 404 (QV-769).
+SHELL_ONLY = {
+    "/overview": ("Overview", "<code>/api/flows</code> and <code>/api/causes</code>"),
+    "/queues": ("Queues", "<code>/api/queues</code>"),
+    "/queue": ("Queue", "<code>/api/queues/{queue}/now</code> and <code>/api/queues/{queue}/series</code>"),
+    "/events": ("Events", "<code>/api/events</code>"),
+    "/services": ("Services", "<code>/api/services</code>"),
+    "/dashboards": ("Dashboards", "<code>/api/dashboards</code>"),
+    "/alerts": ("Alerts", "<code>/api/alerts/rules</code> and <code>/api/alerts/channels</code>"),
+    "/settings": ("Settings", "<code>/api/settings/aws</code> (an admin can turn the AWS reads on there with a "
+                  "<code>PATCH</code>)"),
+}
+
+
+def _shell_only(title: str, api_hint: str) -> Response:
+    return _page(200, title, f"<h1>{escape(title)}</h1><p>The {escape(title)} page is part of the web screen's build, "
+                 "which this install doesn't have (build it with <code>npm run build</code> in <code>ui/</code>). "
+                 f"Without it, its data is in the API: {api_hint}.</p>")
 
 
 def _people(api, q: dict) -> Response:
@@ -377,18 +408,18 @@ def _duplicates(api, q: dict) -> Response:
     params = _pick(q, "limit", "queue", "reason", "cursor")
     data = api("duplicates", params)
     reason_opts = [("", "any reason")] + list(DUPLICATE_REASONS.items())
-    body = ("<h1>Duplicate deliveries</h1>"
+    body = ("<h1>Duplicates</h1>"
             '<p class="muted">Messages SQS returned more than once, or that more than one consumer handled. '
-            "A second receive is expected after your own <code>ChangeMessageVisibility</code> or a failed "
-            "attempt. It is worth a look when the visibility timeout expired while a consumer was still "
+            "A second receive is expected after your own <code>ChangeMessageVisibility</code> or after a "
+            "consumer failed to handle it. It is worth a look when the visibility timeout expired while a consumer was still "
             "working, or when a message was handled twice.</p>"
             f'<p class="muted">{AMQP_DUPLICATES_NOTE}</p>'
             + _filters("/duplicates", q, [("reason", "Reason", reason_opts), ("queue", "Queue", "text"),
                                           ("limit", "Limit", "number")])
             + _summary_table(data["messages"], extra=("Why", _duplicate_why),
-                empty=NO_SPANS if not data["messages"] and _store_empty(api) else "No duplicate deliveries.")
+                empty=NO_SPANS if not data["messages"] and _store_empty(api) else "No duplicates.")
             + _next("/duplicates", q, data))
-    return _page(200, "Duplicate deliveries", body)
+    return _page(200, "Duplicates", body)
 
 
 def _stuck(api, q: dict) -> Response:
@@ -397,12 +428,12 @@ def _stuck(api, q: dict) -> Response:
             f'<p class="muted">Messages first seen more than {_threshold(int(data["older_than_s"]))} ago that no '
             "consumer has deleted yet, oldest first. Change the age with Older than, or the server default with "
             "<code>--stuck-after</code> (<code>TRAILBEAM_STUCK_AFTER_S</code>).</p>"
-            + _filters("/stuck", {**q, "older_than_s": str(data["older_than_s"])},
+            + _filters("/issues", {**q, "older_than_s": str(data["older_than_s"])},
                        [("older_than_s", "Older than (s)", "number"), ("queue", "Queue", "text"),
                         ("limit", "Limit", "number")])
             + _summary_table(data["messages"], extra=("Age", _stuck_age),
                              empty=NO_SPANS if not data["messages"] and _store_empty(api) else "No stuck messages.")
-            + _next("/stuck", q, data)
+            + _next("/issues", q, data)
             + f'<p class="muted">{STUCK_LEAVES_SQS_NOTE}</p>'
             + f'<p class="muted">{AMQP_STUCK_NOTE}</p>'
             + '<p class="muted">Times are in UTC. Age is this server\'s clock now minus the send\'s time on the '
@@ -421,13 +452,17 @@ def _threshold(s: int) -> str:
     return f"{s} s"
 
 
-TENANT_RANGES = [("3600", "Last hour"), ("86400", "Last 24 hours"), ("604800", "Last 7 days")]
+# the time picker's ids and names (ui/src/model/timerange.ts), as the page with scripts on offers them (QV-711)
+TENANT_RANGES = [("1h", "Past 1 hour"), ("1d", "Past 1 day"), ("7d", "Past 7 days")]
+_TENANT_SECONDS = {"1h": 3600, "1d": 86400, "7d": 604800}
+# links from before QV-711: since_s=3600|86400|604800, and the hosted page's range=24h
+_TENANT_SINCE = {"3600": "1h", "86400": "1d", "604800": "7d"}
 TENANT_IS = "A tenant is your own customer or account ID, read from each message."
 TENANTS_README = '<a href="https://github.com/nick-lennox/trailbeam#tenants">Tenants in the README</a>'
 # ui/src/tenants/Tenants.tsx P95_NOTE: what p95 in queue is over, and how close it is (QV-247)
-P95_NOTE = ("p95 in queue is from the send to the first receive, over first deliveries only. It compares two "
+P95_NOTE = ("p95 in queue is from the send to the first receive, over first receives only. It compares two "
             "clocks: the sender's host and the consumer's, or SQS's SentTimestamp when the send wasn't observed "
-            "(those first deliveries count too, so a tenant can have more first deliveries than sends). Clock skew "
+            "(those first receives count too, so a tenant can have more first receives than sends). Clock skew "
             "shows up in it, and a time below 0 counts as 0. It is estimated, within 1% of the exact p95.")
 TENANT_ENV = ("export TRAILBEAM_TENANT_ATTRIBUTE=tenant        # a message attribute\n"
               "export TRAILBEAM_TENANT_BODY_PATH=customer.id   # or a path in a JSON body")
@@ -435,7 +470,7 @@ TENANT_ENV = ("export TRAILBEAM_TENANT_ATTRIBUTE=tenant        # a message attri
 
 def _no_tenants(total_sent: int, label: str) -> str:
     """The Tenants page with no tenant in its range (QV-217): what a tenant is, and how to set one."""
-    when = "in the " + label.replace("Last ", "last ", 1)
+    when = "in the " + label.replace("Past ", "past ", 1)
     if not total_sent:
         seen = f"No messages were sent {when}."
     else:
@@ -446,11 +481,12 @@ def _no_tenants(total_sent: int, label: str) -> str:
 
 
 def _tenants(api, q: dict) -> Response:
-    since = q.get("since_s") if q.get("since_s") in dict(TENANT_RANGES) else "86400"
-    d = api("tenants", {"since_s": since})
-    label = dict(TENANT_RANGES)[since]
+    asked = "1d" if q.get("range") == "24h" else q.get("range") or _TENANT_SINCE.get(q.get("since_s", ""), "")
+    rng = asked if asked in _TENANT_SECONDS else "1d"
+    d = api("tenants", {"since_s": str(_TENANT_SECONDS[rng])})
+    label = dict(TENANT_RANGES)[rng]
     head = ("<h1>Tenants</h1><p class=\"muted\">Which of your customers are sending the traffic, and who is "
-            "waiting longest.</p>" + _filters("/tenants", {"since_s": since}, [("since_s", "Range", TENANT_RANGES)]))
+            "waiting longest.</p>" + _filters("/tenants", {"range": rng}, [("range", "Range", TENANT_RANGES)]))
     if not d["rows"]:
         return _page(200, "Tenants", head + _no_tenants(d["total_sent"], label))
     rows = []
@@ -460,7 +496,7 @@ def _tenants(api, q: dict) -> Response:
                else escape(_took(r["p95_in_queue_ms"] * 1_000_000)))
         rows.append(f'<tr><td><a href="/?{escape(urlencode({"tenant": r["tenant"]}))}">{escape(r["tenant"])}</a></td>'
                     f'<td class="mono">{r["sent"]:,}</td><td class="mono">{share}%</td>'
-                    f'<td class="mono" title="over {r["first_deliveries"]} first deliveries">{p95}</td>'
+                    f'<td class="mono" title="over {r["first_deliveries"]} first receives">{p95}</td>'
                     f'<td class="mono">{r["dead_lettered"]:,}</td></tr>')
     untagged = f', {d["untagged_sent"]:,} of them without a tenant' if d["untagged_sent"] else ""
     note = (f'<p class="muted">{escape(label)}, from every message in the range. Share is of all '
@@ -567,18 +603,19 @@ def _took(ns: int) -> str:
 
 
 def _ref(e: Optional[dict]) -> str:
-    """A step as a reader names it: "the send", "receive 2", "the delete of delivery 1"."""
+    """A step as a reader names it: "the send", "receive 2", "the delete of receive 1" ("of delivery 1" on RabbitMQ)."""
     if not e:
         return "an earlier step"
     t, d = e["type"], e.get("delivery")
-    of = f" of delivery {d}" if d is not None else ""
     if _is_amqp_event(e):
+        of = f" of delivery {d}" if d is not None else ""
         names = {"sent": "the publish", "received": f"delivery {d}" if d is not None else "a delivery",
                  "acked": "the ack" + of, "requeued": "the requeue" + of, "rejected": "the refusal" + of,
                  "channel_closed": "the channel close" + of, "returned": "the basic.return",
                  "returned_to_queue": "the return to the queue" + of, "routed": "the routing",
                  "moved_to_dead_letter_queue": "the move to the dead-letter queue"}
         return names.get(t, _label(e).lower())
+    of = f" of receive {d}" if d is not None else ""
     names = {"sent": "the send", "received": f"receive {d}" if d is not None else "a receive",
              "deleted": "the delete" + of, "visibility_changed": "the visibility change" + of,
              "lambda_outcome": "the Lambda outcome" + of}
@@ -612,7 +649,7 @@ def _why(e: dict, by_id: dict) -> list[str]:
 def _event(e: dict, by_id: Optional[dict] = None, bar: str = "", self_id: Optional[str] = None) -> str:
     inferred = bool(e.get("inferred"))
     amqp = _is_amqp_event(e)
-    label = escape(_label(e))
+    label = escape(_label(e, systems.system_of(str(self_id or "")) == systems.RABBITMQ))
     dedup = e["type"] == "sent" and bool(e.get("deduplicated"))  # a FIFO send SQS deduplicated (QV-246)
     if dedup:
         label = "Sent again, deduplicated by SQS"
@@ -773,8 +810,10 @@ def _consumer(c: dict) -> str:
 
 
 RECEIVES_TITLE = ("Receives Trailbeam observed, on every queue, the receive from a dead-letter queue included. "
-                  "SQS's own receive count can be higher: it counts receives by consumers Trailbeam doesn't see. "
-                  "Handled: a receive that ended in a delete or a successful Lambda record.")
+                  "SQS's own receive count can be higher: it counts receives by consumers Trailbeam doesn't see.")
+HANDLED_TITLE = "Receives that ended in a delete, or in a Lambda record that succeeded."
+# These pages have no Handled column: the Receives cell says "2 · 1 handled", so its head explains both.
+_RECEIVES_HEAD_TITLE = f"{RECEIVES_TITLE} Handled: {HANDLED_TITLE[0].lower()}{HANDLED_TITLE[1:]}"
 
 
 def _receives(m: dict) -> str:
@@ -811,7 +850,7 @@ def _summary_table(messages: list[dict], *, empty: str, extra: Optional[tuple] =
             cells.append(extra[1](m))
         rows.append("<tr>" + "".join(f"<td>{c}</td>" for c in cells) + "</tr>")
     return ("<table><thead><tr>" + "".join(
-        f'<th title="{escape(RECEIVES_TITLE)}">{escape(c)}</th>' if c == "Receives" else f"<th>{escape(c)}</th>" for c in cols) + "</tr></thead><tbody>"
+        f'<th title="{escape(_RECEIVES_HEAD_TITLE)}">{escape(c)}</th>' if c == "Receives" else f"<th>{escape(c)}</th>" for c in cols) + "</tr></thead><tbody>"
             + "".join(rows) + "</tbody></table>")
 
 
@@ -850,12 +889,20 @@ def _lookup_form(value: str) -> str:
             f'value="{escape(value)}" required autofocus> <button>Show timeline</button></form>')
 
 
+def _account(api, q: dict) -> Response:
+    """``/account`` without the shared UI's build: as ``/people``, it says how to manage passkeys without it."""
+    return _page(200, "Account", "<h1>Account</h1><p>The Account page is part of the web screen's build, which this "
+                 "install doesn't have (build it with <code>npm run build</code> in <code>ui/</code>). Without it, "
+                 "your passkeys are listed by the API at <code>/api/me/passkeys</code>, and can be removed there. "
+                 "Adding one needs the page: the browser makes it.</p>")
+
+
 def _page(status: int, title: str, body: str) -> Response:
     html = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            f"<title>{escape(title)} - Trailbeam</title><style>{CSS}</style></head><body>"
+            f"{logo.ICON_LINK}<title>{escape(title)} - Trailbeam</title><style>{CSS}</style></head><body>"
             '<header><a class="brand" href="/">Trailbeam</a><a href="/">Messages</a>'
-            '<a href="/duplicates">Duplicates</a><a href="/stuck">Stuck</a><a href="/tenants">Tenants</a>'
+            '<a href="/duplicates">Duplicates</a><a href="/issues">Issues</a><a href="/tenants">Tenants</a>'
             '<form method="get" action="/message"><input type="text" name="id" placeholder="Message ID">'
             "<button>Go</button></form></header>"
             f"<main>{body}</main><footer>Trailbeam {escape(__version__)} · "
@@ -863,23 +910,39 @@ def _page(status: int, title: str, body: str) -> Response:
     return status, {"Content-Type": "text/html; charset=utf-8"}, html.encode()
 
 
-def _sso_button(next_path: str, label: Optional[str]) -> str:
-    """The single sign-on link (oidc.py), when it is on."""
-    if not label:
+def _sso_button(next_path: str, sso) -> str:
+    """The sign-in buttons, for the ways in that are on: ``sso`` is a list of ``(path, label)`` (single sign-on,
+    oidc.py: ``/login/oidc``; GitHub, github.py: ``/login/github``), or one label for single sign-on alone."""
+    if not sso:
         return ""
-    href = "/login/oidc?" + urlencode({"next": next_path})
-    return f'<p><a class="button" href="{escape(href)}">Sign in with {escape(label)}</a></p>'
+    if isinstance(sso, str):
+        sso = [("/login/oidc", sso)]
+    return "".join(f'<p><a class="quiet" href="{escape(path + "?" + urlencode({"next": next_path}))}">'
+                   + (sky.GITHUB_MARK if path == "/login/github" else "")
+                   + f"Sign in with {escape(label)}</a></p>" for path, label in sso)
 
 
-def login_page(next_path: str, error: bool = False, status: int = 401, sso: Optional[str] = None) -> Response:
+def _ways(next_path: str, sso, passkey: bool) -> str:
+    """The buttons above the form, as the hosted sign-in has them: single sign-on, GitHub and a passkey."""
+    inner = _sso_button(next_path, sso) + (_passkey_button(next_path) if passkey else "")
+    return f'<div class="ways">{inner}</div>' if inner else ""
+
+
+def _hidden(name: str, value: str) -> str:
+    return f'<input type="hidden" name="{name}" value="{escape(value)}">'
+
+
+def login_page(next_path: str, error: bool = False, status: int = 401, sso=None) -> Response:
     """The page a browser gets without the session cookie when the server has a token and no admin (auth.py)."""
-    body = ("<h1>Sign in</h1>" + _sso_button(next_path, sso)
-            + "<p>This Trailbeam server needs its access token (<code>TRAILBEAM_TOKEN</code>).</p>"
-            + ('<p class="notice">That is not the token.</p>' if error else "")
-            + '<form method="post" action="/login"><input type="password" name="token" placeholder="Token" '
-            'autocomplete="current-password" required autofocus>'
-            f'<input type="hidden" name="next" value="{escape(next_path)}"> <button>Sign in</button></form>')
-    return _page(status, "Sign in", body)
+    body = ("<h1>Welcome back.</h1>"
+            + '<p class="lead">This Trailbeam server needs its access token (<code>TRAILBEAM_TOKEN</code>).</p>'
+            + _ways(next_path, sso, False) + ('<p class="divider">or with the token</p>' if sso else "")
+            + f'<form class="auth-form{"" if sso else " spaced"}" method="post" action="/login">'
+            + sky.field("Access token", '<input type="password" id="f-token" name="token" class="mono" '
+                        'autocomplete="current-password" required autofocus>')
+            + (sky.notice("That is not the token.") if error else "")
+            + _hidden("next", next_path) + '<div class="actions"><button class="btn">Sign in</button></div></form>')
+    return sky.page(status, "Sign in", body)
 
 
 SIGN_IN_NOTICES = {
@@ -895,23 +958,62 @@ def _minutes(seconds: Optional[int]) -> str:
     return "1 minute" if m == 1 else f"{m} minutes"
 
 
+minutes = _minutes
+
+# Sign in with a passkey (passkeys.py): a challenge from /login/passkey/options, navigator.credentials.get, and the
+# signed answer to /login/passkey, which sets the session cookie and says where to go. The binary fields travel as
+# base64url. Without scripts or WebAuthn, the button stays hidden and the password form is there as before.
+_PASSKEY_SCRIPT = (
+    "<script>(function(){var b=document.getElementById('passkey'),m=document.getElementById('passkey-note');"
+    "if(!b||!window.PublicKeyCredential||!navigator.credentials)return;b.parentNode.hidden=false;"
+    "function u(s){s=s.replace(/-/g,'+').replace(/_/g,'/');while(s.length%4)s+='=';var r=atob(s),a=new Uint8Array(r.length);"
+    "for(var i=0;i<r.length;i++)a[i]=r.charCodeAt(i);return a.buffer;}"
+    "function e(x){var a=new Uint8Array(x),s='';for(var i=0;i<a.length;i++)s+=String.fromCharCode(a[i]);"
+    "return btoa(s).replace(/[+]/g,'-').replace(/[/]/g,'_').replace(/=+$/,'');}"
+    "function post(p,d){return fetch(p,{method:'POST',credentials:'same-origin',headers:{'Content-Type':'application/json'},"
+    "body:JSON.stringify(d)}).then(function(r){return r.json().catch(function(){return {};}).then(function(j){"
+    "if(!r.ok)throw new Error(j.error||'');return j;});});}"
+    "b.addEventListener('click',function(){b.disabled=true;m.hidden=true;"
+    "post('/login/passkey/options',{}).then(function(j){var o=j.options;o.challenge=u(o.challenge);"
+    "(o.allowCredentials||[]).forEach(function(c){c.id=u(c.id);});return navigator.credentials.get({publicKey:o});})"
+    ".then(function(c){var r=c.response;return post('/login/passkey',{next:b.getAttribute('data-next'),credential:{"
+    "id:c.id,rawId:e(c.rawId),type:c.type,response:{clientDataJSON:e(r.clientDataJSON),"
+    "authenticatorData:e(r.authenticatorData),signature:e(r.signature),userHandle:r.userHandle?e(r.userHandle):null},"
+    "clientExtensionResults:c.getClientExtensionResults?c.getClientExtensionResults():{}}});})"
+    ".then(function(j){location.assign(j.next||'/');}).catch(function(x){"
+    "m.textContent=x&&x.name==='NotAllowedError'?'The passkey sign-in was canceled or ran out of time.':"
+    "(x&&x.message)||\"That passkey didn't work. Try another way to sign in.\";m.hidden=false;b.disabled=false;});});"
+    "})();</script>")
+
+
+def _passkey_button(next_path: str) -> str:
+    return (f'<p hidden><button type="button" class="quiet" id="passkey" data-next="{escape(next_path)}">'
+            f'{sky.KEY_ICON}Sign in with a passkey</button></p>' + sky.notice("", "passkey-note", hidden=True)
+            + _PASSKEY_SCRIPT)
+
+
 def sign_in_page(next_path: str, email: str = "", outcome: Optional[str] = None, retry_after_s: Optional[int] = None,
-                 status: int = 401, sso: Optional[str] = None, password: bool = True) -> Response:
+                 status: int = 401, sso=None, password: bool = True, passkey: bool = False) -> Response:
     """The page a browser gets without a session once the server has an admin (access.py): email and password, and
-    single sign-on when it is on (``sso``: its label). ``password=False``: single sign-on only (no admin yet)."""
+    the single sign-on and GitHub buttons when they are on (``sso``, as _sso_button). ``password=False``: those buttons
+    only (no admin yet). ``passkey``: passkeys are on (passkeys.py), so it has Sign in with a passkey too."""
+    # The hosted sign-in's title, lead and order (QV-775): the buttons, "or with your email", then the form, with
+    # what went wrong above its button. Hosted's Google button, "Forgot it?" and sign-up link have no match here.
     notice = SIGN_IN_NOTICES.get(outcome or "")
-    head = "<h1>Sign in</h1>" + (f'<p class="notice">{escape(notice.format(minutes=_minutes(retry_after_s)))}</p>'
-                                 if notice else "") + _sso_button(next_path, sso)
+    notice_html = sky.notice(notice.format(minutes=_minutes(retry_after_s))) if notice else ""
+    ways = _ways(next_path, sso, passkey and password)
+    head = '<h1>Welcome back.</h1><p class="lead">Sign in to see your queues.</p>' + ways
     if not password:
-        return _page(status, "Sign in", head)
-    body = (head + ("<p>Or sign in with your Trailbeam email and password.</p>" if sso
-                    else "<p>Sign in with your Trailbeam account.</p>")
-            + '<form method="post" action="/login">'
-            f'<input type="email" name="email" placeholder="Email" value="{escape(email)}" autocomplete="username" '
-            'required autofocus> <input type="password" name="password" placeholder="Password" '
-            'autocomplete="current-password" required>'
-            f'<input type="hidden" name="next" value="{escape(next_path)}"> <button>Sign in</button></form>')
-    return _page(status, "Sign in", body)
+        return sky.page(status, "Sign in", head + notice_html)
+    body = (head + ('<p class="divider">or with your email</p>' if ways else "")
+            + f'<form class="auth-form{"" if ways else " spaced"}" method="post" action="/login">'
+            + sky.field("Email", f'<input type="email" id="f-email" name="email" value="{escape(email)}" '
+                        'placeholder="you@example.com" autocomplete="username" required autofocus>')
+            + sky.field("Password", '<input type="password" id="f-password" name="password" '
+                        'autocomplete="current-password" required>')
+            + notice_html
+            + _hidden("next", next_path) + '<div class="actions"><button class="btn">Sign in</button></div></form>')
+    return sky.page(status, "Sign in", body)
 
 
 SETUP_NOTICES = {
@@ -929,33 +1031,42 @@ _SETUP_SCRIPT = (
     "if(location.hash){history.replaceState(null,'',location.pathname);}})();</script>")
 
 
+def _new_password_fields(autofocus: bool) -> str:
+    return (sky.field("Password", '<input type="password" id="f-password" name="password" autocomplete="new-password" '
+                      f'minlength="10" required{" autofocus" if autofocus else ""}>', hint="At least 10 characters.")
+            + sky.field("Password again", '<input type="password" id="f-password2" name="password2" '
+                        'autocomplete="new-password" minlength="10" required>'))
+
+
+def _code_field(label: str, code: str) -> str:
+    # id="code" and the row's id="code-row" are _SETUP_SCRIPT's: it fills the field from the link and hides the row
+    return sky.field(label, f'<input type="text" id="code" name="code" class="mono" value="{escape(code)}" '
+                     'autocomplete="off" required>', row_id="code-row")
+
+
 def setup_page(code: str = "", email: str = "", name: str = "", notice: Optional[str] = None, message: str = "",
                retry_after_s: Optional[int] = None, status: int = 200) -> Response:
     """``/setup``: the first admin's form, opened from the link trailbeam start prints (first_admin.py)."""
     text = message or SETUP_NOTICES.get(notice or "", "")
-    body = ("<h1>Create your admin account</h1><p>This account manages the people and tokens of this Trailbeam. "
-            "It becomes the first admin, and you are signed in with it.</p>"
-            + (f'<p class="notice">{escape(text.format(minutes=_minutes(retry_after_s)))}</p>' if text else "")
-            + '<form method="post" action="/setup">'
-            f'<p id="code-row"><label>Setup code <input type="text" id="code" name="code" value="{escape(code)}" '
-            'autocomplete="off" required></label></p>'
-            f'<p><label>Email <input type="email" name="email" value="{escape(email)}" autocomplete="username" '
-            'required autofocus></label></p>'
-            f'<p><label>Name <input type="text" name="name" value="{escape(name)}" autocomplete="name" required>'
-            "</label></p>"
-            '<p><label>Password <input type="password" name="password" autocomplete="new-password" minlength="10" '
-            'required></label> (at least 10 characters)</p>'
-            '<p><label>Password again <input type="password" name="password2" autocomplete="new-password" '
-            'minlength="10" required></label></p>'
-            "<p><button>Create admin account</button></p></form>" + _SETUP_SCRIPT)
-    st, headers, html = _page(status, "Create your admin account", body)
+    body = ("<h1>Create your admin account</h1><p class=\"lead\">This account manages the people and tokens of this "
+            "Trailbeam. It becomes the first admin, and you are signed in with it.</p>"
+            + (sky.notice(text.format(minutes=_minutes(retry_after_s))) if text else "")
+            + '<form class="auth-form spaced" method="post" action="/setup">'
+            + _code_field("Setup code", code)
+            + sky.field("Email", f'<input type="email" id="f-email" name="email" value="{escape(email)}" '
+                        'autocomplete="username" required autofocus>')
+            + sky.field("Name", f'<input type="text" id="f-name" name="name" value="{escape(name)}" autocomplete="name" '
+                        "required>")
+            + _new_password_fields(False)
+            + '<div class="actions"><button class="btn">Create admin account</button></div></form>' + _SETUP_SCRIPT)
+    st, headers, html = sky.page(status, "Create your admin account", body)
     return st, {**headers, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}, html
 
 
 def sso_error_page(message: str, status: int = 400) -> Response:
     """Single sign-on didn't work (oidc.OidcError): why, in words for the person, and a way back."""
-    st, headers, html = _page(status, "Sign-in failed", f"<h1>Sign-in failed</h1><p>{escape(message)}</p>"
-                              '<p><a href="/login">Back to sign in</a></p>')
+    st, headers, html = sky.page(status, "Sign-in failed", f'<h1>Sign-in failed</h1><p class="lead">{escape(message)}</p>'
+                                 '<p class="links"><a href="/login">Back to sign in</a></p>')
     return st, {**headers, "Cache-Control": "no-store", "Referrer-Policy": "no-referrer"}, html
 
 
@@ -973,25 +1084,24 @@ def password_page(code: str = "", notice: Optional[str] = None, message: str = "
     """``/set-password``: choose a password, from an invite or reset link an admin made on the People page
     (people_api.py). The code travels in the URL fragment, as on /setup."""
     text = message or PASSWORD_NOTICES.get(notice or "", "")
-    body = ("<h1>Choose your password</h1><p>Choose the password you sign in to this Trailbeam with. If you "
-            "had one, it stops working, and so do your other sign-ins.</p>"
-            + (f'<p class="notice">{escape(text.format(minutes=_minutes(retry_after_s)))}</p>' if text else "")
-            + '<form method="post" action="/set-password">'
-            f'<p id="code-row"><label>Link code <input type="text" id="code" name="code" value="{escape(code)}" '
-            'autocomplete="off" required></label></p>'
+    body = ("<h1>Choose your password</h1><p class=\"lead\">Choose the password you sign in to this Trailbeam with. If "
+            "you had one, it stops working, and so do your other sign-ins and your passkeys: add a passkey again on "
+            "the Account page if you want one.</p>"
+            + (sky.notice(text.format(minutes=_minutes(retry_after_s))) if text else "")
+            + '<form class="auth-form spaced" method="post" action="/set-password">'
+            + _code_field("Link code", code)
             + (f'<input type="hidden" name="email" value="{escape(email)}" autocomplete="username">' if email else "")
-            + '<p><label>Password <input type="password" name="password" autocomplete="new-password" minlength="10" '
-            'required autofocus></label> (at least 10 characters)</p>'
-            '<p><label>Password again <input type="password" name="password2" autocomplete="new-password" '
-            'minlength="10" required></label></p>'
-            "<p><button>Set password and sign in</button></p></form>" + _SETUP_SCRIPT)
-    st, headers, html = _page(status, "Choose your password", body)
+            + _new_password_fields(True)
+            + '<div class="actions"><button class="btn">Set password and sign in</button></div></form>' + _SETUP_SCRIPT)
+    st, headers, html = sky.page(status, "Choose your password", body)
     return st, {**headers, "Referrer-Policy": "no-referrer", "Cache-Control": "no-store"}, html
 
 
 def forbidden_page(message: str) -> Response:
-    return _page(403, "Not allowed", f'<h1>Not allowed</h1><p>{escape(message)}.</p>'
-                 '<p><a href="/logout">Sign out</a></p>')
+    """Signed in, but this page needs more (an admin's, say): why, and the ways on, which the old page's header had."""
+    return sky.page(403, "Not allowed", f'<h1>Not allowed</h1><p class="lead">{escape(message)}.</p>'
+                    '<p class="links"><a href="/">Messages</a><a href="/account">Your account</a>'
+                    '<a href="/logout">Sign out</a></p>')
 
 
 def _dd(name: str, value: str) -> str:

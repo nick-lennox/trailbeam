@@ -1,5 +1,6 @@
 'use strict';
-// Trailbeam wrapper for AWS Lambda handlers invoked by an SQS event source mapping (contract 4.2, 4.4).
+// Trailbeam wrapper for AWS Lambda handlers invoked by an SQS event source mapping (contract 4.2, 4.4), or by an
+// SNS topic subscription (contract revision 3.8, section 29).
 //
 //     const trailbeam = require('trailbeam');
 //     exports.handler = trailbeam.wrapHandler(async (event, context) => { ... });
@@ -7,10 +8,17 @@
 // For each SQS record the wrapper emits one `trailbeam receive` and flushes it before the handler runs,
 // so a timeout or out-of-memory kill cannot lose it. After the handler returns or throws it emits
 // one `trailbeam outcome` per record. A killed invocation has no outcome; Trailbeam infers it.
+//
+// An SNS record (`EventSource: aws:sns`, contract revision 3.8, section 29) gets the same two spans, with kinds
+// `sns.deliver` and `sns.outcome`: SNS invokes the function asynchronously, so there is no receipt handle, no
+// receive count and no `batchItemFailures`; the outcome is `success` or `failed_exception`.
 
 const api = require('@opentelemetry/api');
 
 const {
+  KIND_SNS_DELIVER,
+  KIND_SNS_OUTCOME,
+  SYSTEM_SNS,
   OUTCOME_FAILED_EXCEPTION,
   OUTCOME_FAILED_INVALID_RESPONSE,
   OUTCOME_FAILED_REPORTED,
@@ -78,6 +86,28 @@ function sqsRecords(event) {
   if (!isObject(event) || !Array.isArray(event.Records)) return [];
   return event.Records.filter((r) => isObject(r) && r.eventSource === 'aws:sqs'
     && typeof r.messageId === 'string' && r.messageId);
+}
+
+/** 3.8 (section 29.1): the event's `aws:sns` records, each as [record, its section 21.3 attributes]. A record whose
+ * `Sns` object has no valid `MessageId` and `TopicArn` is left out (it gets no span). */
+function snsRecords(event) {
+  if (!isObject(event) || !Array.isArray(event.Records)) return [];
+  const out = [];
+  for (const r of event.Records) {
+    if (!isObject(r) || r.EventSource !== 'aws:sns') continue;
+    const fields = capture.snsDeliveryAttrs(r.Sns);
+    if (fields !== undefined) out.push([r, fields]);
+  }
+  return out;
+}
+
+/** [topic name, the attributes both spans of one SNS delivery carry]. */
+function snsBase(record, fields) {
+  const arn = fields['trailbeam.sns.topic_arn'];
+  const attrs = { 'messaging.message.id': fields['trailbeam.sns.message_id'], 'aws.sns.topic.arn': arn };
+  const sub = record.EventSubscriptionArn;
+  if (typeof sub === 'string' && sub.startsWith(`${arn}:`)) attrs['trailbeam.sns.subscription_arn'] = sub;
+  return [arn.split(':').pop(), attrs];
 }
 
 /** Class name of a thrown value, never its message (messages often contain message contents). */
@@ -186,12 +216,60 @@ class LambdaRecorder {
     await this.flush();
   }
 
+  // ---- SNS deliveries (revision 3.8, section 29) ------------------------------------------------------------
+
+  async snsReceives(deliveries, context, parentContext) {
+    this.emitter.clientId = process.env.AWS_LAMBDA_LOG_STREAM_NAME || this.defaultClientId;
+    const faas = LambdaRecorder.faas(context);
+    // SNS invoked the function through Lambda's asynchronous queue: as for an SQS record, the wrapper sees only
+    // that the delivery happened no later than now (section 2), so the start is not observed.
+    const t = nowMs();
+    const returned = order.tick();
+    for (const [record, fields] of deliveries) {
+      const [topic, attrs] = snsBase(record, fields);
+      Object.assign(attrs, fields, faas); // 21.3's attributes: the Sns object is the envelope, so 21.5's join applies
+      this.emitter.emit(SPAN_RECEIVE, OPERATION, topic, '', attrs, {
+        parentContext, endTime: t, startObserved: false, order: { returned }, kind: KIND_SNS_DELIVER, system: SYSTEM_SNS,
+      });
+    }
+    await this.flush();
+  }
+
+  async snsOutcomes(deliveries, context, parentContext, threw, err) {
+    const faas = LambdaRecorder.faas(context);
+    const t = nowMs();
+    const tick = order.tick();
+    for (const [record, fields] of deliveries) {
+      const [topic, attrs] = snsBase(record, fields);
+      attrs['trailbeam.outcome'] = threw ? OUTCOME_FAILED_EXCEPTION : OUTCOME_SUCCESS;
+      if (threw) {
+        put(attrs, 'trailbeam.error_type', errorType(err));
+        put(attrs, 'trailbeam.error_message', capture.errorMessage(this.config, topic, err));
+      }
+      Object.assign(attrs, faas);
+      this.emitter.emit(SPAN_OUTCOME, OPERATION, topic, '', attrs, {
+        parentContext, startTime: t, endTime: t, order: { issued: tick, returned: tick }, kind: KIND_SNS_OUTCOME, system: SYSTEM_SNS,
+      });
+    }
+    await this.flush();
+  }
+
+  async safeSnsOutcomes(...args) {
+    try {
+      await this.snsOutcomes(...args);
+    } catch (e) {
+      debug('outcome spans', e);
+    }
+  }
+
   async invoke(handler, thisArg, event, context, rest) {
     const records = sqsRecords(event);
-    if (!records.length) return callHandler(handler, thisArg, event, context, rest);
+    const deliveries = snsRecords(event);
+    if (!records.length && !deliveries.length) return callHandler(handler, thisArg, event, context, rest);
     const parentContext = api.context.active();
     try {
-      await this.receives(records, context, parentContext);
+      if (records.length) await this.receives(records, context, parentContext);
+      if (deliveries.length) await this.snsReceives(deliveries, context, parentContext);
     } catch (e) {
       debug('receive spans', e);
     }
@@ -200,10 +278,13 @@ class LambdaRecorder {
     try {
       result = await callHandler(handler, thisArg, event, context, rest);
     } catch (err) {
-      await this.safeOutcomes(records, context, Object.fromEntries(ids.map((i) => [i, OUTCOME_FAILED_EXCEPTION])), errorType(err), parentContext, err, true);
+      if (records.length) await this.safeOutcomes(records, context, Object.fromEntries(ids.map((i) => [i, OUTCOME_FAILED_EXCEPTION])), errorType(err), parentContext, err, true);
+      if (deliveries.length) await this.safeSnsOutcomes(deliveries, context, parentContext, true, err);
       throw err;
     }
-    await this.safeOutcomes(records, context, decideOutcomes(ids, result, this.reportBatchItemFailures), undefined, parentContext);
+    if (records.length) await this.safeOutcomes(records, context, decideOutcomes(ids, result, this.reportBatchItemFailures), undefined, parentContext);
+    // Lambda ignores what an asynchronous invocation returns: no batchItemFailures (section 29.2).
+    if (deliveries.length) await this.safeSnsOutcomes(deliveries, context, parentContext, false);
     return result;
   }
 
@@ -243,8 +324,8 @@ function callHandler(handler, thisArg, event, context, rest) {
  * Wrap a Lambda handler. Returns an async handler `(event, context) => Promise`.
  *
  * `reportBatchItemFailures` should match the event source mapping's `FunctionResponseTypes`: when
- * it is off, Lambda ignores `batchItemFailures`, and so does Trailbeam. Events without SQS records are
- * passed to the handler untouched. The wrapped handler has a `trailbeamTracerProvider` property.
+ * it is off, Lambda ignores `batchItemFailures`, and so does Trailbeam. Events without SQS or SNS records are
+ * passed to the handler untouched. With an SNS record, `capture.errorQueues` takes the topic's name. The wrapped handler has a `trailbeamTracerProvider` property.
  *
  * @param {Function} handler
  * @param {object} [options]
@@ -275,4 +356,4 @@ function wrapHandler(handler, options = {}) {
   return wrapped;
 }
 
-module.exports = { wrapHandler, decideOutcomes, reportedFailureCount, queueFromArn, sqsRecords, errorType, OPERATION };
+module.exports = { wrapHandler, decideOutcomes, reportedFailureCount, queueFromArn, sqsRecords, snsRecords, errorType, OPERATION };

@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from . import __version__
-from . import account_tables, body_table, summary_table
+from . import account_tables, alerts_store, aws_settings, body_table, dashboards_store, redrive_log, s3, summary_table, triage_store
 
 
 class SchemaError(RuntimeError):
@@ -129,10 +129,32 @@ CREATE INDEX IF NOT EXISTS spans_receive_eb ON spans ({EB_EVENT_ID}) WHERE kind 
 S3_BUCKET = """json_extract(attributes, '$."trailbeam.s3.bucket"')"""
 S3_TIME = """json_extract(attributes, '$."trailbeam.s3.event_time_ms"')"""
 S3_KEY = """json_extract(attributes, '$."trailbeam.s3.object_key"')"""
-S3_INDEXES = f"""
+S3_UPLOAD_INDEX = """
 CREATE INDEX IF NOT EXISTS spans_s3_upload ON spans (queue, message_id, time_ns) WHERE kind = 's3_upload';
-CREATE INDEX IF NOT EXISTS spans_receive_s3 ON spans ({S3_BUCKET}, {S3_TIME}) WHERE kind = 'receive' AND {S3_KEY} IS NOT NULL;
 """
+S3_INDEXES = S3_UPLOAD_INDEX + f"""CREATE INDEX IF NOT EXISTS spans_receive_s3 ON spans ({S3_BUCKET}, {S3_TIME}) WHERE kind = 'receive' AND {S3_KEY} IS NOT NULL;
+"""
+# Schema 25 (QV-563): the receives' S3 notifications by bucket, URL-decoded object key and event time, one row per
+# receive span, as Postgres's s3_receives (pg_schema.py). The key is URL-encoded in ``attributes``, so no index on
+# them can find one key's receives: spans_receive_s3 found the bucket's in the window and the key was compared after,
+# so a busy bucket's could fall past the query's limit. The row goes with its span (ON DELETE CASCADE).
+S3_RECEIVES = """
+CREATE TABLE IF NOT EXISTS s3_receives (
+    row INTEGER PRIMARY KEY REFERENCES spans(row) ON DELETE CASCADE,  -- the receive span
+    bucket TEXT NOT NULL,
+    object_key TEXT NOT NULL,        -- URL-decoded (s3.notification)
+    event_time_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS s3_receives_key ON s3_receives (bucket, object_key, event_time_ms);
+"""
+S3_RECEIVE_SQL = "INSERT OR REPLACE INTO s3_receives (row, bucket, object_key, event_time_ms) VALUES (?, ?, ?, ?)"
+
+
+def s3_receive(row: int, attributes) -> Optional[tuple]:
+    """The s3_receives row of a receive span with these attributes (a dict or its JSON), or None: S3_RECEIVE_SQL's
+    values."""
+    n = s3.notification({"attributes": attributes})
+    return None if n is None else (row, n.bucket, n.key, n.event_time_ms)
 UNJOINED_INDEX_22 = """
 DROP INDEX IF EXISTS spans_unjoined_hash;
 CREATE INDEX IF NOT EXISTS spans_unjoined_hash ON spans (receipt_hmac, key_id)
@@ -144,9 +166,11 @@ SPANS_COLUMNS = ("row, trace_id, span_id, kind, time_ns, start_ns, service_name,
                  "thread_name, faas_name, faas_invocation_id, order_scope, order_issued, order_returned, attributes, "
                  "mid, mid_source, receive_row, body_dropped, body_id")  # those of schema 11, which migration 11 copies
 # The columns added after schema 11, each by its own migration: service_version (16), the resource's
-# service.version, NULL if not set.
+# service.version, NULL if not set; seq (29), when the span reached this server (store.next_seq), NULL on rows
+# stored before it.
 SPANS_ADDED = """,
-    service_version TEXT             -- the resource's service.version (QV-362)"""
+    service_version TEXT,            -- the resource's service.version (QV-362)
+    seq INTEGER                      -- arrival on the server's clock: ms * 1000 plus a counter (QV-593)"""
 
 # Schema 19 (QV-394): the steps /api/events counts, per hour, queue, service and kind (events.py, db.py). Kept
 # exact: ingest adds the spans it stores, retention takes out the ones it deletes. Purges are not steps.
@@ -172,7 +196,7 @@ CREATE TABLE IF NOT EXISTS probes (id TEXT PRIMARY KEY, received_ns INTEGER NOT 
 """
 
 # The schema a new file gets: the result of every migration below.
-CREATE = SPANS_TABLE.format(name="spans", added=SPANS_ADDED) + SPANS_INDEXES + SNS_INDEXES + UNJOINED_INDEX_22 + EB_INDEXES + S3_INDEXES + """
+CREATE = SPANS_TABLE.format(name="spans", added=SPANS_ADDED) + SPANS_INDEXES + SNS_INDEXES + UNJOINED_INDEX_22 + EB_INDEXES + S3_UPLOAD_INDEX + S3_RECEIVES + """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """ + """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -183,7 +207,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 """ + summary_table.CREATE + body_table.CREATE + PROBES_CREATE + account_tables.SQLITE_CREATE + f"""
 {account_tables.SQLITE_ADD_PROXY};
-""" + STEP_ROLLUP_CREATE + account_tables.SQLITE_OIDC
+""" + STEP_ROLLUP_CREATE + account_tables.SQLITE_OIDC + alerts_store.SQLITE_CREATE + dashboards_store.SQLITE_CREATE + account_tables.SQLITE_PASSKEYS + alerts_store.SQLITE_OUTBOX + aws_settings.SQLITE_CREATE + redrive_log.SQLITE_CREATE + triage_store.SQLITE_CREATE
 
 # Schema 1 was the first released (the CREATE of version 1 is in tests/server/test_migrations.py).
 # Schema 1 had no start_ns. Its rows came from contract v1 spans, stamped only when the response arrived,
@@ -252,6 +276,28 @@ CREATE TABLE IF NOT EXISTS schema_version (
 # Schema 24 (QV-511) adds the S3 upload indexes (S3_INDEXES). s3_upload spans are rows of spans (kind 's3_upload', no
 # mid); no file before it has any, so the first index starts empty. Receives since 3.5 carry the S3 fields, the key
 # only on queues whose body is captured, so the second is built from one scan of spans. It changes no span data.
+# Schema 25 (QV-563) adds s3_receives (S3_RECEIVES), built from the receives spans_receive_s3 finds (the key decoded
+# in Python, one pass over the S3 receives only), then drops spans_receive_s3, which nothing reads any more. It
+# changes no span data.
+# Schema 26 (QV-650) adds the alert tables (alerts_store.py: rules, channels, state, checks and leases), empty. It
+# changes no span data.
+# Schema 27 (QV-652) adds the dashboard tables (dashboards_store.py: dashboards and their widgets), empty. It changes
+# no span data.
+# Schema 28 (QV-665) adds the passkey tables (account_tables.py: passkeys, passkey_challenges), empty. It changes no
+# span data.
+# Schema 29 (QV-593) adds spans.seq, when the span reached this server (store.next_seq), for triage: a regression or
+# "ignore until N more" counts the failures that arrived after the resolve or ignore, on the server's clock, never
+# the reporting host's. Rows stored before it keep NULL: when they arrived is not known, so none of them ever counts
+# as a new failure (as on the hosted app). Adding a nullable column rewrites no row. No index: triage reads the seq
+# of spans it has already read by message.
+# Schema 30 (QV-674) adds alert_outbox (alerts_store.py: the changes a check is sending), empty. It changes no span
+# data.
+# Schema 31 (QV-589) adds server_settings (aws_settings.py: the AWS settings, one row per key), empty, so AWS reads
+# are off after the upgrade as before it. It changes no span data.
+# Schema 33 (QV-590) adds redrive_log (redrive_log.py: who asked to redrive which dead-letter queue, and how it went),
+# empty. It changes no span data.
+# Schema 34 (QV-813) adds cause_triage and cause_events (triage_store.py: who has a cause, whether it is resolved or
+# ignored, and its thread of notes), empty. It changes no span data.
 _REBUILD_SPANS = (statements(SPANS_TABLE.format(name="spans_new", added=""))
                   + [f"INSERT INTO spans_new ({SPANS_COLUMNS}) SELECT {SPANS_COLUMNS} FROM spans ORDER BY row",
                      "DROP TABLE spans",
@@ -317,6 +363,34 @@ def _to_14(conn: sqlite3.Connection) -> None:
         summary_table.refresh(conn, again)
 
 
+def _to_29(conn: sqlite3.Connection) -> None:
+    """Adds spans.seq, unless the file has it (as _to_16)."""
+    if "seq" not in {r[1] for r in conn.execute("PRAGMA table_info(spans)")}:
+        conn.execute("ALTER TABLE spans ADD COLUMN seq INTEGER")
+
+
+def _to_32(conn: sqlite3.Connection) -> None:
+    """Adds messages.current_key, unless the file has it (as _to_17), and fills it from each message's spans."""
+    if "current_key" not in {r[1] for r in conn.execute("PRAGMA table_info(messages)")}:
+        conn.execute("ALTER TABLE messages ADD COLUMN current_key TEXT NOT NULL DEFAULT ''")
+    summary_table.rebuild_current_keys(conn)
+
+
+def _to_25(conn: sqlite3.Connection) -> None:
+    for sql in statements(S3_RECEIVES):
+        conn.execute(sql)
+    # spans_receive_s3 is there at 24; a file whose recorded version was set back by hand may not have it
+    have = conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'spans_receive_s3'").fetchone()
+    by = "INDEXED BY spans_receive_s3 " if have else ""
+    cur = conn.execute(f"SELECT row, attributes FROM spans {by}WHERE kind = 'receive' AND {S3_KEY} IS NOT NULL")
+    while True:
+        part = cur.fetchmany(1000)
+        if not part:
+            break
+        conn.executemany(S3_RECEIVE_SQL, [v for v in (s3_receive(r, a) for r, a in part) if v is not None])
+    conn.execute("DROP INDEX IF EXISTS spans_receive_s3")
+
+
 MIGRATIONS = (
     Migration(2, "spans.start_ns", ("ALTER TABLE spans ADD COLUMN start_ns INTEGER",)),
     Migration(3, "spans call order", ("ALTER TABLE spans ADD COLUMN order_scope TEXT",
@@ -356,6 +430,16 @@ MIGRATIONS = (
     Migration(22, "RabbitMQ settle kinds in the unjoined settle index", tuple(statements(UNJOINED_INDEX_22))),
     Migration(23, "EventBridge PutEvents indexes", tuple(statements(EB_INDEXES))),
     Migration(24, "S3 upload indexes", tuple(statements(S3_INDEXES))),
+    Migration(25, "S3 receives by decoded object key", (), run=_to_25),
+    Migration(26, "alert rules, channels, state and checks", tuple(statements(alerts_store.SQLITE_CREATE))),
+    Migration(27, "dashboards and their widgets", tuple(statements(dashboards_store.SQLITE_CREATE))),
+    Migration(28, "passkeys and their challenges", tuple(statements(account_tables.SQLITE_PASSKEYS))),
+    Migration(29, "spans.seq: when each span reached the server", (), run=_to_29),
+    Migration(30, "alert outbox", tuple(statements(alerts_store.SQLITE_OUTBOX))),
+    Migration(31, "server settings (AWS reads)", tuple(statements(aws_settings.SQLITE_CREATE))),
+    Migration(32, "messages.current_key: purges by queue key", (), run=_to_32),
+    Migration(33, "redrive log", tuple(statements(redrive_log.SQLITE_CREATE))),
+    Migration(34, "triage of causes and their threads", tuple(statements(triage_store.SQLITE_CREATE))),
 )
 LATEST = MIGRATIONS[-1].version
 VERSION_TABLE_FROM = 6  # the first version with the schema_version table

@@ -5,14 +5,21 @@ is ``MEMBER``, so a page or file added later is never open by mistake):
 
 - ``OPEN``: ``/api/ready``, ``/api/health`` (which says only ``status`` and ``version`` to a request that isn't let
   in at ``MEMBER``), the sign-in page and its form, the first admin's setup form (``/setup``, first_admin.py),
-  which needs its one-time code instead, and single sign-on's two steps (``/login/oidc``, oidc.py).
+  which needs its one-time code instead, single sign-on's two steps (``/login/oidc``, oidc.py), GitHub's
+  (``/login/github``, github.py), and signing in with a passkey (``/login/passkey``, passkeys.py).
 - ``INGEST``: ``POST /v1/traces``.
 - ``METRICS``: ``GET /metrics``.
 - ``MEMBER``: the API and the web screen, message bodies included (an admin or a member, proposal section 2).
 - ``ADMIN``: managing people and ingest tokens: ``/api/users`` and ``/api/tokens/ingest`` (``API_ROUTES``,
   people_api.py), the People page (``/people``), and ``trailbeam users`` / ``trailbeam tokens`` (cli.py). A person's
-  own personal API tokens (``/api/me/tokens``) are ``MEMBER``, and need a person; so is the Tokens page
-  (``/tokens``), which shows the ingest tokens only to an admin.
+  own personal API tokens (``/api/me/tokens``) and passkeys (``/api/me/passkeys``) are ``MEMBER``, and need a
+  person (adding a passkey needs a browser session, and creating a token anything but a personal token,
+  people_api.py); so are the Tokens page (``/tokens``), which shows the ingest tokens only to an admin, and the
+  Account page (``/account``). Someone else's passkeys
+  (``/api/users/{id}/passkeys``) are ``ADMIN``. An invite or reset link is shown or emailed only for a browser
+  session too (QV-712, QV-755): for a personal token or the proxy, ``POST /api/users`` adds the person with no url
+  and no email, and ``/api/users/{id}/link`` is 403 ``needs_a_session``, since a link signs in and could add a
+  passkey.
 
 **Two modes, switched by the store, not by a setting.** ``State`` asks the store whether an admin exists at most
 every ``STATE_TTL_S`` (5 s), on every replica, so when the first admin is created every replica switches within
@@ -20,7 +27,8 @@ seconds and none needs a restart.
 
 - **No admin yet** (as in 0.3.0): with ``TRAILBEAM_TOKEN`` set, every level but ``OPEN`` needs it (as
   ``Authorization: Bearer`` or ``x-trailbeam-key``, or the login page's ``trailbeam_session`` cookie); without it,
-  everything is served. ``ADMIN`` is refused either way: there is nobody to be one.
+  everything is served. ``ADMIN`` is refused either way (403): there is nobody to be one. With the token set, it is
+  checked first, so a caller without it gets 401 and is not told why ADMIN would be refused.
 - **An admin exists:** ``MEMBER`` needs a person: a personal API token (``tbp_…``), the email a proxy in front
   of Trailbeam signed in (``--proxy-auth-header``, proxy_auth.py), or a session (``trailbeam_sid``, sessions.py),
   looked for in that order, of an admin or a member; ``ADMIN`` needs an admin. ``TRAILBEAM_TOKEN`` keeps working for
@@ -61,12 +69,17 @@ ROUTES: dict[tuple[str, str], str] = {
     ("POST", "/setup"): OPEN,
     ("GET", "/login/oidc"): OPEN,           # single sign-on (oidc.py): to the identity provider
     ("GET", "/login/oidc/callback"): OPEN,  # and back; its state and the browser's cookie are the credential
+    ("GET", "/login/github"): OPEN,           # sign in with GitHub (github.py), the same way
+    ("GET", "/login/github/callback"): OPEN,
+    ("POST", "/login/passkey/options"): OPEN,  # passkeys (passkeys.py): a challenge to sign
+    ("POST", "/login/passkey"): OPEN,          # and the signed answer, which is the credential
     ("POST", "/v1/traces"): INGEST,
     ("GET", "/metrics"): METRICS,
     ("GET", "/set-password"): OPEN,  # invite and reset links (people_api.py); the code in it is the credential
     ("POST", "/set-password"): OPEN,
     ("GET", "/people"): ADMIN,  # the People page; its data is /api/users, ADMIN too
     ("GET", "/tokens"): MEMBER,  # the Tokens page: /api/me/tokens for everyone, /api/tokens/ingest (ADMIN) for admins
+    ("GET", "/account"): MEMBER,  # the Account page: who you are and how you sign in (/api/me), and your passkeys
 }
 
 # The routes that manage people and tokens (people_api.py): (method, path template, level, handler name).
@@ -77,12 +90,18 @@ API_ROUTES: tuple[tuple[str, str, str, str], ...] = (
     ("PATCH", "/api/users/{id}", ADMIN, "change_user"),
     ("DELETE", "/api/users/{id}", ADMIN, "remove_user"),
     ("POST", "/api/users/{id}/link", ADMIN, "user_link"),
+    ("GET", "/api/users/{id}/passkeys", ADMIN, "list_user_passkeys"),
+    ("DELETE", "/api/users/{id}/passkeys", ADMIN, "remove_user_passkeys"),
     ("GET", "/api/tokens/ingest", ADMIN, "list_ingest_tokens"),
     ("POST", "/api/tokens/ingest", ADMIN, "create_ingest_token"),
     ("DELETE", "/api/tokens/ingest/{id}", ADMIN, "revoke_ingest_token"),
     ("GET", "/api/me/tokens", MEMBER, "list_my_tokens"),
     ("POST", "/api/me/tokens", MEMBER, "create_my_token"),
     ("DELETE", "/api/me/tokens/{id}", MEMBER, "revoke_my_token"),
+    ("GET", "/api/me/passkeys", MEMBER, "list_my_passkeys"),
+    ("POST", "/api/me/passkeys/options", MEMBER, "passkey_options"),
+    ("POST", "/api/me/passkeys", MEMBER, "add_my_passkey"),
+    ("DELETE", "/api/me/passkeys/{id}", MEMBER, "remove_my_passkey"),
 )
 _API_RX = tuple((m, re.compile("^" + re.escape(t).replace(re.escape("{id}"), "([1-9][0-9]{0,17})") + "$"), lvl, h)
                 for m, t, lvl, h in API_ROUTES)
@@ -208,7 +227,13 @@ SHARED_UI_GONE = ("this server has user accounts now: TRAILBEAM_TOKEN works only
 NEEDS_PERSON = "sign in, or send a personal API token (Authorization: Bearer tbp_...)"
 NEEDS_SHARED = "this server needs Authorization: Bearer <TRAILBEAM_TOKEN>"
 NEEDS_ADMIN = "this needs an admin"
-NO_ADMIN_YET = "this needs an admin, and this server has none yet: create one with trailbeam users create"
+NO_ADMIN_YET = ("this needs an admin, and this server has none yet: create one with trailbeam users create --accounts "
+                "--email <email> --role admin")
+# with users and roles off (the default), an admin made with users create is ignored, so say how to turn them on;
+# one may already exist (made with them on), so don't send the caller to make another (QV-791)
+ACCOUNTS_OFF = ("this needs an admin, and personal accounts are off on this server (a preview, off by default): to "
+                "use them, start the server with TRAILBEAM_ACCOUNTS=1; if it has no admin yet, create one with trailbeam "
+                "users create --accounts --email <email> --role admin")
 NEEDS_INGEST_KEY = ("this server needs an ingest token: x-trailbeam-key: <token> or Authorization: Bearer <token> "
                     "(an ingest token, tbi_..., or TRAILBEAM_TOKEN)")
 
@@ -296,15 +321,19 @@ class Access:
                 return Decision(True, Who("ingest_token"))
             return Decision(False, status=401, message=NEEDS_INGEST_KEY)
         if not self.state.admin_exists():
+            # with TRAILBEAM_TOKEN set, the token comes first, ADMIN too: a caller without it is told only that
+            # (401), not how the server is set up (QV-790)
+            who = NOBODY
+            if self.shared is not None:
+                if self._is_shared(cred):
+                    who = Who("shared_token")
+                elif self.shared.session_ok(headers.get("Cookie")):
+                    who = Who("shared_cookie")
+                else:
+                    return Decision(False, status=401, message=NEEDS_SHARED)
             if level == ADMIN:
-                return Decision(False, status=403, message=NO_ADMIN_YET)
-            if self.shared is None:
-                return Decision(True)
-            if self._is_shared(cred):
-                return Decision(True, Who("shared_token"))
-            if self.shared.session_ok(headers.get("Cookie")):
-                return Decision(True, Who("shared_cookie"))
-            return Decision(False, status=401, message=NEEDS_SHARED)
+                return Decision(False, who, 403, NO_ADMIN_YET if self.accounts is not None else ACCOUNTS_OFF)
+            return Decision(True, who)
         # an admin exists: people, and the shared token for /metrics only
         if level == METRICS and self._is_shared(cred):
             return Decision(True, Who("shared_token"))

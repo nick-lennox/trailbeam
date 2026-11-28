@@ -41,9 +41,11 @@ what the script writes.
 ## `alerts-parity.json`
 
 The alert rule cases both engines must agree on (QV-627): a dashboard rule's tone against its warn and crit limits,
-the changes between two checks (fired, changed, resolved, a rule gone), a cause rule at one check (the quiet period
-and its 5-minute slack, every check, mutes, a merge of error texts) and one quiet rule walked through a day of
-checks. It is written by `make-alerts-parity.py` from the open-source engine (`server/src/trailbeam/server/alerts.py`);
+the changes between two checks (fired, changed, resolved, a rule gone, a rule whose figure is missing for a while,
+given as each case's `present`: the rules that still exist; QV-660, an "every" rule firing again at a check with new
+messages; QV-659), a cause rule at one check (the quiet period and its 5-minute slack, every check, mutes, a merge of
+error texts), one quiet rule walked through a day of checks (`walk`) and one "every" rule walked through checks 5
+minutes apart (`everyWalk`). It is written by `make-alerts-parity.py` from the open-source engine (`server/src/trailbeam/server/alerts.py`);
 don't edit it by hand. Checked by `python/tests/server/test_alerts.py`, which also fails if the file is not what the
 script writes, and by the hosted app's `test/alerts-parity.test.ts` against its `lib/alerts/evaluate.ts`.
 `@trailbeam/ui` ships it as `@trailbeam/ui/fixtures/alerts-parity.json`, so there is one file and no copy.
@@ -86,3 +88,25 @@ hosted app's, `<origin>/app/<slug>/...`; self-hosted Trailbeam makes the same un
 every case for real to a local HTTP server and a fake SMTP server and fails if the file is not what the script writes,
 and by the hosted app's `test/alerts-delivery.test.ts` against its `lib/alerts/deliver.ts` and `channels.ts`.
 `@trailbeam/ui` ships it as `@trailbeam/ui/fixtures/alerts-delivery.json`.
+
+## `alerts-api.json`
+
+How an alert rule, a mute and a channel are checked, which both products must agree on (QV-642): accepted and
+refused "Alert me" rule forms (channels, when to send, quiet periods against the check interval), mutes and snoozes,
+and new channels (kind, name, tone, target), each with what is stored or the error text. It is written by
+`make-alerts-api.py` from the open-source code (`server/src/trailbeam/server/alerts_api.py`); don't edit it by hand.
+Checked by `python/tests/server/test_alerts_api.py`, which also fails if the file is not what the script writes. The
+hosted app's `checkForm` and `muteRule` (`lib/alerts/rules.ts`) and `addChannel` (`lib/alerts/channels.ts`) give the
+same results on every case; `@trailbeam/ui` does not ship this file yet.
+
+## `triage-parity.json`
+
+The triage rules' shared cases (QV-593): the state a stored triage row is in now (`triageOf`: an ignore until a time
+or until N more messages that has ended, a regression after a resolve, "resolved in a new version", late exports and
+spans with no arrival time), the failures after a resolve or ignore (`newSince`), which row a cause shows across the
+merge and split of error texts (`rowFor`, `sameCause`), the list's filters (`inFilter`, `filterOf`) and what a note may
+hold (`noteProblem`). It is written by `make-triage-parity.py` from the open-source rules
+(`server/src/trailbeam/server/triage.py`); don't edit it by hand. Checked by `python/tests/server/test_triage.py`, which
+also fails if the file is not what the script writes, by `ui/test/triage.test.ts` against `@trailbeam/ui/model`'s
+`triage.ts` and `arrivals.ts`, and by the hosted app's test. `@trailbeam/ui` ships it as
+`@trailbeam/ui/fixtures/triage-parity.json`.

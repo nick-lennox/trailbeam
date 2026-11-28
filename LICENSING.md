@@ -93,7 +93,8 @@ This section is a plain-language summary. The licence texts in each `LICENSE` fi
   tests that import the server to check what it makes of the library's spans (in `python/tests/` and `node/test/`),
   and `deploy/monitoring/seed.py`, which uses the server's test helpers.
   So are the fixture generators in `contract/fixtures/` that import the server to write the expected results
-  (`make-body-views.py`, `make-alerts-*.py`, `make-measures-parity.py`): a new generator that imports
+  (`make-body-views.py`, `make-alerts-*.py`, `make-measures-parity.py`, `make-aws-figures-parity.py`,
+  `make-triage-parity.py`): a new generator that imports
   `trailbeam.server` needs that line, or the check below fails. The fixtures they write stay Apache-2.0.
 - **New files** go in the folder whose licence they should have. A new library file must not import the server
   (`trailbeam.server`) or the UI (`@trailbeam/ui`), or any AGPL file. Tests that need the server go in

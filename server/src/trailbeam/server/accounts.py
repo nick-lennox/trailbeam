@@ -51,6 +51,10 @@ class BadSetupCode(AccountError):
     """The setup code is unknown, used, or out of date."""
 
 
+class PasskeyTaken(AccountError):
+    """A passkey that can't be added: saved already, or the person has the most they may have (409)."""
+
+
 class SsoRefused(AccountError):
     """A single sign-on that the rules refuse (oidc_sign_in); ``reason`` says which rule, the message says why."""
 
@@ -172,14 +176,18 @@ class Accounts:
     def users(self) -> list[dict]:
         return self._read(_USER_SELECT + " ORDER BY id")
 
-    def set_password(self, user_id: int, password_hash: str, now_ms: int, *, keep_session: Optional[str] = None) -> bool:
+    def set_password(self, user_id: int, password_hash: str, now_ms: int, *, keep_session: Optional[str] = None,
+                     remove_passkeys: bool = False) -> bool:
         """A new password hash. Ends the person's sessions, all but ``keep_session`` (the hash of the session
-        that changed it), in the same transaction. False: no such person. Also clears a sign-in lock."""
+        that changed it), in the same transaction; with ``remove_passkeys`` (a reset by an admin, QV-695) their
+        passkeys go too. False: no such person. Also clears a sign-in lock."""
         with self._write() as tx:
             if not tx.run("UPDATE users SET password_hash = ?, updated_at_ms = ?, failed_count = 0, "
                           "locked_until_ms = NULL WHERE id = ?", (password_hash, now_ms, user_id)):
                 return False
             tx.run("DELETE FROM sessions WHERE user_id = ? AND id_sha256 <> ?", (user_id, keep_session or ""))
+            if remove_passkeys:
+                tx.run("DELETE FROM passkeys WHERE user_id = ?", (user_id,))
         return True
 
     def rehash_password(self, user_id: int, old_hash: str, new_hash: str) -> bool:
@@ -367,6 +375,92 @@ class Accounts:
         return user, how
     # ---- invite and reset links ------------------------------------------------------------------------
 
+    # ---- passkeys (passkeys.py) -----------------------------------------------------------------------
+
+    def create_passkey_challenge(self, challenge_sha256: str, kind: str, user_id: Optional[int], now_ms: int,
+                                 expires_at_ms: int) -> None:
+        """Also deletes the challenges that ran out, so the table holds only those still in use."""
+        with self._write() as tx:
+            tx.run("DELETE FROM passkey_challenges WHERE expires_at_ms <= ?", (now_ms,))
+            tx.run("INSERT INTO passkey_challenges (challenge_sha256, kind, user_id, created_at_ms, expires_at_ms) "
+                   "VALUES (?, ?, ?, ?, ?)", (challenge_sha256, kind, user_id, now_ms, expires_at_ms))
+
+    def take_passkey_challenge(self, challenge_sha256: str, now_ms: int) -> Optional[dict]:
+        """The challenge (``kind``, ``user_id``), deleted in the same transaction so it works once; None if unknown,
+        used or out of date."""
+        with self._write() as tx:
+            row = tx.one("SELECT kind, user_id, expires_at_ms FROM passkey_challenges WHERE challenge_sha256 = ?",
+                         (challenge_sha256,))
+            if row is None or not tx.run("DELETE FROM passkey_challenges WHERE challenge_sha256 = ?",
+                                         (challenge_sha256,)):
+                return None
+        return row if row["expires_at_ms"] > now_ms else None
+
+    _PASSKEY_SELECT = ("SELECT id, user_id, credential_id, public_key, sign_count, name, transports, backed_up, "
+                       "created_at_ms, last_used_ms FROM passkeys")
+
+    def passkeys(self, user_id: int) -> list[dict]:
+        return self._read(self._PASSKEY_SELECT + " WHERE user_id = ? ORDER BY id", (user_id,))
+
+    def passkey_by_credential(self, credential_id: str) -> Optional[dict]:
+        """The passkey and its owner's ``disabled_at_ms``, or None."""
+        rows = self._read("SELECT p.id, p.user_id, p.credential_id, p.public_key, p.sign_count, u.disabled_at_ms "
+                          "FROM passkeys p JOIN users u ON u.id = p.user_id WHERE p.credential_id = ?",
+                          (credential_id,))
+        return rows[0] if rows else None
+
+    def add_passkey(self, user_id: int, credential_id: str, public_key: str, sign_count: int, name: str,
+                    transports: str, backed_up: bool, now_ms: int, max_per_person: int) -> int:
+        """Raises AccountError: no such person, ``max_per_person`` passkeys already, or the credential is
+        already saved (for anyone)."""
+        name = check_name(name)
+        with self._write() as tx:
+            if tx.one("SELECT id FROM users WHERE id = ?", (user_id,)) is None:
+                raise AccountError(f"no person with ID {user_id}")
+            n = tx.one("SELECT COUNT(*) AS n FROM passkeys WHERE user_id = ?", (user_id,))["n"]
+            if n >= max_per_person:
+                raise PasskeyTaken(f"you have {max_per_person} passkeys, the most one person can have: remove one "
+                                   "first")
+            if tx.one("SELECT id FROM passkeys WHERE credential_id = ?", (credential_id,)) is not None:
+                raise PasskeyTaken("this passkey is saved already")
+            return tx.insert_id("INSERT INTO passkeys (user_id, credential_id, public_key, sign_count, name, "
+                                "transports, backed_up, created_at_ms) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                                (user_id, credential_id, public_key, sign_count, name, transports,
+                                 1 if backed_up else 0, now_ms))
+
+    def passkey_used(self, passkey_id: int, sign_count: int, now_ms: int) -> bool:
+        """A sign-in with it checked out: its counter as the authenticator now says, the person's sign-in time,
+        and their failed-sign-in count started again (as sign_in_ok). False, and nothing changed: the counter is
+        no longer ahead of the saved one, because another sign-in with the same passkey saved its own meanwhile
+        (two replicas or threads at once, QV-696), or the passkey is gone. The caller checked the counter against
+        what it read before; this checks it again in the write, so a concurrent 10 can't overwrite an 11. A
+        passkey without a counter (always 0) passes only while the saved one is 0 too."""
+        with self._write() as tx:
+            row = tx.one("SELECT user_id FROM passkeys WHERE id = ?", (passkey_id,))
+            if row is None or not tx.run(
+                    "UPDATE passkeys SET sign_count = ?, last_used_ms = ? "
+                    "WHERE id = ? AND (sign_count < ? OR (? = 0 AND sign_count = 0))",
+                    (sign_count, now_ms, passkey_id, sign_count, sign_count)):
+                return False
+            tx.run("UPDATE users SET failed_count = 0, locked_until_ms = NULL, last_sign_in_ms = ? WHERE id = ?",
+                   (now_ms, row["user_id"]))
+            return True
+
+    def remove_passkey(self, passkey_id: int, user_id: int) -> bool:
+        """False: no such passkey of this person."""
+        with self._write() as tx:
+            return bool(tx.run("DELETE FROM passkeys WHERE id = ? AND user_id = ?", (passkey_id, user_id)))
+
+    def remove_passkeys(self, user_id: int) -> int:
+        """Every passkey of this person (an admin cleaning up an account, QV-695): how many there were."""
+        with self._write() as tx:
+            return tx.run("DELETE FROM passkeys WHERE user_id = ?", (user_id,))
+
+    def passkey_counts(self) -> dict[int, int]:
+        """How many passkeys each person has, for the People list; people with none are left out."""
+        return {int(r["user_id"]): int(r["n"]) for r in
+                self._read("SELECT user_id, COUNT(*) AS n FROM passkeys GROUP BY user_id")}
+
     def create_user_code(self, user_id: int, kind: str, code_sha256: str, now_ms: int, expires_at_ms: int) -> bool:
         """A person's invite or reset code. It replaces every earlier code of theirs, so only the newest link works.
         False: no such person."""
@@ -391,7 +485,9 @@ class Accounts:
 
     def use_user_code(self, code_sha256: str, password_hash: str, now_ms: int) -> int:
         """Use up an invite or reset code and set its person's password, in one transaction, so a code works once
-        even with several replicas. Ends the person's sessions and clears a sign-in lock. Their ID; raises
+        even with several replicas. Ends the person's sessions, removes their passkeys (a reset link is how an
+        account that someone else got into is taken back, and a passkey they added would still sign them in;
+        QV-695) and clears a sign-in lock. Their ID; raises
         BadSetupCode when the code is unknown, used, out of date, or its person is disabled."""
         with self._write() as tx:
             r = tx.one("SELECT c.user_id FROM setup_codes c JOIN users u ON u.id = c.user_id "
@@ -404,6 +500,7 @@ class Accounts:
             tx.run("UPDATE users SET password_hash = ?, updated_at_ms = ?, failed_count = 0, locked_until_ms = NULL "
                    "WHERE id = ?", (password_hash, now_ms, uid))
             tx.run("DELETE FROM sessions WHERE user_id = ?", (uid,))
+            tx.run("DELETE FROM passkeys WHERE user_id = ?", (uid,))
             tx.run("DELETE FROM setup_codes WHERE user_id = ? AND used_at_ms IS NULL", (uid,))
         return uid
 

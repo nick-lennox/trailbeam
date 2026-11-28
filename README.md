@@ -56,14 +56,22 @@ answers a narrower question: where did this one message go?
   empty receives and moves back from a dead-letter queue are not recorded
   ([what is not recorded](https://docs.trailbeam.app/concepts/what-is-recorded#what-is-not-recorded)).
 - **Purges.** A `PurgeQueue` call is recorded for the queue. A message whose last step ended before the
-  purge started reads "purged (observed: PurgeQueue at …)" and leaves Stuck. One whose last step ended
-  during the purge or within 60 s after it stays on Stuck, marked "possibly purged": SQS may or may not
+  purge started reads "purged (observed: PurgeQueue at …)" and leaves Issues. One whose last step ended
+  during the purge or within 60 s after it stays on Issues, marked "possibly purged": SQS may or may not
   have deleted it. A message that SQS drops when its retention period ends can't be seen, so it stays on
-  Stuck until Trailbeam's own retention removes it.
+  Issues until Trailbeam's own retention removes it.
 - **SNS fan-out.** A message that reached SQS through an SNS topic starts at its publish: the timeline
   shows "Published to topic …", the process that published, the other SQS messages the publish reached,
   and, with raw delivery off, the SNS delivery time. If the publisher runs no Trailbeam package, the
   envelope still says which topic it came through ("Arrived via SNS topic …").
+- **SNS delivered straight to Lambda.** A Lambda function subscribed to a topic, with no queue in between, is
+  joined too, when its handler is wrapped by the Python, Node.js or Java Lambda wrapper. Its timeline reads
+  publish, then each attempt SNS made through Lambda ("Delivered by SNS to the function, attempt 1"), then the
+  handler's outcome, in SNS's and Lambda's words: there is no queue, receive count or visibility timeout. Lambda
+  retries a failed attempt twice by default and then discards the event, so when the last attempt fails the
+  timeline says it was "probably dropped unless an on-failure destination is set" (Trailbeam does not read the
+  function's destinations or retry settings). Not covered: HTTP/S subscribers, FIFO topics (Lambda can't
+  subscribe to them), and the .NET and Go packages, which have no Lambda wrapper.
 - **EventBridge rules and S3 notifications.** A message that EventBridge or S3 sent has no send in your
   code. When its body is an EventBridge event or an S3 event notification, the timeline starts with an
   inferred step, "Arrived via an EventBridge rule: …" or "S3 ObjectCreated:Put in …", from the event's
@@ -102,6 +110,9 @@ answers a narrower question: where did this one message go?
   an always-on sampler, so your sampling never drops a message's history.
 - **Hands off your queues.** Trailbeam makes no SQS calls of its own and never calls `ReceiveMessage`,
   because a receive raises a message's receive count.
+- **Dashboards and alerts, a preview.** Lay out your own widgets, and send Slack, webhook or email alerts
+  when a cause of stuck messages gets new messages. Both are off by default ([Dashboards](#dashboards),
+  [Alerts](#alerts)).
 - **One container to run.** Trailbeam takes OTLP/HTTP, keeps spans in SQLite, and serves a JSON API
   and a web screen on one port.
 
@@ -359,6 +370,13 @@ time bucket and kind, for a histogram. Steps Trailbeam infers (a visibility time
 in it. The parameters and answer are in [`contract/openapi.yaml`](contract/openapi.yaml), operation
 `list-events`.
 
+The Event explorer's events, inferred ones included, are listed by `GET /api/timeline-events` over `since_s` or
+`from_ms`/`to_ms`: one per thing that happened to each message active in the window, newest first, made from the
+message's timeline. Besides the recorded steps (visibility changes included), that is an expired visibility timeout, a move to the dead-letter
+queue, the Lambda trigger's delete after a successful handler, and a Lambda invocation that never reported an
+outcome. `queue=` (keys or names, comma-separated) reads only those queues' messages. The hosted app makes its explorer's events by the same rules, and both are tested against the same
+recorded spans. Operation `list-timeline-events` in [`contract/openapi.yaml`](contract/openapi.yaml).
+
 ## Troubleshooting: no data arriving
 
 Set it up and see nothing? Run `trailbeam doctor` (0.4.0 or later; 0.3.0 stops with
@@ -375,6 +393,8 @@ one line each:
    never shows as a message or in any count;
 5. **Last real span**: when the newest span from your services was stored. If none was, it says whether spans
    arrived that are not Trailbeam's (the hooks are not installed) or broke the span contract.
+6. **AWS reads**: off unless an admin turned them on (Settings, AWS). When they are on, it checks that the server
+   has boto3 (`pip install "trailbeam[aws]"`) and finds AWS credentials.
 
 ```console norun="sample output: the hidden steps after it run trailbeam doctor and check these lines"
 $ trailbeam doctor
@@ -387,8 +407,9 @@ trailbeam doctor: server http://127.0.0.1:4318, ingest http://127.0.0.1:4318/v1/
   FAIL  Last real span: no span stored yet
         Likely cause: Trailbeam works (the test span went through), so your services are not sending to it: ...
         Fix: in each service, call trailbeam.boto.install() (Python), ... and set TRAILBEAM_OTLP_TRACES_ENDPOINT=...
+  ok    AWS reads: off: the server makes no AWS calls, and the queue pages show what spans show
 
-1 of 5 checks failed.
+1 of 6 checks failed.
 ```
 
 <!-- doc-test variant=start
@@ -401,7 +422,8 @@ ok    Ingest port accepts connections: 127.0.0.1:4318 accepts connections (http:
 ok    Token accepted: the API and ingest accept the token from OTEL_EXPORTER_OTLP_HEADERS
 ok    Test span stored and read back
 FAIL  Last real span: no span stored yet
-1 of 5 checks failed.
+ok    AWS reads: off: the server makes no AWS calls, and the queue pages show what spans show
+1 of 6 checks failed.
 -->
 
 Each failed check says the likely cause and the fix ([every failure](https://docs.trailbeam.app/reference/troubleshooting#no-data-arrives)). A check that needs an earlier one that failed is skipped.
@@ -489,8 +511,10 @@ TRAILBEAM_TOKEN=$DOC_TOKEN python3 python/smoke/team_check.py http://127.0.0.1:4
 - **Postgres starts with `max_locks_per_transaction = 256`** instead of the stock 64, so a larger read pool or a
   second server on the same database needs no Postgres restart ([lock table](#postgres-lock-table-max_locks_per_transaction)).
   Its port is not published: only the Trailbeam container connects.
-- **Settings** in `.env`: `TRAILBEAM_RETENTION` (default `7d`), `TRAILBEAM_STORE_BODIES` and the port. For
-  per-queue settings, mount a [configuration file](#configuration-file) in `docker-compose.yaml`.
+- **Settings** in `.env`: `TRAILBEAM_RETENTION` (default `7d`), `TRAILBEAM_STORE_BODIES`, the port,
+  [Dashboards](#dashboards) and [Alerts](#alerts) (`TRAILBEAM_DASHBOARDS`, `TRAILBEAM_ALERT_CHECK`), and the public
+  URL and mail server they use. For per-queue settings, mount a [configuration file](#configuration-file) in
+  `docker-compose.yaml`.
 - **Upgrading:** `git pull`, then `docker compose up -d --build --wait` ([Upgrades](#upgrades)). Compose builds
   the image from the checkout with the Postgres driver, so it runs the code you pulled. Releases from 0.4.0
   also publish that image as `ghcr.io/nick-lennox/trailbeam:<version>-postgres`, the Helm chart's default.
@@ -589,6 +613,7 @@ own store (SQLite or Postgres). Nothing changes until the first admin exists. Af
 |---|---|---|
 | Signing in with an email and password (`/login`) | the person, with their role | the web screen and the API |
 | [Single sign-on](#single-sign-on-openid-connect) through your identity provider | the person, with their role | the web screen and the API |
+| [Signing in with GitHub](#sign-in-with-github) | the person, with their role | the web screen and the API |
 | Personal API token, `tbp_` and 40 letters and digits, as `Authorization: Bearer` | its owner, with the owner's role | the API and `/metrics` (scripts, CI, Prometheus) |
 | Ingest token, `tbi_` and 40 letters and digits, as `x-trailbeam-key` or `Authorization: Bearer` | a service | `POST /v1/traces` only |
 | `TRAILBEAM_TOKEN`, if set | anyone who has it | `POST /v1/traces` and `/metrics` only |
@@ -670,7 +695,8 @@ trailbeam tokens revoke 3                            # --personal for a personal
 - **Removing someone who signs in with single sign-on doesn't keep them out.** At their next sign-in the provider
   lets them in again, as a new person with the default role (`trailbeam users remove` says so first). To keep them
   out, disable them instead.
-- Changing someone's role or password, or disabling or removing them, ends their sessions. Running servers see it
+- Changing someone's role or password, or disabling or removing them, ends their sessions (a new password also
+  removes their passkeys). Running servers see it
   within 20 seconds, a revoked token within 30 seconds, and a new admin or a first ingest token within 5 seconds.
 - The commands never create or upgrade a store: they refuse a file that doesn't exist, a store at an older or
   newer schema version (start the new server once first), and `--db :memory:`, which only the server can reach.
@@ -679,8 +705,9 @@ trailbeam tokens revoke 3                            # --personal for a personal
 **The People page** (`/people`, linked in the header for admins; members get "Not allowed") lists everyone who can
 sign in, with their role, status (active, invited, locked for now, or disabled) and last sign-in. From it an admin:
 
-- **adds a person**: an email, a name (the part before `@` if left out) and a role. The page then shows their
-  one-time invite link, once, to copy and send them privately;
+- **adds a person**: an email, a name (the part before `@` if left out) and a role. With a mail server set up
+  (below), the server emails them their one-time invite link. Without one, or if sending fails, the page shows the
+  link, once, to copy and send them privately;
 - **changes a role** between admin and member, or **disables** and **enables** someone;
 - makes a **new invite link** for someone who hasn't used theirs, or a **password reset link** for someone who has a
   password (for example when they are locked out after too many wrong passwords);
@@ -688,6 +715,26 @@ sign in, with their role, status (active, invited, locked for now, or disabled) 
 
 The controls that would leave no admin who can sign in (making the last one a member, disabling or removing them)
 are off, and the server refuses them anyway.
+
+**Invites by email.** Point the server at your mail server and the People page emails invite and password reset
+links instead of showing them. Without these settings nothing is sent, and the page shows each link as before.
+
+```sh norun="needs a mail server; test_invite_email.py sends through a test SMTP server"
+TRAILBEAM_SMTP_HOST=smtp.example.com
+TRAILBEAM_SMTP_FROM="Trailbeam <trailbeam@example.com>"
+TRAILBEAM_SMTP_PORT=587                        # default: 587, or 465 with ssl, 25 with none
+TRAILBEAM_SMTP_TLS=starttls                    # starttls, ssl, or none for a relay on a trusted network
+TRAILBEAM_SMTP_USER=trailbeam                  # if the mail server needs a sign-in (not with none)
+TRAILBEAM_SMTP_PASSWORD_FILE=/run/secrets/smtp-password   # or the password in TRAILBEAM_SMTP_PASSWORD
+TRAILBEAM_PUBLIC_URL=https://trailbeam.example.com        # where the links in the emails point
+```
+
+- Set `TRAILBEAM_PUBLIC_URL` too. Links in emails start with it, else with the address the admin's browser used,
+  which may not be one the person can open.
+- A setting that doesn't make sense (no `TRAILBEAM_SMTP_FROM`, a user without a password, a sign-in with `none`)
+  stops the server at start with the reason.
+- If the mail server refuses an email, the person is still added, and the page shows why along with the link to
+  pass on yourself.
 
 **The Tokens page** (`/tokens`, linked in the header for anyone signed in) has two parts:
 
@@ -711,17 +758,23 @@ anyone signed in manages their own personal API tokens with `/api/me/tokens` (al
 ```sh norun="needs a server with an admin; test_people_api.py makes these requests against SQLite and Postgres"
 ADMIN="Authorization: Bearer tbp_..."   # an admin's personal API token
 curl -H "$ADMIN" -H 'Content-Type: application/json' -d '{"email": "cy@example.com", "role": "member"}' \
-  http://127.0.0.1:4318/api/users                       # the answer holds Cy's one-time invite link
+  http://127.0.0.1:4318/api/users                       # adds Cy, and emails the invite with a mail server
 curl -H "$ADMIN" -X PATCH -H 'Content-Type: application/json' -d '{"role": "admin"}' http://127.0.0.1:4318/api/users/3
-curl -H "$ADMIN" -X POST -H 'Content-Type: application/json' -d '{}' http://127.0.0.1:4318/api/users/3/link
+curl -H "$ADMIN" -X POST -H 'Content-Type: application/json' -d '{"send_email": true}' http://127.0.0.1:4318/api/users/3/link   # emails a new link (needs a mail server)
 curl -H "$ADMIN" -H 'Content-Type: application/json' -d '{"name": "orders-api prod"}' http://127.0.0.1:4318/api/tokens/ingest
 ```
 
 - Adding a person gives no password: the answer holds a one-time **invite link**
   (`/set-password#code=...`, 7 days) for them to choose one. `POST /api/users/{id}/link` makes a new one, or for
   someone who has a password a **reset link** (24 hours). Choosing a password from a link ends the person's other
-  sessions. Each new link replaces the last, and the store keeps only its hash. Trailbeam sends no email:
-  pass the link on privately, because until it is used it opens that person's account.
+  sessions and removes their passkeys. Each new link replaces the last, and the store keeps only its hash. Without a mail server, Trailbeam
+  sends no email: pass the link on privately, because until it is used it opens that person's account. With one,
+  both routes email the link to the person (send `"send_email": false` not to), and the answer's `email` says
+  whether it was sent; once it was, the answer leaves out the link's `url`.
+- **Only a browser sees a link.** Opening a link signs you in, and from there you could add a passkey, so a
+  personal API token or a sign-in through the proxy never gets the link's `url`: `POST /api/users` still adds
+  the person and emails the invite, and `POST /api/users/{id}/link` works only to email it (else `403`,
+  `needs_a_session`). Make the link on the People page to pass it on yourself.
 - Two roles, `admin` and `member`. The last admin who can sign in can't be made a member, disabled or removed
   (`409`).
 - The first ingest token of a server without `TRAILBEAM_TOKEN` needs `"close_open_ingest": true`, because it
@@ -821,6 +874,101 @@ asymmetric signatures (RS256, ES256 and the like) are accepted. The provider's s
 sign-in, so a provider that is down doesn't stop Trailbeam starting. Calls to the provider time out after
 10 seconds. The issuer must be `https`, except on `localhost`. SAML and SCIM (automatic user sync) are not
 supported.
+
+### Passkeys
+
+People can sign in with a passkey instead of a password: Face ID, Touch ID, Windows Hello, a phone or a security
+key. It is free and in this package, as an optional extra that brings the `webauthn` library, and it is on once the
+server has its public URL:
+
+```sh norun="starts a server that keeps running; python/tests/server/test_passkeys.py tests it"
+pip install "trailbeam[server,passkeys]"   # in Docker: docker build --build-arg TRAILBEAM_EXTRAS=server,passkeys .
+trailbeam --accounts --public-url https://trailbeam.example.com
+```
+
+- **Adding one.** Anyone signed in opens **Account** (their name at the top of the page) and chooses **Add a
+  passkey**; the browser asks for a fingerprint, face or PIN and makes it. The list there shows each passkey, when
+  it was added and last used, and whether it is synced (by a password manager or a cloud keychain); **Remove** takes
+  one off. The API is `/api/me/passkeys` ([reference](contract/openapi.yaml), tag Account).
+- **Signing in.** The sign-in page has **Sign in with a passkey**. No email is needed: the browser offers the
+  passkeys it has for this site. The password, single sign-on and passkeys all start the same 30-day session.
+- **Why the public URL.** A passkey belongs to one site, named by the host name of `--public-url`
+  (`TRAILBEAM_PUBLIC_URL`), and the browser signs which address it is on, which must be that URL. The request's
+  `Host` header can't stand in for it. Changing the public URL's host later makes the passkeys made before stop
+  working; people add new ones. Browsers offer passkeys only over HTTPS, and over plain HTTP only at `localhost`;
+  the server warns at start about an `http://` public URL elsewhere.
+- **Off** without the public URL or without the extra (the server says so once at start). The Account page then
+  still lists the passkeys saved before, and says that passkeys are off; they can't sign anyone in until they are
+  on again.
+- **What is checked.** Each passkey must check the person (user verification), so it can stand in for a password
+  on its own. A challenge works once, for 5 minutes, on any replica. An authenticator whose signature counter goes
+  back (a copied passkey) is refused. Failed passkey sign-ins count against the address's sign-in limit like wrong
+  passwords. Disabling a person stops their passkeys too; removing them removes their passkeys. Removing a passkey
+  doesn't end the sessions it started. Attestation isn't asked for, so any authenticator works. Each person can have
+  up to 20.
+- **Only in a browser.** Adding a passkey needs someone signed in in a browser. A personal API token, or a sign-in
+  through a proxy, gets `403`: otherwise a token made for CI, or a request the proxy let in, could leave behind a
+  passkey that keeps signing in after the token is revoked or the proxy link removed. Each passkey added is logged
+  at warning level with the client's address.
+- **Taking an account back.** A password reset link (the People page, or `POST /api/users/{id}/link`) removes the
+  person's passkeys when they choose the new password, along with ending their sessions; so does
+  `trailbeam users reset-password`. They add their passkeys again afterwards. The People list says how many passkeys
+  each person has; `GET /api/users/{id}/passkeys` lists them and `DELETE /api/users/{id}/passkeys` removes them all
+  without a reset (their sessions stay). Personal API tokens still survive a reset: revoke them on the Tokens page.
+
+### Sign in with GitHub
+
+People can also sign in with their GitHub account, on github.com or GitHub Enterprise Server. GitHub isn't an
+OpenID Connect provider for people, so this is GitHub's own OAuth sign-in, with settings of its own. It can be on
+alone, or beside single sign-on and passwords. It needs no extra package.
+
+```sh norun="starts a server that keeps running; python/tests/server/test_github.py tests it against a fake GitHub"
+trailbeam --accounts --public-url https://trailbeam.example.com \
+  --github-client-id Ov23liExampleId --github-client-secret-file /run/secrets/github-client-secret \
+  --github-allowed-orgs acme --github-admin-teams acme/platform
+```
+
+1. At GitHub, create an OAuth app (your organisation's **Settings**, **Developer settings**, **OAuth Apps**). Its
+   **Authorization callback URL** is `<public URL>/login/github/callback`, for example
+   `https://trailbeam.example.com/login/github/callback`. The server logs that URL at start.
+2. Give Trailbeam the app's client ID and secret, and `--public-url`. The callback URL is made from it, never from
+   the request's `Host` header.
+3. The sign-in page then shows **Sign in with GitHub**.
+
+Like single sign-on, it needs users and roles switched on (`--accounts`): without them the server refuses to start.
+
+| Setting | What it does |
+|---|---|
+| `--github-client-id`, `--github-client-secret-file` | the OAuth app; both are needed |
+| `--github-url https://github.example.com` | a GitHub Enterprise Server (default `https://github.com`) |
+| `--github-allowed-orgs acme,other` | only active members of these organisations may sign in |
+| `--github-admin-teams acme/platform` | people in any of these teams (`org/team-slug`) are admins |
+| `--github-member-teams acme/engineering` | people in any of these (and no admin team) are members |
+| `--github-default-role member` or `none` | everyone else allowed in: a member, or refused. Default `member`, or `none` when member teams are set |
+| `--github-link-email` | a GitHub account may sign in to an existing account here with the same email |
+| `--github-session-hours` | how long its sessions last (default 12, at most 720) |
+
+Every flag also has an environment variable: `TRAILBEAM_GITHUB_CLIENT_ID`, `TRAILBEAM_GITHUB_CLIENT_SECRET_FILE`
+(or the secret itself in `TRAILBEAM_GITHUB_CLIENT_SECRET`), `TRAILBEAM_GITHUB_URL`, `TRAILBEAM_GITHUB_ALLOWED_ORGS`,
+`TRAILBEAM_GITHUB_ADMIN_TEAMS`, `TRAILBEAM_GITHUB_MEMBER_TEAMS`, `TRAILBEAM_GITHUB_DEFAULT_ROLE`,
+`TRAILBEAM_GITHUB_LINK_EMAIL` and `TRAILBEAM_GITHUB_SESSION_HOURS`.
+
+- **Anyone can make a GitHub account**, so the server refuses to start with GitHub sign-in open to all of them: set
+  `--github-allowed-orgs` or `--github-member-teams`. To let any GitHub account with a verified email in as a
+  member, say so with `--github-default-role member`.
+- **Organisations and teams** need the `read:org` scope, which Trailbeam asks for only when they are set. If your
+  organisation restricts OAuth app access, an owner must approve the app first (the organisation's **Settings**,
+  **Third-party access**); until then its members are refused with a message saying so.
+- **With teams set, GitHub decides, at sign-in**, as groups do for single sign-on: the role is set again each time,
+  and the last admin who can sign in stays an admin.
+- **The first admin** can come from GitHub: while the server has no admin, only someone in an admin team gets in.
+- An account is the GitHub user ID, not the login or the email, so renaming an account at GitHub keeps it the same
+  person here. The email is the account's **primary email, which must be verified** at GitHub. An email that
+  already has an account here is refused unless `--github-link-email` is on.
+- The access token GitHub gives is used during the sign-in only, and isn't kept. Disabling someone at GitHub, or
+  taking them out of a team, takes effect at their next sign-in: disable them here too to cut them off at once.
+- The sign-in uses the same protections as single sign-on: a state that works once for 10 minutes, a browser
+  cookie (`trailbeam_github`) that must match, and PKCE.
 
 ### Behind a proxy (`--trusted-proxy`)
 
@@ -927,7 +1075,7 @@ networks:
       config: [{subnet: 172.30.0.0/24}]
 ```
 
-Then create the first admin (`trailbeam users create --email you@example.com --role admin`, add `--proxy` to sign
+Then create the first admin (`trailbeam users create --accounts --email you@example.com --role admin`, add `--proxy` to sign
 in only through oauth2-proxy), and everyone else is a member the first time they open Trailbeam. Don't use
 oauth2-proxy's `skip_auth_routes` setting for Trailbeam's pages; if you route anything past it with that setting,
 keep `skip_auth_strip_headers` on (the default), so a client can't send its own `X-Forwarded-Email` there.
@@ -938,6 +1086,213 @@ Access as `Cf-Access-Authenticated-User-Email`, Google IAP as `X-Goog-Authentica
 Access has no fixed address, so use the shared secret there, added with a Cloudflare rule or a proxy in between.
 Checking these proxies' **signed** tokens (safer than a plain header) comes with the OIDC support, as part of the
 optional `sso` extra.
+
+### AWS reads
+
+Trailbeam can also read what AWS knows about your queues: how many messages are waiting and the oldest message's
+age (CloudWatch), the queue's own settings (visibility timeout, retention, the dead-letter queue and its maximum
+receive count) and its Lambda triggers. The Overview, the queue page and the dashboards then show these next to what
+the spans show. It is off by default: until an admin turns it on, the server makes no AWS calls and the queue page
+says what Trailbeam can't see there.
+
+To turn it on, open **Settings** (admins only, or anyone while the server has no accounts), switch on AWS reads,
+and name the queues to read, one per line: exact names such as `orders`, or patterns such as `payments-*`. A queue
+not named is not read. The same settings are at `GET` and `PATCH /api/settings/aws`.
+
+Only these settings decide where the server reads. A queue's name, account and region come from its spans and from
+the page's address, and anyone who can send spans or open a page chooses those. So a queue is read only when:
+
+- the store has spans for it, and its name is a valid SQS queue name that the list names;
+- it is in the **AWS account ID** set here. Left empty, that is the account of the server's credentials, which
+  Trailbeam asks AWS once with `sts:GetCallerIdentity` (it needs no permission and
+  [can't be denied](https://docs.aws.amazon.com/STS/latest/APIReference/API_GetCallerIdentity.html));
+- it is in the **Region** set here (left empty, boto3's default region) or one of the **Other regions**.
+
+Trailbeam builds each queue's URL from that account, region and name, and never sends AWS a URL taken from spans.
+For an SQS emulator such as ElasticMQ, set the account ID to the one in its queue URLs (`000000000000`).
+
+CloudWatch's SQS metrics name a queue only by its name, in the account that asks. So when the account ID set here is
+not the credentials' own (a queue policy lets them read another account's queues), Trailbeam shows those queues'
+SQS settings and counts but no CloudWatch figures (depth history, age of the oldest message, the dead-letter
+queue's depth), and says why: CloudWatch would answer with a same-named queue in the credentials' account. To
+know which account the credentials are in, Trailbeam asks `sts:GetCallerIdentity` here too.
+
+The server uses boto3's usual credentials: environment variables, a profile, or the instance or task role. It
+never stores them. They need these three read-only permissions, and apart from `sts:GetCallerIdentity`,
+Trailbeam makes no other AWS call for reads ([redrive](#redrive), which you turn on separately, needs a few more):
+
+- `sqs:GetQueueAttributes`
+- `cloudwatch:GetMetricData`
+- `lambda:ListEventSourceMappings`
+
+Name your queues in the policy's `Resource` rather than `*`, and don't run the server with a role that can do
+more. The checks above are Trailbeam's, and the policy is AWS's: if the server has a bug, or someone gets around
+its settings, the credentials still can't read any other queue's settings, its dead-letter queue or its Lambda
+triggers. Only `sqs:GetQueueAttributes` takes a queue ARN. `cloudwatch:GetMetricData` reads classic metrics only
+with `"Resource": "*"`, and `lambda:ListEventSourceMappings` has no resource type at all
+([CloudWatch](https://docs.aws.amazon.com/service-authorization/latest/reference/list_amazoncloudwatch.html),
+[Lambda](https://docs.aws.amazon.com/service-authorization/latest/reference/list_awslambda.html)). Both read only
+in the credentials' own account:
+
+```json norun="an IAM policy, not a command"
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": "sqs:GetQueueAttributes",
+      "Resource": [
+        "arn:aws:sqs:eu-west-1:123456789012:orders",
+        "arn:aws:sqs:eu-west-1:123456789012:orders-dlq",
+        "arn:aws:sqs:eu-west-1:123456789012:payments-*"
+      ]
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["cloudwatch:GetMetricData", "lambda:ListEventSourceMappings"],
+      "Resource": "*"
+    }
+  ]
+}
+```
+
+Include the dead-letter queues: Trailbeam reads their depth too.
+
+**What it costs.** SQS requests (`GetQueueAttributes`) and Lambda's `ListEventSourceMappings` cost little or nothing.
+CloudWatch's `GetMetricData` is billed for every metric it reads, not for every call, and is never in the free tier
+([CloudWatch pricing](https://aws.amazon.com/cloudwatch/pricing/)). Trailbeam keeps each CloudWatch read for a
+minute (its SQS metrics change once a minute), and everyone who asks for the same figures in that minute gets the
+kept read. What it reads:
+
+- **The Overview**, while a tab shows it: 3 metrics a minute for each queue on it (the age of the oldest message,
+  messages sent and deleted), and 1 more for its dead-letter queue's depth. The depth and messages in flight are
+  SQS's own counts. All the page's queues in a region are read together, and a hidden tab reads nothing.
+- **A queue's page**: 5 metrics, and 1 for the dead-letter queue, each minute it is open and each time its range
+  changes.
+- **Dashboards and alerts** read the metrics their measures use.
+
+So an Overview of 200 queues, each with a dead-letter queue, open all day reads about 800 metrics a minute, or
+1.15 million a day. At $0.01 per 1,000 metrics, the price we have seen quoted for most regions (check the pricing
+page for yours), that is about $11.50 a day. Ten people watching the same Overview cost the same as one.
+
+Each person may have at most 3,000 metrics a minute read that Trailbeam had not kept. Everyone using the shared
+token, or no token on a server without one, counts as one person. Past that, a page says CloudWatch was not read
+this time and shows the rest, so nobody can run up the bill by asking for range after range. The server's own
+reads for the alert check don't count.
+
+**Installing.** AWS reads need boto3, an optional extra:
+
+```sh norun="starts a server that keeps running; python/tests/server/test_aws_settings.py tests the settings"
+pip install "trailbeam[server,aws]"
+trailbeam
+```
+
+The Docker image always includes boto3, whatever `TRAILBEAM_EXTRAS` you build with. The client library already
+brings botocore, so boto3 adds 3.4 MB to a 312 MB image (316 MB in all, measured with Python 3.12), and an image with AWS
+reads off never imports it. With pip, the extra adds boto3 and s3transfer, about 2 MB, for the same reason.
+
+`trailbeam doctor` has an "AWS reads" line that says whether they are on, and when they are, whether boto3 is
+installed and credentials were found. For an SQS emulator, set `AWS_ENDPOINT_URL_SQS` where the server runs.
+
+### Redrive
+
+With AWS reads on, Trailbeam can also redrive a dead-letter queue: move every message in it back to the queue it
+came from, with SQS's own message move task (`StartMessageMoveTask`). It is the one thing Trailbeam does that changes
+a queue, so it is off until an admin names, in **Settings** under AWS, the dead-letter queues it may redrive (exact
+names such as `orders-dlq`, or patterns such as `*-dlq`). Then admins get **Redrive whole DLQ** on Issues, for the
+dead-letter queues they tick, and on the page of a message in a dead-letter queue. Members see the log but can't
+redrive.
+
+Pressing it shows how many messages the queue holds and asks to confirm. SQS moves the whole queue, oldest first,
+not only the messages you picked, and each message moved gets a new message ID. A move already running is not
+started twice. Every request is kept in the redrive log on Issues, with who asked and when, and the log follows the
+move: SQS can report a move finished before it has moved everything, so it says Done only once the dead-letter
+queue is seen empty a minute later. A running move can be cancelled there; SQS can keep moving for a while after.
+The log is in the server's database (SQLite or Postgres) and is never deleted by retention. The same is at
+`GET /api/redrive` and the `POST /api/redrive/...` routes.
+
+Redrive uses the same credentials as the reads. Trailbeam calls `sqs:StartMessageMoveTask`,
+`sqs:ListMessageMoveTasks` and `sqs:CancelMessageMoveTask`, and SQS's move then receives, sends and deletes with
+those credentials, so they need, on each dead-letter queue to redrive:
+
+- `sqs:StartMessageMoveTask`, `sqs:ListMessageMoveTasks`, `sqs:CancelMessageMoveTask`
+- `sqs:ReceiveMessage`, `sqs:DeleteMessage`, `sqs:GetQueueAttributes`
+
+and on the queues its messages go back to, `sqs:SendMessage`. Queues encrypted with a customer managed KMS key also
+need `kms:Decrypt` and `kms:GenerateDataKey` on the key. When AWS refuses a move, the button says which permission
+it named.
+
+A redrive goes only where the reads may go: the **AWS account ID** set in Settings (or, left empty, the account of
+the server's credentials) and the **Region** or one of the **Other regions**. A dead-letter queue whose spans name
+another account or region is not redriven, and Trailbeam builds the queue's ARN from those settings, never from
+spans. As for reads, name the dead-letter queues in the policy's `Resource` rather than `*`.
+
+### Dashboards
+
+Dashboards are pages of widgets you lay out yourself: numbers, time series, heatmaps, distributions, gauges,
+top lists, event lists, a queue table, a status grid, a queue flow and notes, drawn from the spans the server
+holds. A widget can have a rule (a warning and a critical limit); with [alerts](#alerts) on, the alert check sends
+a change in its state to your channels. Dashboards are a preview in 0.5 and off by default.
+
+Turn them on with `TRAILBEAM_DASHBOARDS=1` where the server runs (`1`, `true`, `yes` or `on`). In the team install,
+set it in `.env`; in the Helm chart, add it to `extraEnv`. Restart the server, and **Dashboards** is in the sidebar.
+While it is off, `/dashboards` says how to turn it on and every `/api/dashboards` route answers `404`.
+
+- Any member can make, change, star, copy and delete a dashboard, or import one as JSON. A locked dashboard
+  can't be changed until whoever locked it, or an admin, unlocks it.
+- Queue measures (depth, age of the oldest message, headroom) come from AWS. Without [AWS reads](#aws-reads), those
+  widgets say the server does not read them.
+- A widget reads at most the last 30 days, and the events of at most 2,000 messages, the most recent. A
+  dashboard holds up to 50 widgets.
+- Dashboards are kept in the store, so they outlive a restart and every replica on one Postgres shows the same ones.
+
+The API is the Dashboards tag of [`contract/openapi.yaml`](contract/openapi.yaml).
+
+### Alerts
+
+Alerts send a message to Slack, a webhook or email when a cause of stuck messages gets new messages, and, with
+[dashboards](#dashboards) on, when a widget's rule changes state. Alerts are a preview in 0.5 and off by default.
+
+Turn them on with `TRAILBEAM_ALERT_CHECK` where the server runs: a number of minutes from 1 to 1440, or `on` for
+every 5. In the team install, set it in `.env`; in the Helm chart, add it to `extraEnv`. Restart the server, and
+**Alerts** is in the sidebar and each cause on **Issues** has **Alert me**. A value the server can't read stops it at
+start with the reason.
+
+```sh norun="starts a server that keeps running; test_alerts_api.py tests the settings"
+TRAILBEAM_ALERT_CHECK=5 \
+TRAILBEAM_PUBLIC_URL=https://trailbeam.example.com \
+trailbeam
+```
+
+1. Add a channel on the **Alerts** page. Only an admin can add, test or remove one (anyone, before accounts
+   exist).
+   - Slack: an incoming webhook URL, `https://hooks.slack.com/services/...`.
+   - Webhook: an `https` URL on a public host. Each `POST` is JSON, signed in `x-trailbeam-signature`
+     (`sha256=` and the hex HMAC-SHA256 of `<x-trailbeam-timestamp>.<body>`, keyed with the secret shown once when
+     you add the channel).
+   - Email: up to 10 addresses. Needs the mail server in the table below.
+2. Press **Send test** on the channel. The page shows whether the channel took it.
+3. On **Issues**, press **Alert me** on a cause, pick the channels, and pick when to send: at every check that
+   finds new messages, or once, then again only after a quiet period. Any member can make, mute and delete rules.
+
+The check runs inside the server, one at a time. Replicas on one Postgres share rules and channels, and a lease
+keeps two of them from checking at once. `/api/health` reports it under `alert_check`: `ok`, `late`, `stuck` or
+`failing`, with the reason.
+
+Set these too:
+
+| Setting | What it does |
+|---|---|
+| `TRAILBEAM_PUBLIC_URL` (`--public-url`) | Where people open Trailbeam. Links in scheduled alerts start with it. Without it they point to `http://localhost`, and the server logs a warning at start. |
+| `TRAILBEAM_SMTP_HOST`, `TRAILBEAM_SMTP_FROM` and the other `TRAILBEAM_SMTP_*` settings | The mail server for email channels, the same one invite emails use ([Invites by email](#accounts-ingest-tokens-and-personal-api-tokens)). Without it, an email channel's sends fail with "No mail server is set up for alert emails." |
+| `TRAILBEAM_ALERT_ALLOW_PRIVATE_WEBHOOKS=1` | Lets a webhook or Slack channel point at a private or local address, such as an internal Alertmanager or a service on the same Compose network. Plain `http` then goes only to private addresses. Cloud metadata addresses are refused even with it on. |
+
+- A channel that fails a send is marked on the **Alerts** page and not retried. The next change goes out at the
+  next check.
+- While a cause is ignored on **Issues**, its rule sends nothing. If the rule is still firing when the ignore ends,
+  one "Back from ignored" alert goes out. When a resolved cause fails again, one "Regressed" alert goes out.
+
+The API is the Alerts tag of [`contract/openapi.yaml`](contract/openapi.yaml).
 
 ### Configuration file
 
@@ -1366,6 +1721,9 @@ can't run on the upgraded database either: to go back, restore a backup taken be
 checks the version when it starts. So when a release changes the Postgres schema, stop every replica before you
 start the new version, unless that release's notes say a rolling upgrade is safe ([CHANGELOG](CHANGELOG.md)
 says which releases change it). An older replica still running would store spans the new schema doesn't index.
+0.5.0 upgrades a 0.4.0 database from Postgres schema 6 to 23: stop every 0.4.0 replica first. With the Helm
+chart, upgrade with `--set strategy.type=Recreate`: its default rolling update runs old and new pods together,
+and the spans the old pods store then never reach the queue pages, flows and `/api/events` (QV-720).
 0.4.0 upgrades a 0.3.0 (or 0.2.0) database to Postgres schema 6: stop every older replica first. Schema 5
 partitions the two lookup tables, one day at a time: 8 s for a database of 1M spans on our test machine, and
 about as long again per further million (an estimate). The first retention pass after it then seals the older
@@ -1723,10 +2081,12 @@ message, list and tenant count reads the same as before
   Once it has, **0.4.0 and 0.3.0 can't open it again**: they stop at start with `the database is at schema
   version 16, written by a newer Trailbeam ... Refusing to start, so nothing is lost`. To go back, restore the
   backup you took first.
-- **Postgres.** Stop every replica before you start the new version. It moves the database to schema 10 (from
-  0.3.0's 4, about 8 s per 1M spans, see the [changelog](CHANGELOG.md)). Once it has, 0.4.0 and 0.3.0 stop at
-  start with `the database is at Postgres schema version 10, written by a newer Trailbeam ... Refusing to
-  start, so nothing is lost`. To go back, restore the backup you took first.
+- **Postgres.** Stop every replica before you start the new version. A 0.4.0 replica left running keeps storing
+  spans that never reach the queue pages, flows and `/api/events`, and nothing adds them later (QV-720). With the
+  Helm chart, upgrade with `--set strategy.type=Recreate` ([Upgrades](#upgrades)). The new version moves the
+  database to schema 23 (from 0.4.0's 6, or 0.3.0's 4, see the [changelog](CHANGELOG.md)). Once it has, 0.4.0
+  and 0.3.0 stop at start with `the database is at Postgres schema version 23, written by a newer Trailbeam ...
+  Refusing to start, so nothing is lost`. To go back, restore the backup you took first.
 - **Accounts stay off** unless every replica runs with `--accounts` (`TRAILBEAM_ACCOUNTS=1`), a preview in this
   release, and then until you create the first admin. Upgrade every replica first: a replica still on 0.4.0
   or 0.3.0 keeps letting `TRAILBEAM_TOKEN` into the web screen and the API after the others have switched.
@@ -1770,7 +2130,7 @@ longer overloads, send through a Collector with a sending queue ([`collector/`](
 The list endpoints (`/api/messages`, `/api/duplicates`, `/api/stuck`) return at most `limit` messages
 (default 100, at most 1,000) and a `next_cursor`: pass it back as `cursor` for the next page, `null`
 on the last one. `from_ms`/`to_ms` (milliseconds since the epoch, both included) keep messages last
-seen in that range (Stuck: `from_ms`, first seen). Lists read a per-message summary the server keeps
+seen in that range (`/api/stuck`: `from_ms`, first seen). Lists read a per-message summary the server keeps
 up to date as spans arrive, so a page costs about the same however much history is stored.
 
 ### Metrics: `GET /metrics`
@@ -1796,14 +2156,14 @@ without one, anyone who can reach the port can read it. Labels never hold span d
 | `trailbeam_db_file_bytes{file}` | gauge | SQLite file (`main`) and write-ahead log (`wal`) size |
 | `trailbeam_db_last_row` | gauge | Highest span row ID (one index step, not a count) |
 | `trailbeam_build_info{version}`, `trailbeam_start_time_seconds` | gauge | Version and start time |
-| `trailbeam_stuck_messages` | gauge | Messages stuck now, as the Stuck page lists them (no final delete after `TRAILBEAM_STUCK_AFTER_S`), counted up to 1000 |
+| `trailbeam_stuck_messages` | gauge | Messages stuck now, as the Issues page counts them (no final delete after `TRAILBEAM_STUCK_AFTER_S`), counted up to 1000 |
 | `trailbeam_stuck_oldest_age_seconds` | gauge | How long ago the oldest stuck message was first seen; 0 when none is |
 | `trailbeam_dead_lettered_messages_recent` | gauge | Messages moved to a dead-letter queue in the last 15 minutes |
 | `trailbeam_stuck_after_seconds` | gauge | The stuck threshold, `TRAILBEAM_STUCK_AFTER_S` |
 
 The stuck and dead-letter gauges are read from the store (at most every 10 seconds), so every replica of one
 store serves the same value: take `max` across replicas, not `sum`. They have no queue or tenant label, which
-would make the number of series grow with your queues and customers; the Stuck page and the queue filter say which.
+would make the number of series grow with your queues and customers; the Issues page and its queue filter say which.
 
 There are no retention purge metrics yet: the server logs each purge pass that deletes spans, and any pass that fails.
 
@@ -1884,9 +2244,10 @@ What each has today:
 | Message bodies, opt-in per queue, with `body.*` search | yes, for queues in `TRAILBEAM_STORE_BODIES`; anyone who can reach the server can read them | yes, for queues an admin opts in; owners and admins only |
 | Lambda error text on the timeline, errors grouped by cause | yes | yes |
 | JSON API | yes | |
-| Event explorer: every recorded step in a range, filtered by queue, service, kind or message, with CSV export | yes | yes, with PDF export too |
+| Event explorer: every event in a range, inferred ones included (an expired visibility timeout, a move to the dead-letter queue), with filters, `body.*` search and CSV and PDF export | yes | yes |
 | Overview of flows between services and queues, dashboards | not yet | yes |
-| Queue settings, depth and Lambda triggers read from AWS, and redrive | | yes, with a read-only role you connect (redrive needs a second, separate role) |
+| Queue settings, depth and Lambda triggers read from AWS | yes, off by default: an admin names the queues in Settings, and the server reads with its own AWS credentials | yes, with a read-only role you connect |
+| Redrive | | yes, with a second, separate role |
 | Retention: global, per queue, or forever | yes | yes |
 | Accounts, sign-in and invitations | | yes |
 | Roles (owner, admin, member) | | yes |
@@ -1897,8 +2258,9 @@ What each has today:
 | Billing | | planned |
 | Backups | | planned |
 
-Open-source Trailbeam makes no AWS calls, so it reads nothing from AWS and cannot redrive. "Planned"
-means the hosted app does not have it yet.
+Open-source Trailbeam makes no AWS calls until an admin turns AWS reads on, and then only the three read-only
+calls `sqs:GetQueueAttributes`, `cloudwatch:GetMetricData` and `lambda:ListEventSourceMappings`. It cannot
+redrive. "Planned" means the hosted app does not have it yet.
 
 Both draw the same views from the same rules. The hosted app installs this repository's
 `@trailbeam/ui` as a normal dependency, and both are tested against the same recorded contract 3.2
@@ -1973,6 +2335,10 @@ Run each line from the repository root:
 (cd ui && npm ci && npm test && npm run build)   # the shared UI, built into the server package
 pytest demo/check/tests
 ```
+
+To run the server from a clone, build the web screen first and name both packages in one `pip install`
+(`pip install ./python ./server`): with `./server` alone, pip gets the client library `trailbeam` from PyPI, and
+0.4.0 there still carries its own copy of the server and an old web screen. `trailbeam start` warns about either.
 
 The Node.js tests that need an SQS emulator are skipped unless `TRAILBEAM_TEST_SQS_ENDPOINT` is set, for
 example to `http://localhost:9324`. [`.github/workflows/ci.yml`](.github/workflows/ci.yml) also runs

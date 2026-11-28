@@ -1,0 +1,214 @@
+"""SNS delivered straight to a Lambda function (contract revision 3.8, section 29), through the Store interface only:
+every backend keys the deliveries ``~aws.sns~<MessageId>``, joins them to the recorded publish as the message's send,
+pairs each attempt with its own outcome, and says when the function failed its last attempt. An SNS publish that also
+reached SQS queues keeps the SQS messages' timelines as they were (section 21)."""
+import sys
+from pathlib import Path
+
+import pytest
+
+from trailbeam.server import queries
+from trailbeam.server.otlp import decode
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
+from spans import SEC, T0, Consumer, to_proto  # noqa: E402
+
+LT = 900
+NOW = T0 + 3600 * SEC
+T0_MS = T0 // 1_000_000
+SNS_ID = "95df01b4-ee98-5cb9-9903-4c221d41eb5e"
+PID = "5f0c1b9e-2a33-4c1d-9d1e-6b1f3c2a4e10"
+KEY = "~aws.sns~" + SNS_ID
+
+P = Consumer("publisher", service="orders-api", scope="11111111-1111-4111-8111-111111111111")
+F = Consumer("2026/11/28/[$LATEST]0a1b2c", service="orders-fn", scope="22222222-2222-4222-8222-222222222222")
+C = Consumer()  # an SQS subscriber of the same topic (raw delivery off)
+
+
+def put(s, *spans):
+    d = decode(to_proto(list(spans)).SerializeToString(), "application/x-protobuf")
+    assert d.rejected == []
+    return s.insert(d.records)
+
+
+def types(t):
+    return [e["type"] for e in t["events"]]
+
+
+def codes(t):
+    return [n["code"] for n in t["notices"]]
+
+
+def listed(s, now=NOW):
+    """The message's list item (from its summary), which must say what its timeline says."""
+    [item] = [i for i in queries.recent(s, now, LT, 100) if i["message_id"] == KEY]
+    return item
+
+
+def attempt(n, inv, outcome, error_type=None, t=None, tick=None):
+    """Attempt ``n`` (1, 2, 3) of the function, one minute apart, with its outcome (None: no outcome)."""
+    t = T0 + (2 + 60 * (n - 1)) * SEC if t is None else t
+    tick = 10 * n if tick is None else tick
+    out = [F.sns_deliver(t, SNS_ID, inv, sns_ts_ms=T0_MS + 1000, publish_id=PID, order=(None, tick))]
+    if outcome is not None:
+        out.append(F.sns_outcome(t + SEC // 2, SNS_ID, outcome, inv, error_type=error_type, order=(tick + 1, tick + 1)))
+    return out
+
+
+def test_publish_delivery_and_outcome_are_one_message(new_store):
+    s = new_store()
+    put(s, P.publish(T0 + SEC, SNS_ID, publish_id=PID, start=T0, order=(1, 2)), *attempt(1, "req-1", "success"))
+    t = queries.message(s, KEY, NOW, LT)
+    assert t["message_id"] == KEY
+    assert types(t) == ["published", "received", "lambda_outcome"]
+    pub, rec, out = t["events"]
+    assert pub["sends_this_message"] is True and pub["joined_by"] == ["envelope_message_id", "publish_id"]
+    assert pub["reached"] == [{"queue": "orders-topic", "message_ids": [KEY]}]
+    assert "this publish is its send" in pub["reason"]
+    assert (rec["queue"], rec["receive_count"], rec["start_observed"]) == ("orders-topic", None, False)
+    assert rec["topic_arn"] == "arn:aws:sns:us-east-1:111122223333:orders-topic"
+    assert rec["subscription_arn"].startswith(rec["topic_arn"] + ":")
+    assert (out["outcome"], out["delivery"]) == ("success", 1)
+    assert t["state"] == "processed" and t["send_observed"] is True and t["deliveries"] == 1
+    assert codes(t) == []
+    # No delete is inferred: nothing is on a queue (section 29.3)
+    assert "deleted_by_lambda" not in types(t)
+    # 9a: the Lambda receive's start is not observed, so nothing orders the publish before it; the clocks order the
+    # publish before the outcome, and the function's own ticks the delivery before its outcome.
+    assert pub["group"] == rec["group"] != out["group"]
+    assert t["order"]["edges"] == [{"from": "e1", "to": "e3", "sources": ["clock"]},
+                                   {"from": "e2", "to": "e3", "sources": ["clock", "process_order"]}]
+    assert listed(s)["state"] == "processed"
+
+
+def test_three_failed_attempts_are_probably_dropped(new_store):
+    s = new_store()
+    put(s, P.publish(T0 + SEC, SNS_ID, publish_id=PID, start=T0),
+        *attempt(1, "req-1", "failed_exception", "RuntimeError"),
+        *attempt(2, "req-2", "failed_exception", "RuntimeError"),
+        *attempt(3, "req-3", "failed_exception", "RuntimeError"))
+    t = queries.message(s, KEY, NOW, LT)
+    assert t["state"] == "probably_dropped" and t["deliveries"] == 3
+    assert [e.get("delivery") for e in t["events"] if e["type"] == "lambda_outcome"] == [1, 2, 3]
+    assert [e["error_type"] for e in t["events"] if e["type"] == "lambda_outcome"] == ["RuntimeError"] * 3
+    [n] = [n for n in t["notices"] if n["code"] == "sns_probably_dropped"]
+    assert "on-failure destination or a dead-letter queue" in n["message"]
+    assert listed(s)["state"] == "probably_dropped"
+    assert queries.stuck(s, NOW, LT, 1, 100) == []  # on no queue: its state says it, not the Stuck list
+
+
+def test_one_failed_attempt_may_still_be_retried(new_store):
+    s = new_store()
+    put(s, *attempt(1, "req-1", "failed_exception", "ValueError"))
+    t = queries.message(s, KEY, NOW, LT)
+    assert t["state"] == "failed" and "sns_attempt_failed" in codes(t)
+    assert listed(s)["state"] == "failed"
+    put(s, *attempt(2, "req-2", "success"))
+    t = queries.message(s, KEY, NOW, LT)
+    assert t["state"] == "processed" and t["successful_deliveries"] == 1
+    assert not {"sns_attempt_failed", "sns_probably_dropped"} & set(codes(t))
+    assert listed(s)["state"] == "processed"
+
+
+def test_an_attempt_without_an_outcome_is_processing_then_failed(new_store):
+    s = new_store()
+    put(s, *attempt(1, "req-1", None))
+    soon = T0 + 10 * SEC
+    assert queries.message(s, KEY, soon, LT)["state"] == "processing" == listed(s, soon)["state"]
+    t = queries.message(s, KEY, NOW, LT)
+    assert t["state"] == "failed" == listed(s)["state"]
+    assert "lambda_invocation_ended_without_outcome" in types(t)
+
+
+def test_a_request_id_reused_on_a_retry_pairs_each_outcome_with_its_attempt(new_store):
+    """29.4 leaves open whether Lambda's retries keep the request ID: either way, each outcome is its attempt's."""
+    s = new_store()
+    put(s, *attempt(1, "req-1", "failed_exception", "RuntimeError"), *attempt(2, "req-1", None))
+    soon = T0 + 70 * SEC
+    t = queries.message(s, KEY, soon, LT)
+    assert t["state"] == "processing" == listed(s, soon)["state"]  # attempt 2 has no outcome yet
+    put(s, *attempt(2, "req-1", "success")[1:])
+    t = queries.message(s, KEY, NOW, LT)
+    assert t["state"] == "processed" == listed(s)["state"]
+    assert [e.get("delivery") for e in t["events"] if e["type"] == "lambda_outcome"] == [1, 2]
+
+
+def test_without_a_recorded_publish_sns_is_shown_as_the_origin(new_store):
+    s = new_store()
+    put(s, *attempt(1, "req-1", "success"))
+    t = queries.message(s, KEY, NOW, LT)
+    assert types(t) == ["arrived_via_sns", "received", "lambda_outcome"]
+    assert t["send_observed"] is False and "send_not_observed" in codes(t)
+    assert t["events"][0]["sns_timestamp_ms"] == T0_MS + 1000
+
+
+def test_an_sqs_message_with_the_same_id_is_another_message(new_store):
+    s = new_store()
+    put(s, *attempt(1, "req-1", "success"), C.receive(T0 + 5 * SEC, SNS_ID, "rh-x"))
+    assert types(queries.message(s, SNS_ID, NOW, LT)) == ["received"]
+    assert queries.message(s, KEY, NOW, LT)["deliveries"] == 1
+
+
+def sqs_fanout(s, with_lambda: bool):
+    spans = [P.publish(T0 + SEC, SNS_ID, publish_id=PID, start=T0),
+             C.sns_receive(T0 + 3 * SEC, "sqs-a", "rh-a", sns_id=SNS_ID, sns_ts_ms=T0_MS + 1000,
+                           sent_ms=T0_MS + 1040, start=T0 + 2 * SEC),
+             C.delete(T0 + 4 * SEC, "rh-a", mid="sqs-a", start=T0 + 4 * SEC - 1)]
+    if with_lambda:
+        spans += attempt(1, "req-1", "success")
+    put(s, *spans)
+
+
+def test_an_sns_to_sqs_timeline_is_unchanged_by_a_lambda_subscriber(new_store):
+    """Section 21 still holds: the publish is the topic's step for an SQS subscriber, and only its list of what it
+    reached grows by the function's delivery."""
+    plain, both = new_store(name="plain"), new_store(name="both")
+    sqs_fanout(plain, False)
+    sqs_fanout(both, True)
+    a, b = queries.message(plain, "sqs-a", NOW, LT), queries.message(both, "sqs-a", NOW, LT)
+    assert types(a) == ["published", "received", "deleted"] and a["state"] == "deleted"
+    assert "sends_this_message" not in a["events"][0] and "sends_this_message" not in b["events"][0]
+    assert b["events"][0]["reached"] == [{"queue": "orders", "message_ids": ["sqs-a"]},
+                                         {"queue": "orders-topic", "message_ids": [KEY]}]
+    a["events"][0].pop("reached")
+    b["events"][0].pop("reached")
+
+    def strip(t):  # the span IDs differ between the two stores' copies of the same spans
+        for e in t["events"]:
+            e.pop("span", None)
+        return t
+    assert strip(a) == strip(b)
+
+
+@pytest.mark.parametrize("change, reason", [
+    ({"faas.invocation_id": None}, "without faas_invocation_id"),
+    ({"messaging.system.name": "aws.sqs"}, "needs 'aws.sns'"),
+    ({"aws.sns.topic.arn": "arn:aws:sns:us-east-1:111122223333:other-topic"}, "naming its topic"),
+    ({"aws.sns.topic.arn": None}, "valid aws.sns.topic.arn"),
+    ({"messaging.message.id": None}, "without message_id"),
+    ({"messaging.operation.name": "ReceiveMessage"}, "unknown trailbeam.kind"),
+])
+def test_a_delivery_span_without_its_keys_is_rejected(change, reason):
+    sp = F.sns_deliver(T0, SNS_ID, "req-1")
+    for k, v in change.items():
+        if v is None:
+            sp.attrs.pop(k)
+        else:
+            sp.attrs[k] = v
+    d = decode(to_proto([sp]).SerializeToString(), "application/x-protobuf")
+    assert d.records == [] and len(d.rejected) == 1 and reason in d.rejected[0]
+
+
+@pytest.mark.parametrize("outcome", ["failed_reported", "failed_invalid_response", "nope"])
+def test_an_sns_outcome_has_no_batch_item_failures(outcome):
+    d = decode(to_proto([F.sns_outcome(T0, SNS_ID, outcome, "req-1")]).SerializeToString(), "application/x-protobuf")
+    assert d.records == [] and "not success or failed_exception" in d.rejected[0]
+
+
+def test_sqs_fields_on_a_delivery_are_not_read():
+    sp = F.sns_deliver(T0, SNS_ID, "req-1")
+    sp.attrs.update({"trailbeam.receive_count": 4, "trailbeam.receipt_handle.hmac": "ab" * 16,
+                     "trailbeam.receipt_handle.key_id": "b5e633f7", "aws.sqs.queue.url": "https://example"})
+    [r] = decode(to_proto([sp]).SerializeToString(), "application/x-protobuf").records
+    assert (r["kind"], r["message_id"], r["queue"]) == ("receive", KEY, "orders-topic")
+    assert (r["receive_count"], r["receipt_hmac"], r["key_id"], r["queue_url"]) == (None, None, None, None)

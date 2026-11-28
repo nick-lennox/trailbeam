@@ -3,7 +3,8 @@
 //
 // What it does with a batch is set by each record's body, {"case": ...} (SCENARIO-LAMBDA.md): it throws if
 // any record is `throw`, returns an invalid batchItemFailures if any is `invalid`, and otherwise lists the
-// `report` and `dlq` records as failures. On the dead-letter queue it succeeds.
+// `report` and `dlq` records as failures. On the dead-letter queue it succeeds. An SNS record (contract 3.8) carries
+// its case in `Sns.Message`: `sns-throw` throws, anything else returns.
 //
 // Its first act is one log line the poller reads (the "KIT_HANDLER" line): when the handler started, and
 // the request ID and function name the runtime gave it. The checker compares that start time with the
@@ -31,8 +32,12 @@ exports.handler = trailbeam.wrapHandler(async (event, context) => {
   console.log('KIT_HANDLER ' + JSON.stringify({
     started_unix_nano: String(started), request_id: context.awsRequestId,
     function_name: context.functionName, log_stream: process.env.AWS_LAMBDA_LOG_STREAM_NAME || null,
-    message_ids: records.map((r) => r.messageId),
+    message_ids: records.map((r) => (r.EventSource === 'aws:sns' ? r.Sns.MessageId : r.messageId)),
   }));
+  if (records.length && records[0].EventSource === 'aws:sns') {
+    if (JSON.parse(records[0].Sns.Message).case === 'sns-throw') throw new Error('conformance kit: the handler threw (case sns-throw)');
+    return undefined;
+  }
   if (records.length && records.every((r) => r.eventSourceARN.endsWith('-dlq'))) return { batchItemFailures: [] };
   const cases = records.map((r) => JSON.parse(r.body).case);
   if (cases.includes('throw')) throw new Error('conformance kit: the handler threw (case throw)');

@@ -216,6 +216,22 @@ def test_pool_sizes_are_postgres_only(tmp_path):
     assert not (tmp_path / "x.sqlite").exists()
 
 
+@pytest.mark.parametrize("name,value,want", [
+    ("TRAILBEAM_ALERT_CHECK", "2000", "TRAILBEAM_ALERT_CHECK must be between 1 and 1440 minutes, or off, not 2000"),
+    ("TRAILBEAM_ALERT_CHECK", "sometimes", "TRAILBEAM_ALERT_CHECK must be a number of minutes"),
+    ("TRAILBEAM_ALERT_ALLOW_PRIVATE_WEBHOOKS", "maybe", "TRAILBEAM_ALERT_ALLOW_PRIVATE_WEBHOOKS")])
+def test_bad_alert_setting_is_one_error_line(tmp_path, name, value, want):
+    """QV-825: a bad alert setting stops the start with one ERROR line and exit 2, before the store is opened."""
+    env = {k: v for k, v in os.environ.items() if not k.startswith("TRAILBEAM_")}
+    env[name] = value
+    r = subprocess.run([sys.executable, "-m", "trailbeam.server", "--db", str(tmp_path / "x.sqlite"), "--port", "0"],
+                       env=env, capture_output=True, text=True, timeout=30)
+    assert r.returncode == 2 and "Traceback" not in r.stderr
+    errors = [line for line in r.stderr.splitlines() if " ERROR " in line]
+    assert len(errors) == 1 and "trailbeam.server" in errors[0] and want in errors[0]
+    assert not (tmp_path / "x.sqlite").exists()
+
+
 def _taken_port():
     """A socket listening on a free 127.0.0.1 port, as another OTLP receiver would."""
     import socket

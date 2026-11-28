@@ -19,6 +19,7 @@ import contextlib
 import http.client
 import json
 import re
+import types
 import threading
 import sys
 from pathlib import Path
@@ -29,7 +30,7 @@ from openapi_spec_validator import validate as validate_openapi
 
 from openapi_contract import Contract, contract, pointer
 from spans import SEC, T0, Consumer, to_json, to_proto
-from trailbeam.server import auth as auth_mod, doctor, proxy_auth, server
+from trailbeam.server import auth as auth_mod, aws_api, doctor, proxy_auth, redrive_api, server, triage_api
 from trailbeam.server.backpressure import IngestGate
 from trailbeam.server.proxy import TrustedProxies, parse_networks
 from trailbeam.server.store import StoreUnavailable, WriterBusy
@@ -174,7 +175,7 @@ def test_every_x_example_request_answers_200_on_the_fixture(fixture_server, reco
     asked = 0
     for op in contract().ops:
         req = op.op.get("x-example-request")
-        if req and not _people_op(op):  # those need an admin: test_people_api.py asks them
+        if req and not _people_op(op) and not _off_op(op) and not _triage_op(op):  # people: test_people_api.py asks them
             status, _, body = request(fixture_server, op.method, req)
             assert status == 200, (req, body[:200])
             asked += 1
@@ -232,17 +233,35 @@ def _concrete(template):
     return re.sub(r"\{[^}]+\}", quote(MID, safe=""), template)
 
 
-PEOPLE_TAGS = {"People", "Tokens"}  # need an admin or a person: test_people_api.py, and _people_and_tokens below
+PEOPLE_TAGS = {"People", "Tokens", "Account"}  # need an admin or a person: test_people_api.py, and _people_and_tokens below
+SETTINGS_TAGS = {"Settings", "Redrive"}  # need an admin and a JSON body: test_aws_api.py, test_redrive_api.py, and _aws_settings and _redrive below
 
 
 def _people_op(op) -> bool:
     return bool(PEOPLE_TAGS & set(op.op.get("tags", [])))
 
 
+# take a cause from Stuck and a JSON body, which the fixture has neither of: test_triage_api.py, and _triage below
+TRIAGE_TAGS = {"Triage"}
+
+
+def _triage_op(op) -> bool:
+    return bool(TRIAGE_TAGS & set(op.op.get("tags", [])))
+
+
+# off unless a setting turns them on, so not served by these tests' servers: test_dashboards_api.py and
+# test_alerts_api.py ask them
+OFF_BY_DEFAULT_TAGS = {"Dashboards", "Alerts"}
+
+
+def _off_op(op) -> bool:
+    return bool(OFF_BY_DEFAULT_TAGS & set(op.op.get("tags", [])))
+
+
 def test_every_route_in_the_file_is_served(fixture_server):
     """Each operation, with the fixture's message for a path parameter, answers 200."""
     for op in contract().ops:
-        if _people_op(op):
+        if _people_op(op) or _off_op(op) or _triage_op(op) or (SETTINGS_TAGS & set(op.op.get("tags", [])) and op.method != "GET"):
             continue
         path = _concrete(op.template)
         if op.method == "GET":
@@ -256,13 +275,17 @@ def test_every_route_in_the_file_is_served(fixture_server):
 
 def _server_paths(app):
     """Candidate paths, from the server's own routes: ``app.routes``, every "/api/..." or "/v1/..." literal in
-    server.py (/api/ready and /api/health are matched there, before App.api), and each of those with one or
+    server.py and aws_api.py (/api/ready and /api/health are matched there, before App.api), and each of those with one or
     two more segments, a message ID or a word, as a handler that reads ``rest`` would take."""
     source = Path(server.__file__).read_text()
     firsts = set(app.routes) | {
         m.split("/")[2] for m in re.findall(r'"(/api/[a-z_]+)', source)}
     roots = {f"/api/{k}" for k in firsts} | set(re.findall(r'"(/v1/[a-z_/]+)"', source))
-    extra = [MID, "body", "search", "series", "x", "1", "ingest", "tokens", "link"]
+    # the mounted APIs that match their whole path in their own module (aws_api.PATH)
+    roots |= set(re.findall(r'"(/api/[a-z_/]+)"', Path(aws_api.__file__).read_text()))
+    roots |= set(re.findall(r'"(/api/[a-z_/]+)"', Path(redrive_api.__file__).read_text()))
+    roots |= {t.replace("/{id}", "") for _, t, _, _ in triage_api.ROUTES}
+    extra = [MID, "body", "search", "series", "now", "x", "1", "ingest", "tokens", "link", "passkeys", "options"]
     out = set(roots)
     for r in roots:
         for a in extra:
@@ -301,6 +324,8 @@ def test_every_route_the_server_serves_is_in_the_file(app, fixture_server):
     assert not missing, "served, but not in contract/openapi.yaml:\n" + "\n".join(missing)
     # the probe found the routes: one served path per operation at least
     for op in c.ops:
+        if _off_op(op) or _triage_op(op):  # a cause's and a note's routes need one that exists: _triage
+            continue
         assert any(op.regex.match(quote(s.split(" ", 1)[1], safe="/")) and s.startswith(op.method)
                    for s in served), op.key
 
@@ -373,7 +398,7 @@ def _ask(app, op, q):
 
 
 def _api_ops():
-    return [o for o in contract().ops if o.method == "GET"]
+    return [o for o in contract().ops if o.method == "GET" and not _off_op(o)]
 
 
 def _explore(app, op, ints):
@@ -606,6 +631,9 @@ def test_every_status_the_file_lists_is_answered_and_matches_it(db, record_api_r
         mp.setattr(db, "queue_keys", not_yet)
         request(base, "GET", "/api/flows")
         request(base, "GET", "/api/queues/orders/series")
+        request(base, "GET", "/api/queues/orders/now")
+        request(base, "GET", "/api/queues/now?keys=orders")
+        request(base, "GET", "/api/timeline-events?queue=orders")
 
     # 503: the writer is behind (backpressure.py)
     with pytest.MonkeyPatch.context() as mp, serve(server.App(db, ui_dir=None)) as base:
@@ -633,6 +661,9 @@ def test_every_status_the_file_lists_is_answered_and_matches_it(db, record_api_r
                                                   "Authorization": "Bearer wrong"})
 
     _people_and_tokens(db)  # it creates an admin, which changes what the token above opens; before the proxy block, which adds one too
+    _aws_settings(db)  # after the admin above, for its 403
+    _redrive(db)
+    _triage(db)
 
     # 403: signed in through a proxy (proxy_auth.py) as someone who may not be: last, as it adds an admin to the store
     proxied = server.App(db, ui_dir=None, trusted_proxies=TrustedProxies(parse_networks("127.0.0.1")),
@@ -647,9 +678,42 @@ def test_every_status_the_file_lists_is_answered_and_matches_it(db, record_api_r
 
     assert not record_api_responses.problems, "\n".join(record_api_responses.problems)
     answered = {(s.op.key, s.status) for s in record_api_responses.seen}
-    never = [f"{op.key} {status}" for op in ops for status in op.op["responses"]
+    never = [f"{op.key} {status}" for op in ops if not _off_op(op) for status in op.op["responses"]
              if (op.key, int(status)) not in answered]
     assert not never, "the file lists these statuses, the server never gave them:\n" + "\n".join(never)
+
+
+def _aws_settings(db):
+    """Every status of /api/settings/aws (aws_api.py): on a server without accounts, then a member's 403, a token's
+    401, and a 500 from a broken settings table. Needs an admin in the store (_people_and_tokens)."""
+    from trailbeam.server.accounts import Accounts
+    from trailbeam.server.tokens import Tokens
+
+    j = {"Content-Type": "application/json"}
+    path = "/api/settings/aws"
+    acc = Accounts(db)
+    member = acc.create_user("fay@example.com", "Fay", "member", "x", 1)
+    admin = acc.create_user("gus@example.com", "Gus", "admin", "x", 1)
+    t = Tokens(acc)
+    m = {"Authorization": "Bearer " + t.create_personal(member, "m")[1]}
+    a = {"Authorization": "Bearer " + t.create_personal(admin, "a")[1]}
+    with serve(server.App(db, ui_dir=None)) as base:
+        assert request(base, "GET", path, headers=a)[0] == 200
+        assert request(base, "PATCH", path, json.dumps({"enabled": True, "queues": ["orders"]}).encode(),
+                       {**j, **a})[0] == 200
+        assert request(base, "PATCH", path, json.dumps({"enabled": False}).encode(), {**j, **a})[0] == 200
+        assert request(base, "PATCH", path, json.dumps({"queues": ["not a queue"]}).encode(), {**j, **a})[0] == 400
+        assert request(base, "PATCH", path, b"enabled", {"Content-Type": "text/plain", **a})[0] == 415
+        assert request(base, "PATCH", path, None, {"Content-Length": "999999", **j, **a})[0] == 413
+        assert request(base, "GET", path, headers=m)[0] == 403
+        assert request(base, "PATCH", path, b"{}", {**j, **m})[0] == 403
+        assert request(base, "GET", path)[0] == 401
+        assert request(base, "PATCH", path, b"{}", j)[0] == 401
+    broken = server.App(db, ui_dir=None)
+    broken.aws.settings.table = types.SimpleNamespace(get=_raise, put=_raise)
+    with serve(broken) as base:
+        assert request(base, "GET", path, headers=a)[0] == 500
+        assert request(base, "PATCH", path, b"{}", {**j, **a})[0] == 500
 
 
 def _people_and_tokens(db):
@@ -702,10 +766,14 @@ def _people_and_tokens(db):
         assert r("POST", "/api/users", body({"email": "CY@example.com"}), {**j, **a})[0] == 409
         assert r("PATCH", f"/api/users/{admin}", body({"role": "member"}), {**j, **a})[0] == 409
         assert r("DELETE", f"/api/users/{admin}", None, a)[0] == 409
-        assert r("POST", f"/api/users/{cy}/link", b"{}", {**j, **a})[0] == 201
+        assert r("POST", f"/api/users/{cy}/link", b"{}", {**j, **a})[0] == 403  # a link needs a session (QV-712)
+        ab = {"Cookie": "trailbeam_sid=" + app.sessions.start(admin)[0]}
+        assert r("POST", f"/api/users/{cy}/link", b"{}", {**j, **ab})[0] == 201
         assert r("PATCH", f"/api/users/{cy}", body({"disabled": True}), {**j, **a})[0] == 200
-        assert r("POST", f"/api/users/{cy}/link", b"{}", {**j, **a})[0] == 409
+        assert r("POST", f"/api/users/{cy}/link", b"{}", {**j, **ab})[0] == 409
         assert r("DELETE", f"/api/users/{cy}", None, a)[0] == 200
+        assert r("GET", f"/api/users/{member}/passkeys", None, a)[0] == 200
+        assert r("DELETE", f"/api/users/{member}/passkeys", None, a)[0] == 200
         # ingest tokens
         assert r("GET", "/api/tokens/ingest", None, a)[0] == 200
         st, _, out = r("POST", "/api/tokens/ingest", body({"name": "orders"}), {**j, **a})
@@ -713,9 +781,26 @@ def _people_and_tokens(db):
         assert r("DELETE", f"/api/tokens/ingest/{json.loads(out)['token']['id']}", None, a)[0] == 200
         # your personal tokens
         assert r("GET", "/api/me/tokens", None, m)[0] == 200
-        st, _, out = r("POST", "/api/me/tokens", body({"name": "ci", "expires_in_days": 30}), {**j, **m})
+        assert r("POST", "/api/me/tokens", body({"name": "ci"}), {**j, **m})[0] == 403  # a token can't (QV-759)
+        mb = {"Cookie": "trailbeam_sid=" + app.sessions.start(member)[0]}
+        st, _, out = r("POST", "/api/me/tokens", body({"name": "ci", "expires_in_days": 30}), {**j, **mb})
         assert st == 201, out
         assert r("DELETE", f"/api/me/tokens/{json.loads(out)['token']['id']}", None, m)[0] == 200
+        # your passkeys (passkeys.py), on a server with them on: a software authenticator's
+        from webauthn_fake import Authenticator
+
+        on_app = server.App(db, ui_dir=None, public_url="https://trailbeam.example.com")
+        ms = {"Cookie": "trailbeam_sid=" + on_app.sessions.start(member)[0]}  # adding one needs a browser session
+        with serve(on_app) as on:
+            assert request(on, "POST", "/api/me/passkeys/options", b"{}", {**j, **m})[0] == 403  # a token can't
+            st, _, out = request(on, "POST", "/api/me/passkeys/options", b"{}", {**j, **ms})
+            assert st == 200, out
+            made = Authenticator("https://trailbeam.example.com").create(json.loads(out)["options"])
+            st, _, out = request(on, "POST", "/api/me/passkeys", body({"name": "phone", "credential": made}),
+                                 {**j, **ms})
+            assert st == 201, out
+            st, _, out = request(on, "DELETE", f"/api/me/passkeys/{json.loads(out)['passkey']['id']}", None, m)
+            assert st == 200, out
         # 500: a handler fails; 503: the store can't say who this is
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(app.people, "call", _raise)
@@ -801,7 +886,23 @@ def _scenario_spans():
                                                               key="red+flower.jpg",
                      etag="9dd4e461268c8034f5c8564e155c67a6", version_id="v1",
                      event_time_ms=T0 // ms + 800, sent_ms=T0 // ms + 1000, start=T0 + 2 * SEC),
-    ]
+    ] + _sns_lambda_spans(p)
+
+
+def _sns_lambda_spans(p):
+    """SNS delivered straight to a Lambda function (contract section 29): processed (with its publish), failed after
+    one attempt, and probably dropped after three."""
+    f = Consumer("env-sns", source="lambda", scope="sns-fn-1")
+    ids = ("b6a1e1f6-0d0f-4a41-9d51-6e3a3b1c0001", "b6a1e1f6-0d0f-4a41-9d51-6e3a3b1c0002",
+           "b6a1e1f6-0d0f-4a41-9d51-6e3a3b1c0003")
+    out = [p.publish(T0 + SEC, ids[0], topic="alerts-topic", start=T0)]
+    for mid, results in zip(ids, (["success"], ["failed_exception"], ["failed_exception"] * 3)):
+        for n, result in enumerate(results):
+            t, inv, tick = T0 + (2 + 3 * n) * SEC, f"{mid[-4:]}-req-{n}", 10 * n + 1
+            out += [f.sns_deliver(t, mid, inv, topic="alerts-topic", sns_ts_ms=T0 // 1_000_000 + 900, order=(None, tick)),
+                    f.sns_outcome(t + SEC, mid, result, inv, topic="alerts-topic",
+                                  error_type="RuntimeError" if result != "success" else None, order=(tick + 1,) * 2)]
+    return out
 
 
 def _enum(c: Contract, name, *path):
@@ -866,3 +967,161 @@ def test_every_step_type_notice_and_state_in_the_file_is_answered(db, record_api
     for what in seen:
         assert seen[what] == in_file[what], (what, "never answered:", in_file[what] - seen[what],
                                              "not in the file:", seen[what] - in_file[what])
+
+
+class _FakeSqs:
+    """The move-task calls of an SQS client, for _redrive: one dead-letter queue with 3 messages."""
+
+    def __init__(self):
+        self.tasks = []
+
+    def get_queue_attributes(self, QueueUrl, AttributeNames):
+        return {"Attributes": {"ApproximateNumberOfMessages": "3", "ApproximateNumberOfMessagesNotVisible": "0"}}
+
+    def list_message_move_tasks(self, SourceArn, MaxResults):
+        return {"Results": self.tasks}
+
+    def start_message_move_task(self, SourceArn):
+        self.tasks.insert(0, {"TaskHandle": "h-1", "Status": "RUNNING", "SourceArn": SourceArn,
+                              "ApproximateNumberOfMessagesMoved": 0, "ApproximateNumberOfMessagesToMove": 3,
+                              "StartedTimestamp": 1794852337000})
+        return {"TaskHandle": "h-1"}
+
+    def cancel_message_move_task(self, TaskHandle):
+        self.tasks[0]["Status"] = "CANCELLING"
+        return {"ApproximateNumberOfMessagesMoved": 1}
+
+
+def _redrive(db):
+    """Every status of /api/redrive (redrive_api.py), with AWS on and a fake SQS client: an admin's 200s and 409s,
+    a member's 403, a token's 401, the body's 400, 413 and 415, and a 500 from a broken settings table. Needs the
+    admin _aws_settings made."""
+    from trailbeam.server.accounts import Accounts
+    from trailbeam.server.tokens import Tokens
+
+    j = {"Content-Type": "application/json"}
+    acc = Accounts(db)
+    member = acc.create_user("hal@example.com", "Hal", "member", "x", 1)
+    admin = acc.create_user("ida@example.com", "Ida", "admin", "x", 1)
+    t = Tokens(acc)
+    m = {"Authorization": "Bearer " + t.create_personal(member, "m")[1]}
+    a = {"Authorization": "Bearer " + t.create_personal(admin, "a")[1]}
+    dlq = {"name": "orders-dlq", "account": "123456789012", "region": "eu-west-1"}
+    CANCEL = "/api/redrive/cancel"
+
+    def body(o):
+        return json.dumps(o).encode()
+
+    app = server.App(db, ui_dir=None)
+    app.redrive.installed = lambda: True
+    sqs = _FakeSqs()
+    sts = types.SimpleNamespace(get_caller_identity=lambda: {"Account": "123456789012"})  # the credentials' account
+    app.aws.reader.clients_for = lambda region: {"sqs": sqs, "sts": sts, "region": region or "eu-west-1"}
+    with serve(app) as base:
+        assert request(base, "GET", "/api/redrive", headers=a)[0] == 200  # AWS off
+        assert request(base, "POST", "/api/redrive/preview", body({"dlq": dlq}), {**j, **a})[0] == 409  # off
+        assert request(base, "PATCH", "/api/settings/aws", body({"enabled": True, "queues": ["orders"],
+                                                                  "redrive": ["*-dlq"]}), {**j, **a})[0] == 200
+        assert request(base, "POST", "/api/redrive/gates", body({"dlqs": [dlq, {"name": "other"}]}),
+                       {**j, **a})[0] == 200
+        assert request(base, "POST", "/api/redrive/preview", body({"dlq": dlq}), {**j, **a})[0] == 200
+        status, _, out = request(base, "POST", "/api/redrive/start", body({"dlq": dlq, "messageIds": ["m-1"]}),
+                                 {**j, **a})
+        assert status == 200
+        entry = json.loads(out)["entry"]["id"]
+        assert request(base, "POST", "/api/redrive/start", body({"dlq": dlq}), {**j, **a})[0] == 409  # running
+        assert request(base, "GET", "/api/redrive", headers=a)[0] == 200
+        assert request(base, "POST", CANCEL, body({"id": entry}), {**j, **a})[0] == 200
+        assert request(base, "POST", CANCEL, body({"id": entry}), {**j, **a})[0] == 409  # cancelling
+        assert request(base, "POST", CANCEL, body({"id": "0" * 32}), {**j, **a})[0] == 404
+        for path in ("/api/redrive/gates", "/api/redrive/preview", "/api/redrive/start", CANCEL):
+            assert request(base, "POST", path, body({"dlq": 1, "dlqs": 1, "messageIds": 1, "id": 1}),
+                           {**j, **a})[0] == 400
+            assert request(base, "POST", path, b"x", {"Content-Type": "text/plain", **a})[0] == 415
+            assert request(base, "POST", path, None, {"Content-Length": "999999", **j, **a})[0] == 413
+            assert request(base, "POST", path, b"{}", j)[0] == 401
+        assert request(base, "POST", "/api/redrive/preview", body({"dlq": dlq}), {**j, **m})[0] == 403
+        assert request(base, "POST", "/api/redrive/start", body({"dlq": dlq}), {**j, **m})[0] == 403
+        assert request(base, "POST", CANCEL, body({"id": entry}), {**j, **m})[0] == 403
+        assert request(base, "POST", "/api/redrive/gates", body({"dlqs": []}), {**j, **m})[0] == 200
+        assert request(base, "POST", "/api/redrive/gates", body({"dlqs": []}),
+                       {**j, **m, "Sec-Fetch-Site": "cross-site"})[0] == 403  # csrf
+        assert request(base, "GET", "/api/redrive")[0] == 401
+        assert request(base, "POST", CANCEL, body({"id": entry}), j)[0] == 401
+        # off again, for the tests after this one
+        assert request(base, "PATCH", "/api/settings/aws", body({"enabled": False, "redrive": []}),
+                       {**j, **a})[0] == 200
+    broken = server.App(db, ui_dir=None)
+    broken.aws.settings.table = types.SimpleNamespace(get=_raise, put=_raise)
+    with serve(broken) as base:
+        assert request(base, "GET", "/api/redrive", headers=a)[0] == 500
+        for path in ("/api/redrive/gates", "/api/redrive/preview", "/api/redrive/start"):
+            assert request(base, "POST", path, body({"dlq": dlq, "dlqs": [dlq]}), {**j, **a})[0] == 500
+        assert request(base, "POST", CANCEL, body({"id": entry}), {**j, **a})[0] == 500
+
+
+def _triage(db):
+    """Every status of /api/triage (triage_api.py): a member's 200s and 201, the hosted app's 400s, 404s for a cause
+    and a note that aren't there, a token's 401, 403 for someone else's note, another site's form and a role that
+    may only read, the body's 413 and 415, and 500 from a broken store. Needs an admin in the store."""
+    from trailbeam.server.accounts import Accounts
+    from trailbeam.server.tokens import Tokens
+
+    j = {"Content-Type": "application/json"}
+    acc = Accounts(db)
+    member = acc.create_user("jo@example.com", "Jo", "member", "x", 1)
+    other = acc.create_user("kai@example.com", "Kai", "member", "x", 1)
+    t = Tokens(acc)
+    m = {"Authorization": "Bearer " + t.create_personal(member, "m")[1]}
+    k = {"Authorization": "Bearer " + t.create_personal(other, "k")[1]}
+    g = {"id": "3f2a9c1b7d4e", "key": "v1|orders|billing|exc:TimeoutError:ab12", "label": "billing timed out",
+         "queue": "orders", "count": 1, "arrivals": [], "versions": []}
+    C = f"/api/triage/causes/{g['id']}"
+
+    def body(o):
+        return json.dumps(o).encode()
+
+    app = server.App(db, ui_dir=None)
+    app.triage.causes = lambda: {"groups": [g], "causeOf": {}, "capped": False}
+    with serve(app) as base:
+        assert request(base, "GET", "/api/triage", headers=m)[0] == 200
+        assert request(base, "GET", C, headers=m)[0] == 200
+        assert request(base, "GET", "/api/triage/causes/nope", headers=m)[0] == 404
+        status, _, out = request(base, "POST", C + "/status", body({"status": "resolved"}), {**j, **m})
+        assert status == 200
+        assert request(base, "POST", "/api/triage/undo", body({"token": json.loads(out)["token"]}), {**j, **m})[0] == 200
+        assert request(base, "POST", C + "/assign", body({"assignee": str(other)}), {**j, **m})[0] == 200
+        status, _, out = request(base, "POST", C + "/notes", body({"body": "looking"}), {**j, **m})
+        assert status == 201
+        note = f"/api/triage/notes/{json.loads(out)['id']}"
+        assert request(base, "PATCH", note, body({"body": "mine"}), {**j, **k})[0] == 403
+        assert request(base, "DELETE", note, headers=k)[0] == 403
+        assert request(base, "PATCH", note, body({"body": "looked"}), {**j, **m})[0] == 200
+        assert request(base, "DELETE", note, headers=m)[0] == 200
+        for path in (C + "/status", C + "/assign", C + "/notes", note, "/api/triage/undo"):
+            method = "PATCH" if path == note else "POST"
+            assert request(base, method, path, body({"status": "x", "assignee": 5.5, "body": "", "token": ""}),
+                           {**j, **m})[0] == (404 if path == note else 400)
+            assert request(base, method, path, b"x", {"Content-Type": "text/plain", **m})[0] == 415
+            assert request(base, method, path, None, {"Content-Length": "999999", **j, **m})[0] == 413
+            assert request(base, method, path, b"{}", j)[0] == 401
+            assert request(base, method, path, b"{}", {**j, **m, "Sec-Fetch-Site": "cross-site"})[0] == 403
+        live = json.loads(request(base, "POST", C + "/notes", body({"body": "again"}), {**j, **m})[2])["id"]
+        assert request(base, "PATCH", f"/api/triage/notes/{live}", body({"body": " "}), {**j, **m})[0] == 400
+        for path in ("/status", "/assign", "/notes"):
+            assert request(base, "POST", "/api/triage/causes/nope" + path, body({"status": "open", "assignee": None, "body": "x"}),
+                           {**j, **m})[0] == 404
+        assert request(base, "DELETE", note, headers=m)[0] == 404
+        for method, path in (("GET", "/api/triage"), ("GET", C), ("DELETE", note)):
+            assert request(base, method, path)[0] == 401
+        assert request(base, "DELETE", note, headers={**m, "Sec-Fetch-Site": "cross-site"})[0] == 403
+    broken = server.App(db, ui_dir=None)
+    broken.triage.causes = _raise
+    broken.triage.store = types.SimpleNamespace(**{n: _raise for n in ("edit_note", "delete_note", "undo")})
+    with serve(broken) as base:
+        for method, path in (("GET", "/api/triage"), ("GET", C), ("POST", C + "/status"), ("POST", C + "/assign"),
+                             ("POST", C + "/notes"), ("PATCH", note), ("DELETE", note), ("POST", "/api/triage/undo")):
+            out = request(base, method, path, None if method == "DELETE" else body({"status": "open", "assignee": None,
+                                                                                    "body": "x", "token": "t"}),
+                          m if method == "DELETE" else {**j, **m})
+            assert out[0] == 500, (method, path, out)
