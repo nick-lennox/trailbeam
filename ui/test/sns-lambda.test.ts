@@ -125,3 +125,15 @@ test("the Handler errors box counts Lambda's attempts, with no SQS receive or qu
   }
   assert.ok(boxes >= 2, "the fixtures have failed SNS deliveries");
 });
+
+test("first seen is the publish, the earliest step, on every SNS to Lambda message (QV-856)", () => {
+  const fanout = JSON.parse(readFileSync(new URL("./fixtures/sns-lambda-fanout-timelines.json", import.meta.url), "utf8")) as { timelines: Timeline[] };
+  for (const t of [...timelines, ...fanout.timelines]) {
+    const pub = t.events[0];
+    assert.equal(pub.type, "published", t.message_id);
+    const earliest = t.events.flatMap((e) => (e.time ? [e.time] : [])).sort()[0];
+    assert.equal(t.first_seen, pub.time, t.message_id);
+    assert.equal(t.first_seen, earliest, t.message_id);
+    assert.equal(t.first_seen_clock, "host", t.message_id);
+  }
+});
