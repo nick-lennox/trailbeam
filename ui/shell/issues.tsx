@@ -5,8 +5,10 @@
   undeleted message must be to count is the server's --stuck-after, or ?age= in the link (90s, 15m, 2h, 1d), and the
   page says which. ?queue= narrows the list to one queue.
 
-  Beside the hosted page, it has no triage (its Open, Assigned to me and so on, QV-593) and no "Received more than
-  once" (the Duplicates page has those). Each issue has the shared "Alert me" while the scheduled alert check is on.
+  Triage (QV-833) is the hosted page's: the status filters (Open, Assigned to me and so on, kept in the link as
+  ?status=), each row's tag and triage control, and on an issue's page the cause panel with its thread and notes, all
+  the shared views on /api/triage (triage.tsx). An issue whose messages have all finished keeps its page while it
+  has triage. Beside the hosted page, it has no "Received more than once" (the Duplicates page has those). Each issue has the shared "Alert me" while the scheduled alert check is on.
   Under the list are the dead-letter queues holding these messages, with redrive while it is on (redrive.tsx, QV-590),
   and the redrives started.
 
@@ -18,12 +20,16 @@ import {
   type CausePage, type DlqGroup, type RedriveGateAnswer, type Timeline,
 } from "../src/index.ts";
 import {
-  AGE_CHOICES, ageParam, ageText, issueOf, issuesOfPage, rangeFromParams, rangeParams, stuckAge,
-  type Issue, type TimeRange as ListRange,
+  AGE_CHOICES, FILTER_LABEL, OPEN, ageParam, ageText, filterOf, hiddenText, inFilter, issueOf, issuesOfPage, rangeFromParams, rangeParams, stuckAge, withStatus,
+  type Filter, type Issue, type People, type TimeRange as ListRange, type Triage,
 } from "../src/model/index.ts";
 import { IssueDetail, IssueGone, IssueList, QueueChip, issueRow, withQueue } from "../src/issues/index.ts";
-import { AlertMe, Card, CopyText, RedriveLog, RedriveSelect, TimelineView, TopBar } from "../src/design/index.ts";
-import { Json, getHealth, getJSON, messageHref } from "./chrome.tsx";
+import {
+  AlertMe, CausePanel, Card, CopyText, RedriveLog, RedriveSelect, StatusFilters, TRIAGE_EMPTY, TimelineView, TopBar, TriageControl, TriageProvider,
+  TriageRowTag, TriageTag,
+} from "../src/design/index.ts";
+import { Json, getHealth, getJSON, messageHref, useMe, type Me } from "./chrome.tsx";
+import { SHELL_TRIAGE, dataOf, triageAccess, useTriageRead, type TriageCause, type TriageList } from "./triage.tsx";
 import { ShellFrame, ShellSearch } from "./frame.tsx";
 import { clock } from "./lists.tsx";
 import { SHELL_ALERT_HREFS, useAlerts } from "./alerts.tsx";
@@ -32,8 +38,8 @@ import { SHELL_REDRIVE, redriveGates, useRedrive } from "./redrive.tsx";
 /** The most messages one read asks /api/causes to list (its limit's ceiling): the list draws these. */
 export const ISSUE_MESSAGES = 1000;
 
-/** What a link to /issues or /issues/<id> names: the age (null: the server's), the queue, and the range (null: the page's default). */
-export type IssuesUrl = { age: number | null; badAge: boolean; queue: string | null; range: ListRange | null };
+/** What a link to /issues or /issues/<id> names: the age (null: the server's), the queue, the range (null: the page's default), and the triage filter (Open when it names none). */
+export type IssuesUrl = { age: number | null; badAge: boolean; queue: string | null; range: ListRange | null; status: Filter };
 
 export function readIssuesUrl(search: string, now: number): IssuesUrl {
   const p = new URLSearchParams(search);
@@ -43,12 +49,14 @@ export function readIssuesUrl(search: string, now: number): IssuesUrl {
   return {
     age: raw?.trim() && !bad ? s : null, badAge: bad, queue: p.get("queue")?.trim() || null,
     range: named ? rangeFromParams((k) => p.get(k), now) : null,
+    status: filterOf(p.get("status")),
   };
 }
 
-/** /issues (or an issue's page, with `id`) with the URL's age and range, and `queue` (none for every queue). */
-export function issuesHref(u: Pick<IssuesUrl, "age" | "range">, queue: string | null, id?: string): string {
+/** /issues (or an issue's page, with `id`) with the URL's age, range and triage filter, and `queue` (none for every queue). */
+export function issuesHref(u: Pick<IssuesUrl, "age" | "range"> & { status?: Filter }, queue: string | null, id?: string): string {
   const p = new URLSearchParams();
+  if (u.status && u.status !== "open") p.set("status", u.status);
   if (u.age !== null) p.set("age", ageParam(u.age));
   if (u.range) for (const [k, v] of rangeParams(u.range, true)) p.set(k, v);
   const path = id ? `/issues/${encodeURIComponent(id)}` : "/issues";
@@ -128,6 +136,8 @@ export function IssuesPage() {
   // a redrive started or cancelled reads the page and the log again
   const [changes, setChanges] = useState(0);
   const state = useCauses(causesAsk(u), changes);
+  const triage = useTriageRead<TriageList>("/api/triage?status=all", changes);
+  const me = useMe();
   const redrive = useRedrive();
   const alerts = useAlerts();
   useEffect(() => { document.title = "Issues, Trailbeam"; }, []);
@@ -146,34 +156,58 @@ export function IssuesPage() {
       <TopBar title="Issues" pad="px-5" search={<ShellSearch />} fresh={got ? <>at <time>{clock(got.at)}</time> UTC</> : undefined} />
       {state.kind === "loading" && <Waiting>Reading the issues</Waiting>}
       {state.kind === "error" && <p className="px-5 pt-6 text-sm text-ink-2" role="alert">{state.message}</p>}
-      {got && <IssuesBody u={u} got={got} alerts={alerts} redrive={redrive} changed={() => setChanges((x) => x + 1)} />}
+      {got && triage === null && <Waiting>Reading the issues</Waiting>}
+      {got && triage !== null && <IssuesBody u={u} got={got} triage={dataOf(triage)} me={me} alerts={alerts} redrive={redrive} changed={() => setChanges((x) => x + 1)} />}
     </ShellFrame>
   );
 }
 
-/** The list and what is under it, for one read of /api/causes. */
-export function IssuesBody({ u, got, alerts, redrive, changed }: { u: IssuesUrl; got: Got; alerts: ReturnType<typeof useAlerts>; redrive: ReturnType<typeof useRedrive>; changed: () => void }) {
+const NOBODY: People = { me: "", names: {}, members: [] };
+
+/**
+  The list and what is under it, for one read of /api/causes. `triage`: /api/triage's answer, or null on a server
+  without triage, when every issue is listed as open with no triage control.
+*/
+export function IssuesBody({ u, got, triage = null, me = null, alerts, redrive, changed }: {
+  u: IssuesUrl; got: Got; triage?: TriageList | null; me?: Me | null; alerts: ReturnType<typeof useAlerts>; redrive: ReturnType<typeof useRedrive>; changed: () => void;
+}) {
   const { page, at } = got;
-  const issues = issuesOfPage(page, at);
+  const all = issuesOfPage(page, at);
+  // which issues the list shows, from ?status= (QV-393 design §4.4): Open by default
+  const filter: Filter = triage ? u.status : "open";
+  const people = triage?.people ?? NOBODY;
+  const members = new Set(people.members);
+  const tOf = (id: string): Triage => triage?.causes[id] ?? OPEN;
+  const count = (f: Filter) => all.filter((i) => inFilter(tOf(i.id), f, people.me, members)).length;
+  const issues = triage ? all.filter((i) => inFilter(tOf(i.id), filter, people.me, members)) : all;
+  const shownIds = new Set(issues.map((i) => i.id));
+  const hidden = (s: "resolved" | "ignored") => all.filter((i) => !shownIds.has(i.id) && tOf(i.id).status === s).length;
+  const versionsOf = new Map(page.groups.map((g) => [g.id, (g.versions ?? []).map((v) => v.version).filter(Boolean)]));
+  const access = triageAccess(me);
   const href = (id: string) => issuesHref(u, u.queue, id);
   const ad = alerts.state.kind === "ok" ? alerts.state.data : null;
   const ruleOf = (id: string) => ad?.view.rules.find((x) => x.causeId === id) ?? null;
   const firing = ad ? ad.view.rules.filter((r) => r.firingSince != null).length : 0;
   const notes = [
     ageNote(page, u),
+    triage && issues.length > 0 && (filter === "open" || filter === "mine" || filter === "unassigned") && hiddenText(hidden("resolved"), hidden("ignored")),
     page.capped && `More than ${page.read_limit.toLocaleString("en-US")} messages are unfinished, so the issues are of the ${page.read_limit.toLocaleString("en-US")} oldest. Counts here can be lower than the true totals.`,
     page.listed > page.messages.length && `The chart and the rows draw the ${page.messages.length.toLocaleString("en-US")} oldest of ${page.listed.toLocaleString("en-US")} messages; each issue's count is of every one.`,
   ].filter(Boolean).join(" ");
 
-  return (
-    <>
+  const list = (
       <IssueList
-        rows={issues.map((i) => issueRow(i))} now={at} defaultRange="1d" initialRange={u.range}
+        rows={issues.map((i) => issueRow(i, tOf(i.id)))} now={at} defaultRange="1d" initialRange={u.range}
         hrefs={Object.fromEntries(issues.map((i) => [i.id, href(i.id)]))}
-        filterName="Open" emptyText={got.storeEmpty ? NO_SPANS : EMPTY}
-        filters={u.queue ? <QueueChip queue={u.queue} href={issuesHref(u, null)} /> : undefined}
+        filterName={FILTER_LABEL[filter]} emptyText={got.storeEmpty ? NO_SPANS : triage ? TRIAGE_EMPTY[filter] : EMPTY}
+        filters={triage || u.queue ? <>
+          {triage && <StatusFilters href={issuesHref({ ...u, status: "open" }, u.queue)} filter={filter} count={count} />}
+          {u.queue && <QueueChip queue={u.queue} href={issuesHref(u, null)} />}
+        </> : undefined}
+        tags={triage ? Object.fromEntries(issues.map((i) => [i.id, <TriageRowTag key={i.id} t={tOf(i.id)} people={people} now={at} />])) : undefined}
         actions={Object.fromEntries(issues.map((i) => [i.id, (
           <span key={i.id} className="flex items-center">
+            {triage && <TriageControl cause={{ id: i.id, label: i.title, versions: versionsOf.get(i.id) ?? [], href: href(i.id) }} t={tOf(i.id)} />}
             {ad && <AlertMe cause={{ id: i.id, label: i.title, queue: i.queue }} rule={ruleOf(i.id)} view={ad.view} canManage={ad.canManage}
               actions={alerts.rules} hrefs={SHELL_ALERT_HREFS} changed={() => { void alerts.load(); }} />}
             <CopyText path={href(i.id)} icon="link" label="Copy a link to this issue" className="grid size-9 shrink-0 place-items-center"><span className="sr-only">Copy link</span></CopyText>
@@ -181,6 +215,14 @@ export function IssuesBody({ u, got, alerts, redrive, changed }: { u: IssuesUrl;
         )]))}
         note={notes}
       />
+  );
+
+  return (
+    <>
+      {triage ? (
+        <TriageProvider actions={SHELL_TRIAGE} filter={filter} people={people} members={triage.assignable} now={at}
+          canAct={access.canAct} canAssign={access.canAssign} changed={changed}>{list}</TriageProvider>
+      ) : list}
 
       <div className="grid gap-6 border-t border-line px-5 pt-6 pb-12">
         {ad && ad.view.rules.length > 0 && (
@@ -252,26 +294,51 @@ export function issueIdOf(path: string): string | null {
 export function IssuePage() {
   const id = issueIdOf(location.pathname) ?? "";
   const [u] = useState(() => readIssuesUrl(location.search, Date.now()));
-  const state = useCauses(causesAsk({ age: u.age, queue: null }, id), 0);
+  // a triage change reads the issue and its triage again
+  const [changes, setChanges] = useState(0);
+  const state = useCauses(causesAsk({ age: u.age, queue: null }, id), changes);
+  const read = useTriageRead<TriageCause>(id ? `/api/triage/causes/${encodeURIComponent(id)}` : null, changes);
+  const me = useMe();
   const alerts = useAlerts();
   const got = state.kind === "ok" ? state.got : null;
   const group = got?.page.groups.find((g) => g.id === id) ?? null;
   const issue: Issue | null = got && group ? issueOf(group, got.page.messages.filter((m) => m.cause === id), got.at) : null;
   const example = useExample(issue?.shape?.example);
-  useEffect(() => { document.title = `${issue?.title ?? "Issue"}, Trailbeam`; }, [issue?.title]);
+  const tc = dataOf(read);
+  useEffect(() => { document.title = `${issue?.title ?? tc?.label ?? "Issue"}, Trailbeam`; }, [issue?.title, tc?.label]);
 
   const list = issuesHref(u, null);
   const ad = alerts.state.kind === "ok" ? alerts.state.data : null;
+  const alertMe = (label: string, queue: string) => ad ? <AlertMe cause={{ id, label, queue }} rule={ad.view.rules.find((r) => r.causeId === id) ?? null} view={ad.view}
+    canManage={ad.canManage} actions={alerts.rules} hrefs={SHELL_ALERT_HREFS} changed={() => { void alerts.load(); }} /> : undefined;
+  const access = triageAccess(me);
+  const t: Triage = tc?.triage ?? OPEN;
+  const lite = { id, label: issue?.title ?? tc?.label ?? id, versions: tc?.versions ?? (group?.versions ?? []).map((v) => v.version).filter(Boolean), href: issuesHref(u, null, id) };
+  const panel = tc && (
+    <CausePanel cause={lite} t={t} thread={tc.thread.items} total={tc.thread.total} moderator={access.moderator} gone={!tc.current}
+      messageHref={messageHref} alert={issue ? undefined : alertMe(tc.label, tc.queue)} />
+  );
+  const triageError = read && read !== "off" && "error" in read ? read.error : null;
+  const wrap = (body: ReactNode) => tc ? (
+    <TriageProvider actions={SHELL_TRIAGE} filter="all" people={tc.people} members={tc.assignable} now={got?.at ?? Date.now()}
+      canAct={access.canAct} canAssign={access.canAssign} changed={() => setChanges((x) => x + 1)}>{body}</TriageProvider>
+  ) : body;
   return (
     <ShellFrame path="/issues">
       <TopBar pad="px-6" search={<ShellSearch />} fresh={got ? <>at <time>{clock(got.at)}</time> UTC</> : undefined} />
-      {state.kind === "loading" && <Waiting>Reading the issue</Waiting>}
+      {(state.kind === "loading" || (got && read === null)) && <Waiting>Reading the issue</Waiting>}
       {state.kind === "error" && <p className="px-6 pt-6 text-sm text-ink-2" role="alert">{state.message}</p>}
-      {got && !issue && <IssueGone kind="none" listHref={list} age={ageText(got.page.older_than_s)} />}
-      {got && issue && (
-        <IssueDetail issue={issue} now={got.at} listHref={list} queueHref={issuesHref(u, issue.queue)} messageHref={messageHref}
-          actions={ad ? <AlertMe cause={{ id, label: issue.title, queue: issue.queue }} rule={ad.view.rules.find((r) => r.causeId === id) ?? null} view={ad.view}
-            canManage={ad.canManage} actions={alerts.rules} hrefs={SHELL_ALERT_HREFS} changed={() => { void alerts.load(); }} /> : undefined}
+      {got && read !== null && !issue && wrap(tc
+        ? <IssueGone kind="finished" listHref={list} age={ageText(got.page.older_than_s)} panel={panel} />
+        : <IssueGone kind="none" listHref={list} age={ageText(got.page.older_than_s)} />)}
+      {got && read !== null && issue && wrap(
+        <IssueDetail issue={issue} now={got.at} status={t.status} listHref={list} queueHref={issuesHref(u, issue.queue)} messageHref={messageHref}
+          tags={tc ? <TriageTag t={t} now={got.at} /> : undefined}
+          actions={<>
+            {tc && <TriageControl cause={lite} t={t} />}
+            {alertMe(issue.title, issue.queue)}
+          </>}
+          panel={panel || (triageError ? <p className="text-sm text-ink-2" role="alert">Triage couldn't be read. {triageError}</p> : undefined)}
           example={example && <Card className="overflow-hidden"><TimelineView t={example} answer={answerFor(example)} messageHref={messageHref} /></Card>}
           fewerNote={`${issue.messages.length.toLocaleString("en-US")} of ${issue.count.toLocaleString("en-US")}, the latest first. Open one to see its timeline.`} />
       )}

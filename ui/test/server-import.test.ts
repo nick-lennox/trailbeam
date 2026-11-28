@@ -15,7 +15,7 @@ const SRC = new URL("../src/", import.meta.url).pathname;
 const files = (dir: string): string[] =>
   readdirSync(dir, { withFileTypes: true }).flatMap((d) => (d.isDirectory() ? files(join(dir, d.name)) : /\.tsx?$/.test(d.name) ? [join(dir, d.name)] : []));
 
-const CLIENT_CONTEXTS = ["charts/TimeSeries.tsx", "dashboards/env.tsx", "design/nav.tsx", "design/theme.tsx"];
+const CLIENT_CONTEXTS = ["charts/TimeSeries.tsx", "dashboards/env.tsx", "design/nav.tsx", "design/theme.tsx", "triage/TriageProvider.tsx"];
 
 test("no module of the package calls createContext, except the client modules that share a context", () => {
   const found = files(SRC).filter((f) => /\bcreateContext\b/.test(readFileSync(f, "utf8"))).map((f) => f.slice(SRC.length)).sort();
