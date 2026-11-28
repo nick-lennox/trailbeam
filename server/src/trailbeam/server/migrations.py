@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from typing import Callable, Optional
 
 from . import __version__
-from . import account_tables, alerts_store, aws_settings, body_table, dashboards_store, redrive_log, s3, summary_table
+from . import account_tables, alerts_store, aws_settings, body_table, dashboards_store, redrive_log, s3, summary_table, triage_store
 
 
 class SchemaError(RuntimeError):
@@ -207,7 +207,7 @@ CREATE TABLE IF NOT EXISTS schema_version (
 );
 """ + summary_table.CREATE + body_table.CREATE + PROBES_CREATE + account_tables.SQLITE_CREATE + f"""
 {account_tables.SQLITE_ADD_PROXY};
-""" + STEP_ROLLUP_CREATE + account_tables.SQLITE_OIDC + alerts_store.SQLITE_CREATE + dashboards_store.SQLITE_CREATE + account_tables.SQLITE_PASSKEYS + alerts_store.SQLITE_OUTBOX + aws_settings.SQLITE_CREATE + redrive_log.SQLITE_CREATE
+""" + STEP_ROLLUP_CREATE + account_tables.SQLITE_OIDC + alerts_store.SQLITE_CREATE + dashboards_store.SQLITE_CREATE + account_tables.SQLITE_PASSKEYS + alerts_store.SQLITE_OUTBOX + aws_settings.SQLITE_CREATE + redrive_log.SQLITE_CREATE + triage_store.SQLITE_CREATE
 
 # Schema 1 was the first released (the CREATE of version 1 is in tests/server/test_migrations.py).
 # Schema 1 had no start_ns. Its rows came from contract v1 spans, stamped only when the response arrived,
@@ -296,6 +296,8 @@ CREATE TABLE IF NOT EXISTS schema_version (
 # are off after the upgrade as before it. It changes no span data.
 # Schema 33 (QV-590) adds redrive_log (redrive_log.py: who asked to redrive which dead-letter queue, and how it went),
 # empty. It changes no span data.
+# Schema 34 (QV-813) adds cause_triage and cause_events (triage_store.py: who has a cause, whether it is resolved or
+# ignored, and its thread of notes), empty. It changes no span data.
 _REBUILD_SPANS = (statements(SPANS_TABLE.format(name="spans_new", added=""))
                   + [f"INSERT INTO spans_new ({SPANS_COLUMNS}) SELECT {SPANS_COLUMNS} FROM spans ORDER BY row",
                      "DROP TABLE spans",
@@ -437,6 +439,7 @@ MIGRATIONS = (
     Migration(31, "server settings (AWS reads)", tuple(statements(aws_settings.SQLITE_CREATE))),
     Migration(32, "messages.current_key: purges by queue key", (), run=_to_32),
     Migration(33, "redrive log", tuple(statements(redrive_log.SQLITE_CREATE))),
+    Migration(34, "triage of causes and their threads", tuple(statements(triage_store.SQLITE_CREATE))),
 )
 LATEST = MIGRATIONS[-1].version
 VERSION_TABLE_FROM = 6  # the first version with the schema_version table

@@ -110,6 +110,11 @@ tags:
       Moving every message in a dead-letter queue back to the queues they came from, with SQS's message move
       task, and the log of who asked for it. Available only while AWS is on and an admin has named the
       dead-letter queues to redrive (`redrive` in `/api/settings/aws`); until then no route makes an AWS call.
+  - name: Triage
+    description: |
+      Triage on Stuck's causes: who has a cause, whether it is resolved (now or in the next version) or ignored
+      (for a time or until N more messages), whether it regressed, and its thread of notes. Members read and
+      act; an admin deletes anyone's note. Before accounts exist, whoever the server lets in does.
   - name: Ingest
     description: Where the packages and the OpenTelemetry Collector send spans. Not part of the API.
 security:
@@ -2563,6 +2568,276 @@ paths:
         '413': {$ref: '#/components/responses/BodyTooLarge'}
         '415': {$ref: '#/components/responses/NotJson'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage:
+    get:
+      operationId: list-triage
+      tags: [Triage]
+      summary: The triage of Stuck's causes
+      description: |
+        The triage of every cause Stuck groups now (`causes`, by cause ID, the IDs of `GET /api/causes`), the
+        IDs in the filter `status` asks for (`listed`, in Stuck's order), how many causes each filter holds, who is
+        who (`people`), and who a cause may be assigned to (`assignable`). Reading it also stores what it found:
+        an ignore whose time is up or whose count is reached ends, and a resolved cause with a failure that
+        reached the server after the resolve is marked regressed, each once. Needs a member (anyone, before
+        accounts exist).
+      parameters:
+        - name: status
+          in: query
+          description: |
+            The filter: `open` (the default, and what any other value reads as), `mine` and `unassigned` (of the
+            open causes), `resolved`, `ignored` or `all`.
+          schema: {type: string}
+          example: open
+      responses:
+        '200':
+          description: Every cause's triage, and the filter's causes.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [filter, filters, causes, listed, counts, people, assignable, capped]
+                properties:
+                  filter: {$ref: '#/components/schemas/TriageFilter'}
+                  filters: {type: array, items: {$ref: '#/components/schemas/TriageFilter'}}
+                  causes:
+                    type: object
+                    additionalProperties: {$ref: '#/components/schemas/Triage'}
+                    description: By cause ID.
+                  listed: {type: array, items: {type: string}, description: The IDs of the causes in the filter.}
+                  counts:
+                    type: object
+                    additionalProperties: {type: integer, minimum: 0}
+                    description: How many causes each filter holds, by filter.
+                  people: {$ref: '#/components/schemas/TriagePeople'}
+                  assignable: {type: array, items: {$ref: '#/components/schemas/TriagePerson'}}
+                  capped: {type: boolean, description: More messages are stuck than Stuck reads; some causes may be missing.}
+              example: {"filter": "open", "filters": ["open", "mine", "unassigned", "resolved", "ignored", "all"], "causes": {}, "listed": [], "counts": {"open": 0, "mine": 0, "unassigned": 0, "resolved": 0, "ignored": 0, "all": 0}, "people": {"me": "none", "names": {}, "members": []}, "assignable": [], "capped": false}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    get:
+      operationId: get-cause-triage
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e
+      tags: [Triage]
+      summary: One cause's triage and thread
+      description: |
+        The cause's triage, and its thread of notes and changes, newest first (at most 200 lines; `total` is how
+        many it has). A cause with no unfinished messages now is read from its triage row (`current` false).
+        `versions`: the consumer versions the cause has been seen on, which "resolved in a new version" excuses.
+        Needs a member.
+      responses:
+        '200':
+          description: The cause's triage and thread.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id, label, queue, current, versions, triage, thread, people, assignable, undoMs]
+                properties:
+                  id: {type: string}
+                  label: {type: string}
+                  queue: {type: string}
+                  current: {type: boolean, description: Whether Stuck has the cause now.}
+                  versions: {type: array, items: {type: string}}
+                  triage: {$ref: '#/components/schemas/Triage'}
+                  thread:
+                    type: object
+                    additionalProperties: false
+                    required: [items, total]
+                    properties:
+                      items: {type: array, items: {$ref: '#/components/schemas/TriageThreadItem'}}
+                      total: {type: integer, minimum: 0}
+                  people: {$ref: '#/components/schemas/TriagePeople'}
+                  assignable: {type: array, items: {$ref: '#/components/schemas/TriagePerson'}}
+                  undoMs: {type: integer, description: How long after a change its Undo works, in ms.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}/status:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    post:
+      operationId: set-cause-status
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e/status
+      tags: [Triage]
+      summary: Resolve, ignore or reopen a cause
+      description: |
+        `resolved`, now (`mode` `now`, the default) or in the next version (`next_version`: failures on the
+        versions the cause has been seen on don't count against it); `ignored` for `forS` seconds (3600, 86400 or
+        604800), until `more` more messages (10 or 100), or with neither until someone takes it off; or `open`.
+        Resolving an ignored cause, or ignoring a resolved one, replaces the status, and any status change clears
+        a Regressed tag. `token` is for `POST /api/triage/undo`, `null` when nothing changed. Needs a member, or
+        anyone before accounts exist.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [status]
+              properties:
+                status: {type: string, enum: [open, resolved, ignored]}
+                mode: {type: string, enum: [now, next_version]}
+                forS: {type: [integer, 'null'], enum: [3600, 86400, 604800, null]}
+                more: {type: [integer, 'null'], enum: [10, 100, null]}
+            example: {"status": "ignored", "more": 10}
+      responses:
+        '200': {$ref: '#/components/responses/TriageToken'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}/assign:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    post:
+      operationId: assign-cause
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e/assign
+      tags: [Triage]
+      summary: Assign a cause
+      description: |
+        To a person on the server (a user ID from `assignable`), or to nobody (`null`). Assigning someone else
+        emails them, when the server has a mail server. A person who isn't on the server is refused, named only
+        when this server's triage names them already. Needs a member; before accounts exist there is nobody to
+        assign.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [assignee]
+              properties:
+                assignee: {type: [string, 'null']}
+            example: {"assignee": "2"}
+      responses:
+        '200': {$ref: '#/components/responses/TriageToken'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/causes/{cause_id}/notes:
+    parameters:
+      - {$ref: '#/components/parameters/TriageCauseId'}
+    post:
+      operationId: add-cause-note
+      x-example-request: /api/triage/causes/3f2a9c1b7d4e/notes
+      tags: [Triage]
+      summary: Post a note on a cause
+      description: |
+        Up to 2,000 characters, not blank, with no control characters or text-direction marks. From a message
+        page, `messageId` names the message, which must have the cause now. At most 500 notes a cause. Needs a
+        member, or anyone before accounts exist.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: {type: string}
+                messageId: {type: [string, 'null']}
+            example: {"body": "Stripe's status page shows an incident; retrying after it ends."}
+      responses:
+        '201':
+          description: The note's ID.
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [id]
+                properties:
+                  id: {type: string}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/notes/{note_id}:
+    parameters:
+      - {$ref: '#/components/parameters/TriageNoteId'}
+    patch:
+      operationId: edit-cause-note
+      x-example-request: /api/triage/notes/8d0c6c2e-1f4b-4a52-9a77-3b1f5e2d9c40
+      tags: [Triage]
+      summary: Edit a note
+      description: Its `body`, checked as a new note's. Only the person who wrote it (`403` for anyone else).
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: {type: string}
+            example: {"body": "Fixed in 1.4.4."}
+      responses:
+        '200': {$ref: '#/components/responses/TriageDone'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
+    delete:
+      operationId: delete-cause-note
+      x-example-request: /api/triage/notes/8d0c6c2e-1f4b-4a52-9a77-3b1f5e2d9c40
+      tags: [Triage]
+      summary: Delete a note
+      description: |
+        Its author, or an admin (say, for a pasted secret); anyone before accounts exist. The line stays in the
+        thread with the text gone and who deleted it.
+      responses:
+        '200': {$ref: '#/components/responses/TriageDone'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/TriageGone'}
+        '500': {$ref: '#/components/responses/InternalError'}
+  /api/triage/undo:
+    post:
+      operationId: undo-cause-change
+      tags: [Triage]
+      summary: Undo a status or assignee change
+      description: |
+        Puts the cause back as it was before the change `token` names, and takes the change out of the thread.
+        Only for the person who made it, within a minute, and while nobody has changed the cause since; notes
+        posted since stay.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string}
+            example: {"token": "0c9d6f4a-8b2e-4d17-a3c5-6e1f2b7d9a80"}
+      responses:
+        '200': {$ref: '#/components/responses/TriageDone'}
+        '400': {$ref: '#/components/responses/TriageRefused'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '413': {$ref: '#/components/responses/BodyTooLarge'}
+        '415': {$ref: '#/components/responses/NotJson'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/dashboards:
     get:
       operationId: list-dashboards
@@ -3267,6 +3542,20 @@ components:
       description: |
         An ingest token (`tbi_` and 40 letters and digits) sent as `Authorization: Bearer`. Ingest only.
   parameters:
+    TriageCauseId:
+      name: cause_id
+      in: path
+      required: true
+      description: The cause's ID, from `GET /api/causes` or `GET /api/triage`.
+      schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'}
+      example: 3f2a9c1b7d4e
+    TriageNoteId:
+      name: note_id
+      in: path
+      required: true
+      description: The note's ID, from the cause's thread.
+      schema: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$'}
+      example: 8d0c6c2e-1f4b-4a52-9a77-3b1f5e2d9c40
     AlertRuleId:
       name: rule_id
       in: path
@@ -3397,6 +3686,40 @@ components:
       description: The length of the time window in seconds, when `from_ms` is not given.
       schema: {type: integer, minimum: 1, maximum: 34560000, default: 86400}
   responses:
+    TriageGone:
+      description: No cause or note with this ID. `error` says which.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "That cause can't be found any more. Reload the page."}
+    TriageRefused:
+      description: The change is refused, in the words the Issues page shows. `error` says why.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Error'}
+          example: {"error": "Pick how long to ignore it."}
+    TriageToken:
+      description: The change, and the token its Undo takes (`null` when nothing changed).
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [token]
+            properties:
+              token: {type: [string, 'null']}
+          example: {"token": "0c9d6f4a-8b2e-4d17-a3c5-6e1f2b7d9a80"}
+    TriageDone:
+      description: Done.
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ok]
+            properties:
+              ok: {type: boolean, const: true}
+          example: {"ok": true}
     AlertsOff:
       description: No such route, or alerts are off (`TRAILBEAM_ALERT_CHECK`).
       content:
@@ -5821,6 +6144,78 @@ components:
         running:
           oneOf: [{$ref: '#/components/schemas/RedriveMove'}, {type: 'null'}]
           description: A move already running, which a redrive leaves alone.
+    TriageFilter:
+      type: string
+      enum: [open, mine, unassigned, resolved, ignored, all]
+    Triage:
+      type: object
+      additionalProperties: false
+      description: |
+        The state a cause is in now (the shared rules of @trailbeam/ui's triage.ts). Times are ms on the server's
+        clock; people are user IDs, or how a request was let in before accounts existed (`none`, `shared_token`).
+      required: [status, mode, versions, until, more, seen, ended, regressed, regressedAt, regressedVersion, regressedCount, regression, assignee, statusBy, statusAt, notes, gone]
+      properties:
+        status: {type: string, enum: [open, resolved, ignored]}
+        mode: {type: [string, 'null'], enum: [now, next_version, null], description: How it was resolved.}
+        versions: {type: array, items: {type: string}, description: The versions a "resolved in a new version" excuses.}
+        until: {type: [integer, 'null'], description: Ignored until then; null with no end, or not ignored.}
+        more: {type: [integer, 'null'], description: Ignored until this many more messages.}
+        seen: {type: [integer, 'null'], description: How many of those have come so far.}
+        ended:
+          type: [object, 'null']
+          description: The ignore this read found ended (it is stored once).
+          properties:
+            why: {type: string, enum: [time, count]}
+            at: {type: integer}
+            more: {type: integer}
+            by: {type: [string, 'null']}
+        regressed: {type: boolean, description: A failure reached the server after it was resolved.}
+        regressedAt: {type: [integer, 'null']}
+        regressedVersion: {type: [string, 'null']}
+        regressedCount: {type: [integer, 'null'], description: How many messages failed since the resolve.}
+        regression:
+          type: [object, 'null']
+          description: The regression this read found (it is stored once).
+          properties:
+            at: {type: integer}
+            version: {type: [string, 'null']}
+            count: {type: integer}
+        assignee: {type: [string, 'null']}
+        statusBy: {type: [string, 'null'], description: Who set the status; null when Trailbeam did (an ignore ended).}
+        statusAt: {type: [integer, 'null']}
+        notes: {type: integer, minimum: 0}
+        gone: {type: boolean, description: The cause has no unfinished messages now.}
+    TriageThreadItem:
+      type: object
+      additionalProperties: false
+      required: [id, kind, actor, createdAt, body, messageId, data, editedAt, deletedAt, deletedBy]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [note, assigned, unassigned, resolved, reopened, ignored, unignored, ignore_ended, regressed]}
+        actor: {type: [string, 'null'], description: Who; null when Trailbeam did it.}
+        createdAt: {type: integer}
+        body: {type: [string, 'null'], description: A note's text; null for a change and for a deleted note.}
+        messageId: {type: [string, 'null'], description: The message a note was posted from.}
+        data: {type: object, description: 'What changed: `assignee`, `mode` and `versions`, `forS`, `until`, `more`, `why`, `count`, `version`, `by`.'}
+        editedAt: {type: [integer, 'null']}
+        deletedAt: {type: [integer, 'null']}
+        deletedBy: {type: [string, 'null']}
+    TriagePeople:
+      type: object
+      additionalProperties: false
+      required: [me, names, members]
+      description: Who is who, for the words ("You", "Sam", "Sam (left)").
+      properties:
+        me: {type: string}
+        names: {type: object, additionalProperties: {type: string}, description: Names by user ID.}
+        members: {type: array, items: {type: string}, description: The user IDs on the server now.}
+    TriagePerson:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id: {type: string}
+        name: {type: string}
     RedriveEntry:
       type: object
       description: |

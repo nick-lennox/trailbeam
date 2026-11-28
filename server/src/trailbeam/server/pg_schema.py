@@ -84,7 +84,7 @@ import time
 from dataclasses import dataclass
 
 from . import __version__
-from . import account_tables, alerts_store, aws_settings, dashboards_store, redrive_log
+from . import account_tables, alerts_store, aws_settings, dashboards_store, redrive_log, triage_store
 from .migrations import SchemaError, SchemaTooNew
 
 # Partitioned tables: one partition of each per place.
@@ -480,7 +480,7 @@ CREATE TABLE IF NOT EXISTS hash_places (
     bucket BIGINT NOT NULL,
     PRIMARY KEY (receipt_hmac, key_id, rclass, bucket)
 ) PARTITION BY RANGE (rclass, bucket);
-""" + SEALING + PROBES + account_tables.PG_CREATE + account_tables.PG_ADD_PROXY + ";\n" + PURGES + QUEUE_CREATE + SNS + account_tables.PG_OIDC + STEP_CREATE + EVENTBRIDGE + S3 + S3_IDS + alerts_store.PG_CREATE + dashboards_store.PG_CREATE + account_tables.PG_PASSKEYS + alerts_store.PG_OUTBOX + aws_settings.PG_CREATE + redrive_log.PG_CREATE + """
+""" + SEALING + PROBES + account_tables.PG_CREATE + account_tables.PG_ADD_PROXY + ";\n" + PURGES + QUEUE_CREATE + SNS + account_tables.PG_OIDC + STEP_CREATE + EVENTBRIDGE + S3 + S3_IDS + alerts_store.PG_CREATE + dashboards_store.PG_CREATE + account_tables.PG_PASSKEYS + alerts_store.PG_OUTBOX + aws_settings.PG_CREATE + redrive_log.PG_CREATE + triage_store.PG_CREATE + """
 CREATE TABLE IF NOT EXISTS schema_version (
     version INTEGER PRIMARY KEY,
     applied_at_ms BIGINT,
@@ -939,8 +939,11 @@ MIGRATIONS: tuple = (
     # Version 27 (QV-590): redrive_log (redrive_log.py: who asked to redrive which dead-letter queue, and how it
     # went), new and empty.
     Migration(27, "redrive log (QV-590)", tuple(statements(redrive_log.PG_CREATE))),
+    # Version 28 (QV-813): cause_triage and cause_events (triage_store.py: who has a cause, whether it is resolved or
+    # ignored, and its thread of notes), new and empty. Not partitioned: they hold no spans.
+    Migration(28, "triage of causes and their threads (QV-813)", tuple(statements(triage_store.PG_CREATE))),
 )
-LATEST = 27
+LATEST = 28
 MIGRATION_LOCK = 0x7472_6169_6c62_6d01  # pg_advisory_lock key: "trailbm" + 1, held while the schema is opened
 
 
