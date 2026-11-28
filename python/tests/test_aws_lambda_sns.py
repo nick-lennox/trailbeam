@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Imports the server, so it is under the server's licence (LICENSING.md).
 """trailbeam.aws_lambda with SNS records (contract revision 3.8, section 29): one ``sns.deliver`` receive before the
 handler and one ``sns.outcome`` after it, per ``aws:sns`` record; and end to end, a boto3 publish, the function's
 delivery and its outcome on one message timeline in the server."""
