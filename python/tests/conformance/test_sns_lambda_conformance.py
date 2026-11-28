@@ -77,10 +77,12 @@ def test_publish_delivery_and_outcome_are_one_message(new_store):
     assert codes(t) == []
     # No delete is inferred: nothing is on a queue (section 29.3)
     assert "deleted_by_lambda" not in types(t)
-    # 9a: the Lambda receive's start is not observed, so nothing orders the publish before it; the clocks order the
-    # publish before the outcome, and the function's own ticks the delivery before its outcome.
-    assert pub["group"] == rec["group"] != out["group"]
-    assert t["order"]["edges"] == [{"from": "e1", "to": "e3", "sources": ["clock"]},
+    # 9a (QV-890): the Lambda receive's start is not observed, so it is read as the moment the function got the event;
+    # the publish ended before that on the hosts' clocks, and before the outcome, and the function's own ticks order
+    # the delivery before its outcome. Nothing is concurrent.
+    assert pub["group"] != rec["group"] != out["group"]
+    assert t["order"]["edges"] == [{"from": "e1", "to": "e2", "sources": ["clock"]},
+                                   {"from": "e1", "to": "e3", "sources": ["clock"]},
                                    {"from": "e2", "to": "e3", "sources": ["clock", "process_order"]}]
     assert listed(s)["state"] == "processed"
 

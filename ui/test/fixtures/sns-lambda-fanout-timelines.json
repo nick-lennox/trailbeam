@@ -14,20 +14,30 @@
    "first_seen": "2025-11-14T00:26:41.000000Z",
    "first_seen_clock": "host",
    "last_seen": "2025-11-14T00:26:42.500000Z",
-   "concurrent_groups": 1,
+   "concurrent_groups": 0,
    "groups": [
     {
      "group": 0,
-     "concurrent": true,
-     "label": "concurrent, order unknown",
-     "observed_events": 2,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:26:40.000000Z",
+     "end": "2025-11-14T00:26:41.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
      "inferred_events": 0,
      "ordered_inside": 0,
      "start": null,
      "end": "2025-11-14T00:26:42.000000Z"
     },
     {
-     "group": 1,
+     "group": 2,
      "concurrent": false,
      "label": null,
      "observed_events": 1,
@@ -60,7 +70,7 @@
       "thread_name": "worker-1"
      },
      "span": {
-      "trace_id": "73316907613830edc73f35a0b435dfaf",
+      "trace_id": "aa6591ab0569749becb5fd50c237ddcc",
       "span_id": "0000000000000024"
      },
      "process_order": null,
@@ -104,44 +114,6 @@
      "end": "2025-11-14T00:26:42.000000Z",
      "end_unix_nano": "1763080002000000000",
      "start_observed": false,
-     "group": 0,
-     "queue": "alerts-topic",
-     "consumer": {
-      "service_name": "alerts-fn",
-      "client_id": "2026/11/28/[$LATEST]0a1b2c",
-      "source": "lambda",
-      "pid": 4242,
-      "thread_name": "MainThread",
-      "faas_name": "alerts-fn",
-      "faas_invocation_id": "req-3c4d-alerts-fn-1"
-     },
-     "span": {
-      "trace_id": "209cd5d23b45eac6bffb8a9edd3e2a68",
-      "span_id": "0000000000000025"
-     },
-     "process_order": {
-      "scope": "22222222-2222-4222-8222-222222222222",
-      "issued": null,
-      "returned": 10
-     },
-     "delivery": 1,
-     "receive_count": null,
-     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
-     "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
-     "function": "alerts-fn",
-     "after": []
-    },
-    {
-     "id": "e3",
-     "type": "lambda_outcome",
-     "inferred": false,
-     "time": "2025-11-14T00:26:42.500000Z",
-     "time_unix_nano": "1763080002500000000",
-     "start": "2025-11-14T00:26:42.500000Z",
-     "start_unix_nano": "1763080002500000000",
-     "end": "2025-11-14T00:26:42.500000Z",
-     "end_unix_nano": "1763080002500000000",
-     "start_observed": true,
      "group": 1,
      "queue": "alerts-topic",
      "consumer": {
@@ -154,7 +126,55 @@
       "faas_invocation_id": "req-3c4d-alerts-fn-1"
      },
      "span": {
-      "trace_id": "12134a167e0a0b6585c130d27f56d086",
+      "trace_id": "2be29fdc63c7cb6f5b7a28ebd48530e9",
+      "span_id": "0000000000000025"
+     },
+     "process_order": {
+      "scope": "22222222-2222-4222-8222-222222222222",
+      "issued": null,
+      "returned": 10
+     },
+     "delivery": 1,
+     "receive_count": null,
+     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
+     "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+     "function": "alerts-fn",
+     "after": [
+      {
+       "event": "e1",
+       "type": "published",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The publish to topic alerts-topic ended (2025-11-14T00:26:41.000000Z) before the function got this event (2025-11-14T00:26:42.000000Z), on the hosts' clocks."
+      }
+     ]
+    },
+    {
+     "id": "e3",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:26:42.500000Z",
+     "time_unix_nano": "1763080002500000000",
+     "start": "2025-11-14T00:26:42.500000Z",
+     "start_unix_nano": "1763080002500000000",
+     "end": "2025-11-14T00:26:42.500000Z",
+     "end_unix_nano": "1763080002500000000",
+     "start_observed": true,
+     "group": 2,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "alerts-fn",
+      "client_id": "2026/11/28/[$LATEST]0a1b2c",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-3c4d-alerts-fn-1"
+     },
+     "span": {
+      "trace_id": "caaf63dab47f9b91d08701f6509cb4c5",
       "span_id": "0000000000000026"
      },
      "process_order": {
@@ -166,15 +186,6 @@
      "error_type": "RuntimeError",
      "delivery": 1,
      "after": [
-      {
-       "event": "e1",
-       "type": "published",
-       "sources": [
-        "clock"
-       ],
-       "source": "clock",
-       "why": "The publish to topic alerts-topic ended (2025-11-14T00:26:41.000000Z) before this started (2025-11-14T00:26:42.500000Z), on the hosts' clocks."
-      },
       {
        "event": "e2",
        "type": "received",
@@ -192,6 +203,13 @@
     "edges": [
      {
       "from": "e1",
+      "to": "e2",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
       "to": "e3",
       "sources": [
        "clock"
@@ -207,7 +225,7 @@
      }
     ],
     "edges_by_source": {
-     "clock": 2,
+     "clock": 3,
      "process_order": 1,
      "receive_count": 0,
      "sqs_timestamps": 0
@@ -234,20 +252,30 @@
    "first_seen": "2025-11-14T00:26:41.000000Z",
    "first_seen_clock": "host",
    "last_seen": "2025-11-14T00:26:43.500000Z",
-   "concurrent_groups": 1,
+   "concurrent_groups": 0,
    "groups": [
     {
      "group": 0,
-     "concurrent": true,
-     "label": "concurrent, order unknown",
-     "observed_events": 2,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:26:40.000000Z",
+     "end": "2025-11-14T00:26:41.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
      "inferred_events": 0,
      "ordered_inside": 0,
      "start": null,
      "end": "2025-11-14T00:26:43.000000Z"
     },
     {
-     "group": 1,
+     "group": 2,
      "concurrent": false,
      "label": null,
      "observed_events": 1,
@@ -280,7 +308,7 @@
       "thread_name": "worker-1"
      },
      "span": {
-      "trace_id": "73316907613830edc73f35a0b435dfaf",
+      "trace_id": "aa6591ab0569749becb5fd50c237ddcc",
       "span_id": "0000000000000024"
      },
      "process_order": null,
@@ -324,44 +352,6 @@
      "end": "2025-11-14T00:26:43.000000Z",
      "end_unix_nano": "1763080003000000000",
      "start_observed": false,
-     "group": 0,
-     "queue": "alerts-topic",
-     "consumer": {
-      "service_name": "audit-fn",
-      "client_id": "2026/11/28/[$LATEST]9f8e7d",
-      "source": "lambda",
-      "pid": 4242,
-      "thread_name": "MainThread",
-      "faas_name": "audit-fn",
-      "faas_invocation_id": "req-3c4d-audit-fn-1"
-     },
-     "span": {
-      "trace_id": "557a616ccbb39a0e4d7e40bcfdcb2be1",
-      "span_id": "0000000000000027"
-     },
-     "process_order": {
-      "scope": "44444444-4444-4444-8444-444444444444",
-      "issued": null,
-      "returned": 10
-     },
-     "delivery": 1,
-     "receive_count": null,
-     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
-     "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
-     "function": "audit-fn",
-     "after": []
-    },
-    {
-     "id": "e3",
-     "type": "lambda_outcome",
-     "inferred": false,
-     "time": "2025-11-14T00:26:43.500000Z",
-     "time_unix_nano": "1763080003500000000",
-     "start": "2025-11-14T00:26:43.500000Z",
-     "start_unix_nano": "1763080003500000000",
-     "end": "2025-11-14T00:26:43.500000Z",
-     "end_unix_nano": "1763080003500000000",
-     "start_observed": true,
      "group": 1,
      "queue": "alerts-topic",
      "consumer": {
@@ -374,7 +364,55 @@
       "faas_invocation_id": "req-3c4d-audit-fn-1"
      },
      "span": {
-      "trace_id": "c3478db4df0e7de50f51e23a19a6b925",
+      "trace_id": "401441e170cb10e3ce873dc32581a4c7",
+      "span_id": "0000000000000027"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": null,
+      "returned": 10
+     },
+     "delivery": 1,
+     "receive_count": null,
+     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
+     "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+     "function": "audit-fn",
+     "after": [
+      {
+       "event": "e1",
+       "type": "published",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The publish to topic alerts-topic ended (2025-11-14T00:26:41.000000Z) before the function got this event (2025-11-14T00:26:43.000000Z), on the hosts' clocks."
+      }
+     ]
+    },
+    {
+     "id": "e3",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:26:43.500000Z",
+     "time_unix_nano": "1763080003500000000",
+     "start": "2025-11-14T00:26:43.500000Z",
+     "start_unix_nano": "1763080003500000000",
+     "end": "2025-11-14T00:26:43.500000Z",
+     "end_unix_nano": "1763080003500000000",
+     "start_observed": true,
+     "group": 2,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "audit-fn",
+      "client_id": "2026/11/28/[$LATEST]9f8e7d",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "audit-fn",
+      "faas_invocation_id": "req-3c4d-audit-fn-1"
+     },
+     "span": {
+      "trace_id": "aecd58cb5737368c8d055324c8c5f12d",
       "span_id": "0000000000000028"
      },
      "process_order": {
@@ -385,15 +423,6 @@
      "outcome": "success",
      "delivery": 1,
      "after": [
-      {
-       "event": "e1",
-       "type": "published",
-       "sources": [
-        "clock"
-       ],
-       "source": "clock",
-       "why": "The publish to topic alerts-topic ended (2025-11-14T00:26:41.000000Z) before this started (2025-11-14T00:26:43.500000Z), on the hosts' clocks."
-      },
       {
        "event": "e2",
        "type": "received",
@@ -411,6 +440,13 @@
     "edges": [
      {
       "from": "e1",
+      "to": "e2",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e1",
       "to": "e3",
       "sources": [
        "clock"
@@ -426,7 +462,7 @@
      }
     ],
     "edges_by_source": {
-     "clock": 2,
+     "clock": 3,
      "process_order": 1,
      "receive_count": 0,
      "sqs_timestamps": 0
