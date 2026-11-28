@@ -22,6 +22,12 @@ import { FirstRun } from "../src/design/index.ts";
 import { lookupEmpty, stuckEmpty } from "../src/messages/empty.tsx";
 import { MESSAGE_COLUMNS, messageLevel, type MessageRow } from "../src/messages/columns.tsx";
 import { rabbitKeyOf } from "../shell/message.tsx";
+import { QueueTotals, overviewFootText } from "../shell/overview.tsx";
+import { QueuePage } from "../src/queue/QueuePage.tsx";
+import { fromSelfHosted, type SeriesResponse } from "../src/queue/selfhosted.ts";
+import type { QueueHrefs } from "../src/queue/types.ts";
+import { QueueNowLive, RABBITMQ_NOT_LISTED } from "../src/now/QueueNowLive.tsx";
+import type { InQueueView } from "../src/model/in-queue.ts";
 
 const load = (f: string) => JSON.parse(readFileSync(new URL(`./fixtures/${f}`, import.meta.url), "utf8")) as { timelines: Timeline[]; items?: Record<string, unknown>[] };
 const amqp = load("amqp-timelines.json");
@@ -251,4 +257,85 @@ test("the Messages list shows a RabbitMQ message's ID as set, with its badge and
   assert.equal(col("state").text(fan), "Done");
   assert.equal(col("state").text(items.find((m) => m.message_id === "~rabbitmq~m-stuck")!), "No ack seen");
   assert.equal(messageLevel(items.find((m) => m.message_id === "~rabbitmq~m-loop")!).word, "Delivered more than once");
+});
+
+/* ── the queue page and "In ‹queue› now" (QV-800) ──────────────────── */
+
+// SQS's words that a RabbitMQ queue's page and sections must not use (QV-800's report)
+const SQS_QUEUE_WORDS = /SQS|AWS|[Vv]isibility|maxReceiveCount|Standard queue|FIFO queue|\bDeleted?\b|\bDeletes\b|re-received|[Rr]eceives\b/;
+const RULES = (html: string, words: string) => {
+  assert.doesNotMatch(html, / title="|<title>|[→←↗↑×]|uppercase|tracking-/);
+  assert.doesNotMatch(words, / · |—| – /);
+};
+const AMQP_URL = "amqp://rabbitmq/%2F/rmq-orders";
+const T0 = Date.UTC(2026, 10, 28, 12, 0, 0);
+const rmqSeries: SeriesResponse = {
+  queue: { key: AMQP_URL, name: "rmq-orders", account: null, region: null, fifo: false },
+  from_ms: T0 - 3_600_000, to_ms: T0, step_s: 60, max_receive_count: 5,
+  series: Array.from({ length: 60 }, (_, i) => ({
+    t_ms: T0 - 3_600_000 + i * 60_000, sends: 10, receives: 11, re_receives: 1, handled: 9, failed: 1, dlq_seen: i === 30 ? 1 : 0, dlq_inferred: i === 40 ? 1 : 0,
+    no_send_receives: i === 2 ? 1 : 0, p95_queue_ms: 40, p95_handler_ms: 120, queue_samples: 60, handler_samples: 60,
+  })),
+  versions: [],
+};
+const rmqFlow: Flow = {
+  key: AMQP_URL, queue: "rmq-orders", name: "rmq-orders", url: AMQP_URL, account: null, region: null, lastSeen: T0, sent: 600, received: 660, deleted: 540, visibilityChanges: 12,
+  producers: [{ name: "orders-api", n: 600, lambda: false }], consumers: [{ name: "orders-worker", n: 660, lambda: false }], avgBytes: 210, dlq: { name: "rmq-orders.dlq", received: 2 },
+};
+const qHref: QueueHrefs = {
+  queues: "/overview", queue: (n) => `/queue?name=${n}`, stuck: (q) => `/issues?queue=${q}`, range: (p) => `/queue?range=${p}`,
+  messages: () => null,
+};
+
+test("a RabbitMQ queue's page is in RabbitMQ's words: its badge, x-delivery-limit, deliveries and acks, and no SQS console", () => {
+  for (const awsOn of [false, true]) {
+    const data = fromSelfHosted({ series: rmqSeries, flow: rmqFlow, stuck: { count: 2, more: false }, endsNow: true, awsOn });
+    const html = renderToStaticMarkup(h(QueuePage, { name: "rmq-orders", data, href: qHref, sel: null, onSelect: () => {}, split: false, onSplit: () => {} }));
+    const words = text(html);
+    assert.doesNotMatch(words, SQS_QUEUE_WORDS, `awsOn ${awsOn}: ${words.match(SQS_QUEUE_WORDS)?.[0]}`);
+    RULES(html, words);
+    assert.match(html, /data-system="rabbitmq"[^>]*>RabbitMQ</);
+    assert.match(words, /x-delivery-limit 5 set on this server/);
+    assert.match(words, /Publishes and handled per minute .*Deliveries and handled per minute/);
+    assert.match(words, /over x-delivery-limit \(inferred\)/);
+    assert.match(words, /deliveries that were never acked/);
+    assert.match(words, /From delivery to ack or processing error/);
+    assert.match(words, /Trailbeam makes no calls to RabbitMQ\. .*ready or unacked.*RabbitMQ management UI/);
+    assert.match(words, /Last delivery|Deliveries/);
+  }
+});
+
+test("In ‹queue› now for a RabbitMQ queue: acks and moves seen, no visibility timeout, no lane counted to zero", () => {
+  const view: InQueueView = {
+    nowMs: T0, config: { visibilityTimeoutS: null, retentionS: null, maxReceiveCount: 5, dlq: null, arn: null, visibilityKnown: false },
+    held: [], capped: false, instrumented: { visible: 0, inFlight: 0 }, totals: null, uninstrumented: null, notSeenOnDlq: [], seenOnDlq: 3,
+    deleted: [{ id: "~rabbitmq~a", atMs: T0 - 2_000 }, { id: "~rabbitmq~b", atMs: T0 - 9_000 }], producers: [],
+  };
+  const live = { status: "none", detail: "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS." } as never;
+  const html = renderToStaticMarkup(h(QueueNowLive, { queue: "rmq-orders", view, live, heldTotal: 0, consumer: "orders-worker", fifo: false, seenDlq: "rmq-orders.dlq",
+    hrefs: { message: (id) => `/m/${id}`, events: (q) => `/events?q=${encodeURIComponent(q)}` }, system: "rabbitmq" }));
+  const words = text(html);
+  assert.doesNotMatch(words, SQS_QUEUE_WORDS, String(words.match(SQS_QUEUE_WORDS)?.[0]));
+  RULES(html, words);
+  assert.match(words, /A delivery stays with its consumer until it is acked, requeued or refused, or its channel closes/);
+  assert.match(words, /x-delivery-limit 5 ?, dead-letter queue rmq-orders\.dlq \(seen in x-death headers\)\. A delivery/);
+  assert.match(words, /Acked in the last minute 2 Dead-lettered in the past hour 3/);
+  assert.ok(words.includes(RABBITMQ_NOT_LISTED));
+  assert.doesNotMatch(words, /queue is empty|No messages in/);
+  assert.ok(html.includes(`href="/events?q=queue%3Armq-orders"`));
+});
+
+test("the Overview card's span counters and footer are in RabbitMQ's words for a RabbitMQ queue", () => {
+  const words = text(renderToStaticMarkup(h(QueueTotals, { f: rmqFlow, range: "the past hour" })));
+  assert.match(words, /Publishes 600 Deliveries 660 Acks 540 Requeues 12 Average body .* Delivered from its DLQ 2/);
+  assert.doesNotMatch(words, /Deletes|Visibility|Receive/);
+  const sqsWords = text(renderToStaticMarkup(h(QueueTotals, { f: { ...rmqFlow, key: "orders", url: null }, range: "the past hour" })));
+  assert.match(sqsWords, /Sends 600 Receives 660 Deletes 540 Visibility changes 12/);
+  const foot = (o: { aws: boolean; sqs: boolean; rabbit: boolean }) => overviewFootText({ ...o, from: "11:00", to: "12:00" });
+  assert.doesNotMatch(foot({ aws: false, sqs: false, rabbit: true }), /AWS|SQS/);
+  assert.match(foot({ aws: false, sqs: false, rabbit: true }), /no calls to RabbitMQ.*RabbitMQ management UI for the rest/);
+  assert.match(foot({ aws: false, sqs: true, rabbit: true }), /from AWS or RabbitMQ .*SQS console or the RabbitMQ management UI/);
+  assert.match(foot({ aws: true, sqs: true, rabbit: true }), /SQS and CloudWatch, for the queues named .* no calls to RabbitMQ/);
+  assert.equal(foot({ aws: false, sqs: true, rabbit: false }),
+    "Counts are of the spans your services reported between 11:00 and 12:00 UTC. Trailbeam reads nothing from AWS for these queues, so it can't see queue depth or the oldest message: open a queue's page for what it can see, and the SQS console for the rest.");
 });

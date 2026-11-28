@@ -10,6 +10,7 @@ import { MessageSequence, type QueueFacts, type SequenceTrigger } from "./Messag
 import { Watching } from "./Watching.tsx";
 import { Tooltip } from "../design/Tooltip.tsx";
 import { QueueLane, type LaneMessage } from "./QueueLane.tsx";
+import { RABBITMQ, type MessagingSystem } from "../systems.ts";
 
 /* "In ‹queue› now" on recorded data (model/in-queue.ts): the instrumented messages in the queue, each visible or in flight,
    under the lane drawn to SQS's own totals when the host read them, and to what the spans account for when it did not. The
@@ -52,9 +53,63 @@ export type QueueNowLiveProps = {
       redrive policy was not read: the page names it as seen in moves rather than saying there is none */
   seenDlq?: string | null;
   hrefs: QueueNowHrefs;
+  /** the queue's messaging system (QV-800): a RabbitMQ queue's section is in RabbitMQ's words. Amazon SQS when unset */
+  system?: MessagingSystem;
 };
 
-export function QueueNowLive({ queue, view, live, heldTotal, consumer, fifo, triggers = null, seenDlq = null, hrefs }: QueueNowLiveProps) {
+/** The RabbitMQ facts line: RabbitMQ has no visibility timeout, so none is counted down; the line says what ends a delivery. */
+export const RABBITMQ_NO_TIMEOUT = "A delivery stays with its consumer until it is acked, requeued or refused, or its channel closes";
+/** Why a RabbitMQ queue's section lists no message (queue_now.py lists SQS messages only). */
+export const RABBITMQ_NOT_LISTED = "Trailbeam makes no calls to RabbitMQ, so it can't see how many messages are ready or unacked, and it doesn't yet work out from the spans which RabbitMQ messages are in the queue now. The RabbitMQ management UI's Queues and Streams tab shows the queue's depth.";
+
+/* "In ‹queue› now" for a RabbitMQ queue (QV-800): the server lists no RabbitMQ message as in the queue (queue_now.py),
+   so there is no lane or list, only what the spans say: the acks of the past minute (stored as deletes, otlp.py) and
+   the moves seen in the past hour (deliveries on the dead-letter queue whose x-death header names this queue). */
+function RabbitNow({ queue, view, now, seenDlq, hrefs }: { queue: string; view: InQueueView; now: number; seenDlq: string | null; hrefs: QueueNowHrefs }) {
+  const cfg = view.config;
+  const dlq = cfg.dlq ?? seenDlq;
+  const max = cfg.maxReceiveCount;
+  const mono = "font-mono text-caption text-ink-2";
+  const facts = [
+    ...(max !== null ? [<>x-delivery-limit <span className={mono}>{max}</span></>] : []),
+    ...(dlq ? [<>{max !== null ? "dead-letter queue" : "Dead-letter queue"} <span className={mono}>{dlq}</span>{!cfg.dlq && " (seen in x-death headers)"}</>] : []),
+  ];
+  const stats: [string, number, string][] = [
+    ["Acked in the last minute", view.deleted.length, "Deliveries on this queue your services acked (basic.ack) in the past 60 seconds"],
+    ...(dlq ? [["Dead-lettered in the past hour", view.seenOnDlq, `Deliveries on ${dlq} to your services whose x-death header names ${queue}`] as [string, number, string]] : []),
+  ];
+  return (
+    <section className="overflow-hidden rounded-card border border-line bg-surface shadow-card" aria-label={`In ${queue} now`}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 pt-3.5 pb-3">
+        <h2 className="text-sm font-medium text-ink">In {queue} now</h2>
+        <p className="mr-auto text-[13px] text-ink-3">
+          {facts.map((f, i) => <Fragment key={i}>{i > 0 && ", "}{f}</Fragment>)}{facts.length > 0 && ". "}
+          {RABBITMQ_NO_TIMEOUT}.
+        </p>
+        <span className="inline-flex items-center gap-2 text-[13px] text-ink-3">
+          <i className="block size-1.5 rounded-full bg-good" aria-hidden />
+          Live <span className="font-mono text-caption tabular-nums text-ink-2">{fmtT(now).slice(0, 8)}</span>
+        </span>
+      </div>
+      <div className="border-y border-line bg-canvas/50 px-4 py-3">
+        <dl className="flex flex-wrap gap-x-10 gap-y-3">
+          {stats.map(([k, n, tip]) => (
+            <div key={k}>
+              <dt className="text-xs text-ink-3">{k}</dt>
+              <dd className="mt-0.5 font-mono text-[17px] font-medium tabular-nums text-ink"><Tooltip content={tip} tabIndex={0} className="cursor-default">{fmtNum(n)}</Tooltip></dd>
+            </div>
+          ))}
+        </dl>
+        <p className="mt-2 text-xs text-ink-3">{RABBITMQ_NOT_LISTED}</p>
+      </div>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-1 px-4 py-2 text-[13px] text-ink-3">
+        <UiLink href={hrefs.events(`queue:${queue}`)} className="inline-flex items-center gap-1 font-medium text-brand hover:underline">Open in Event explorer</UiLink>
+      </div>
+    </section>
+  );
+}
+
+export function QueueNowLive({ queue, view, live, heldTotal, consumer, fifo, triggers = null, seenDlq = null, hrefs, system }: QueueNowLiveProps) {
   // the clock, offset so the server's "now" and the browser's agree
   const [skew] = useState(() => (view ? Date.now() - view.nowMs : 0));
   const [now, setNow] = useState(() => view?.nowMs ?? 0);
@@ -85,6 +140,8 @@ export function QueueNowLive({ queue, view, live, heldTotal, consumer, fifo, tri
       </section>
     );
   }
+
+  if (system === RABBITMQ) return <RabbitNow queue={queue} view={view} now={now} seenDlq={seenDlq} hrefs={hrefs} />;
 
   const cfg = view.config;
   /* the dead-letter queue: the redrive policy's when it was read, else the one moves were seen to. With neither, the page

@@ -25,10 +25,26 @@ import { eventsHref, timelineEventsQuery } from "./events.tsx";
 import { qs } from "./lists.tsx";
 import { ShellFrame, ShellSearch } from "./frame.tsx";
 import { issuesHref } from "./issues.tsx";
+import { RABBITMQ, systemOfQueueUrl } from "../src/systems.ts";
 
 const DOCS = "https://github.com/nick-lennox/trailbeam/blob/main/docs/api.md#list-flows";
 const atOf = (f: Pick<Flow, "account" | "region">) => (f.account ? `${f.account}:${f.region ?? ""}` : null);
 const clock = (ms: number) => new Date(ms).toISOString().slice(11, 16);
+/** A RabbitMQ queue's flow (QV-800): its URL is amqp:// (contract A3). */
+const isRabbitFlow = (f: Pick<Flow, "url" | "key">) => systemOfQueueUrl(f.url ?? f.key) === RABBITMQ;
+
+/**
+ * The footer's sentence on what Trailbeam can't see, for the systems the page's queues are on: it reads nothing from
+ * RabbitMQ ever, and from AWS only for the queues named in the server's AWS settings (`aws`).
+ */
+export function overviewFootText(o: { aws: boolean; sqs: boolean; rabbit: boolean; from: string; to: string }): string {
+  const counts = `Counts are of the spans your services reported between ${o.from} and ${o.to} UTC.`;
+  const rabbitNote = "Trailbeam makes no calls to RabbitMQ, so it can't see a RabbitMQ queue's depth or its oldest message: the RabbitMQ management UI shows them.";
+  if (o.aws) return `${counts} Depth, the oldest message and each queue's settings are from SQS and CloudWatch, for the queues named in the server's AWS settings.${o.rabbit ? ` ${rabbitNote}` : ""}`;
+  if (o.rabbit && !o.sqs) return `${counts} Trailbeam makes no calls to RabbitMQ, so it can't see queue depth or the oldest message: open a queue's page for what it can see, and the RabbitMQ management UI for the rest.`;
+  if (o.rabbit) return `${counts} Trailbeam reads nothing from AWS or RabbitMQ for these queues, so it can't see queue depth or the oldest message: open a queue's page for what it can see, and the SQS console or the RabbitMQ management UI for the rest.`;
+  return `${counts} Trailbeam reads nothing from AWS for these queues, so it can't see queue depth or the oldest message: open a queue's page for what it can see, and the SQS console for the rest.`;
+}
 
 /** The server's default retention in ms ("7d", "36h"), or null for forever or unknown. */
 function retentionMs(text: string | undefined): number | null {
@@ -61,18 +77,27 @@ async function nowOf(flows: Flow[], minutes: number): Promise<Record<string, Que
 }
 
 /** The range's totals for one queue, from its spans: what the open-source Overview's table showed. */
-function QueueTotals({ f, range }: { f: Flow; range: string }) {
+export function QueueTotals({ f, range }: { f: Flow; range: string }) {
   const l = lambdaDeletes(f);
-  const rows: [string, React.ReactNode][] = [
+  // a RabbitMQ queue's in its words (QV-800): an ack is stored as a delete, a requeue (nack or reject, requeue = true) as a visibility change (otlp.py)
+  const rabbit = isRabbitFlow(f);
+  const rows: [string, React.ReactNode][] = rabbit ? [
+    ["Publishes", fmtNum(f.sent)],
+    ["Deliveries", fmtNum(f.received)],
+    ["Acks", fmtNum(f.deleted)],
+    ["Requeues", fmtNum(f.visibilityChanges)],
+  ] : [
     ["Sends", fmtNum(f.sent)],
     ["Receives", fmtNum(f.received)],
     ["Deletes", l === "all"
       ? <Tooltip content={LAMBDA_DELETES_HINT} className="font-sans text-ink-3">By Lambda</Tooltip>
       : <>{fmtNum(f.deleted)}{l === "mixed" && <Tooltip content={LAMBDA_DELETES_HINT} className="ml-1 font-sans text-ink-3">and Lambda&rsquo;s</Tooltip>}</>],
     ["Visibility changes", fmtNum(f.visibilityChanges)],
-    ["Average body", f.avgBytes === null ? <span className="font-sans text-ink-3">No data</span> : fmtBytes(f.avgBytes)],
-    ["Received on its DLQ", f.dlq ? fmtNum(f.dlq.received) : <span className="font-sans text-ink-3">No DLQ seen</span>],
   ];
+  rows.push(
+    ["Average body", f.avgBytes === null ? <span className="font-sans text-ink-3">No data</span> : fmtBytes(f.avgBytes)],
+    [rabbit ? "Delivered from its DLQ" : "Received on its DLQ", f.dlq ? fmtNum(f.dlq.received) : <span className="font-sans text-ink-3">No DLQ seen</span>],
+  );
   return (
     <div className="border-t border-line px-4 py-3.5 text-xs">
       <p className="text-ink-3">From spans, in {range}</p>
@@ -278,9 +303,7 @@ export function OverviewPage() {
           partMessages: (at) => { const f = byLabel.get(at.queue); return got && f && <ShellPartMessages key={`${at.queue}:${at.part}:${at.producer ?? at.consumer ?? ""}`} at={at} queue={f.name} keys={partQueueKeys(flows, f, at.part)} window={got.window} time={u.time} live={got.data.info[at.queue]?.live} />; },
           queueFacts: (label) => { const f = byLabel.get(label); return f ? <QueueTotals f={f} range={range} /> : null; },
           foot: got && <>
-            {got.aws
-              ? <p>Counts are of the spans your services reported between {clock(got.window.fromMs)} and {clock(got.window.toMs)} UTC. Depth, the oldest message and each queue&rsquo;s settings are from SQS and CloudWatch, for the queues named in the server&rsquo;s AWS settings.</p>
-              : <p>Counts are of the spans your services reported between {clock(got.window.fromMs)} and {clock(got.window.toMs)} UTC. Trailbeam reads nothing from AWS for these queues, so it can&rsquo;t see queue depth or the oldest message: open a queue&rsquo;s page for what it can see, and the SQS console for the rest.</p>}
+            <p>{overviewFootText({ aws: got.aws, sqs: flows.some((f) => !isRabbitFlow(f)), rabbit: flows.some(isRabbitFlow), from: clock(got.window.fromMs), to: clock(got.window.toMs) })}</p>
             {got.window.clipped && <p className="mt-1">Spans before {new Date(got.window.fromMs).toISOString().slice(0, 16).replace("T", " ")} UTC aren&rsquo;t kept on this server.</p>}
             {state.kind === "ok" && state.stale && <p className="mt-1" role="status">Couldn&rsquo;t refresh at {clock(state.stale.at)} UTC: {state.stale.message}. These figures are from {clock(state.at)} UTC.</p>}
             <p className="mt-1">The same data as JSON: <a className="font-mono text-caption text-brand hover:underline" href={json}>/api/flows</a></p>

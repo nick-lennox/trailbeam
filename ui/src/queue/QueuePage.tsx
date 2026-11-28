@@ -19,6 +19,8 @@ import { TopBar, type Fresh } from "../design/TopBar.tsx";
 import { UiLink, type LinkProps } from "../design/nav.tsx";
 import { Tooltip } from "../design/Tooltip.tsx";
 import { Badge } from "../design/Badge.tsx";
+import { SystemBadge } from "../design/SystemBadge.tsx";
+import { RABBITMQ, systemOfQueueUrl } from "../systems.ts";
 import { Chart, ChartSkeleton, Key, Tag, type ChartLine, type ChartMarker, type LegendItem } from "./Chart.tsx";
 import {
   NO_VERDICT, SPAN_HEALTH_NOTE, collapseMarkers, consoleUrl, coverageText, fmtMs, fmtNum, fmtRate, fmtS, grid, onGrid, perMin,
@@ -81,6 +83,41 @@ const AWS_REASON: Record<Exclude<QueueAwsView["status"], "ok">, (d: string | nul
   not_configured: () => "This server has no AWS identity to read with.",
   failed: (d) => `AWS answered: ${d ?? "an error"}`,
 };
+
+/*
+  A RabbitMQ queue (QV-800), told by its URL (amqp://, contract A3): the page says what RabbitMQ calls each step and
+  setting (published, delivered, acked, requeued, x-delivery-limit) and none of SQS's (visibility timeout,
+  maxReceiveCount, the SQS console). Trailbeam makes no calls to RabbitMQ, so an AWS answer the host sent for one is
+  not drawn. The queue's type (quorum or classic) is in no span, so the page names the system and not the type.
+*/
+const isRabbit = (q: { url?: string | null; key: string }) => systemOfQueueUrl(q.url ?? q.key) === RABBITMQ;
+
+type Words = {
+  limit: string; limitTip: string; dlqSeen: string; send: string; sends: string; receives: string; receive: string; again: string;
+  inferred: string; gapCaption: string; queueCaption: string; handlerCaption: string;
+};
+const SQS_WORDS: Words = {
+  limit: "maxReceiveCount",
+  limitTip: "Trailbeam makes no AWS calls, so it doesn't read the queue's settings. maxReceiveCount is set in the server's config (max_receive_count).",
+  dlqSeen: "seen on a move", send: "send", sends: "sends", receives: "receives", receive: "receive", again: "re-received",
+  inferred: "reached maxReceiveCount (inferred)",
+  gapCaption: "The gap between the lines is receives that were never deleted.",
+  queueCaption: "From send to first receive. Waits after a failed receive show as re-receives in the chart above.",
+  handlerCaption: "From receive to delete or processing error.",
+};
+const RABBITMQ_WORDS: Words = {
+  limit: "x-delivery-limit",
+  limitTip: "Trailbeam makes no calls to RabbitMQ, so it doesn't read the queue's arguments. x-delivery-limit is set in the server's config (delivery_limit).",
+  dlqSeen: "seen in an x-death header", send: "publish", sends: "publishes", receives: "deliveries", receive: "delivery", again: "redelivered",
+  inferred: "over x-delivery-limit (inferred)",
+  gapCaption: "The gap between the lines is deliveries that were never acked.",
+  queueCaption: "From publish to first delivery. Waits after a requeue show as redeliveries in the chart above.",
+  handlerCaption: "From delivery to ack or processing error.",
+};
+const cap = (s: string) => s[0].toUpperCase() + s.slice(1);
+const wordsOf = (d: QueuePageData) => (isRabbit(d.queue) ? RABBITMQ_WORDS : SQS_WORDS);
+/** What AWS said about the queue: nothing for a RabbitMQ queue. */
+const awsOf = (d: QueuePageData) => (isRabbit(d.queue) ? null : d.aws);
 
 /** "14:30 to 14:32", with dates when the window crosses midnight. */
 const fromTo = (fromMs: number, toMs: number) => {
@@ -145,7 +182,8 @@ function HealthMark({ tone, why, tip }: { tone: Tone; why: string; tip?: string 
 function Header({ p, d }: { p: QueuePageProps; d: QueuePageData | null }) {
   const Link = p.Link ?? UiLink;
   const q = d?.queue ?? { name: p.name, account: null, region: null, fifo: p.name.endsWith(".fifo"), key: p.name };
-  const console = consoleUrl(q);
+  const rabbit = isRabbit(q);
+  const console = rabbit ? null : consoleUrl(q);
   const h = d?.health;
   const spanTip = h?.basis === "spans" ? SPAN_HEALTH_NOTE : undefined;
   return (
@@ -167,7 +205,7 @@ function Header({ p, d }: { p: QueuePageProps; d: QueuePageData | null }) {
                 </Tooltip>
               </>
             ) : <span className="text-xs">{d.noHealth ?? NO_VERDICT}</span>)}
-            {d && <span>{q.fifo ? "FIFO queue" : "Standard queue"}</span>}
+            {rabbit ? <SystemBadge system={RABBITMQ} /> : d && <span>{q.fifo ? "FIFO queue" : "Standard queue"}</span>}
             {q.account && <span>Account <span className={`${mono} text-caption text-ink-2`}>{q.account}</span></span>}
             {q.region && <span>Region <span className={`${mono} text-caption text-ink-2`}>{q.region}</span></span>}
             {d?.sample && <Badge tone="brand">Sample data</Badge>}
@@ -185,21 +223,21 @@ function Header({ p, d }: { p: QueuePageProps; d: QueuePageData | null }) {
   );
 }
 
-const NOT_KNOWN = "Trailbeam makes no AWS calls, so it doesn't read the queue's settings. maxReceiveCount is set in the server's config (max_receive_count).";
-
 function SettingsPanel({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
   const Link = p.Link ?? UiLink;
-  const aws = d.aws;
+  const aws = awsOf(d);
+  const w = wordsOf(d);
   const read = aws?.status === "ok" && aws.settings ? aws.settings : null;
   const dlqName = read?.dlqName ?? d.dlqSeen?.name ?? null;
-  const tip = aws ? undefined : NOT_KNOWN;
+  const tip = aws ? undefined : w.limitTip;
   const cells: Cell[] = [
-    {
+    // RabbitMQ has no visibility timeout: a delivery is the consumer's until it acks, requeues or refuses it, or its channel closes
+    ...(isRabbit(d.queue) ? [] : [{
       label: "Visibility timeout", tip,
       value: read ? (read.visibilityTimeoutS !== null ? fmtS(read.visibilityTimeoutS) : <Words>Not set</Words>) : <Words>{aws ? "Not read" : "Not known"}</Words>,
-    },
+    }]),
     {
-      label: "maxReceiveCount", tip,
+      label: w.limit, tip,
       value: read ? (read.maxReceiveCount ?? <Words>None</Words>)
         : aws ? <Words>Not read</Words>
           : d.configured?.maxReceiveCount != null ? d.configured.maxReceiveCount
@@ -210,7 +248,7 @@ function SettingsPanel({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
       label: "Dead-letter queue",
       value: dlqName ? <Link href={p.href.queue(dlqName)} className="break-all text-caption hover:text-brand hover:underline">{dlqName}</Link>
         : <Words>{aws ? (read ? "None" : "Not read") : "None seen"}</Words>,
-      note: dlqName && !read?.dlqName ? <Tag>seen on a move</Tag> : undefined,
+      note: dlqName && !read?.dlqName ? <Tag>{w.dlqSeen}</Tag> : undefined,
     },
     ...(read?.retentionS != null ? [{ label: "Retention", value: fmtS(read.retentionS) }] : []),
     ...(read && (read.delayS ?? 0) > 0 ? [{ label: "Delivery delay", value: fmtS(read.delayS!) }] : []),
@@ -238,7 +276,8 @@ function NowPanel({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
     const vs = series.map((b) => b[k]).filter((v): v is number => v !== null);
     return vs.length ? fmtMs(Math.max(...vs)) : none;
   };
-  const now = d.aws?.status === "ok" ? d.aws.now : null;
+  const aws = awsOf(d);
+  const now = aws?.status === "ok" ? aws.now : null;
   const asOf = (t: number | null) => (t ? `as of ${utc(t)} UTC` : undefined);
   const np = <Words>Not in CloudWatch yet</Words>;
   const cells: Cell[] = [
@@ -246,13 +285,13 @@ function NowPanel({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
       { label: "Visible", value: now.visible === null ? np : fmtNum(now.visible) },
       { label: "In flight", value: now.inFlight === null ? np : fmtNum(now.inFlight) },
       { label: "Oldest message", value: now.oldestS === null ? np : fmtS(now.oldestS), note: asOf(now.oldestAt) },
-      ...(d.aws?.settings?.dlqName ? [{
+      ...(aws?.settings?.dlqName ? [{
         label: "In the dead-letter queue",
         value: now.dlqDepth === null ? np : <>{fmtNum(now.dlqDepth)}{now.dlqChange ? <span className="text-ink-3"> ({now.dlqChange > 0 ? "+" : ""}{fmtNum(now.dlqChange)})</span> : null}</>,
         note: asOf(now.dlqAt),
       }] : []),
     ] : []),
-    { label: "Sends per minute", value: rate("sends"), note: "last 5 minutes" },
+    { label: isRabbit(d.queue) ? "Publishes per minute" : "Sends per minute", value: rate("sends"), note: "last 5 minutes" },
     { label: "Handled per minute", value: rate("handled"), note: "last 5 minutes" },
     { label: "p95 in queue", value: worst("p95QueueMs"), note: "highest minute in the range" },
     { label: "p95 in handler", value: worst("p95HandlerMs"), note: "highest minute in the range" },
@@ -293,7 +332,9 @@ function SpanCharts({ d, p, hover, setHover }: { d: QueuePageData; p: QueuePageP
   const inProgress = range.endsNow;
   const fmtR = (n: number) => fmtRate(n);
   const fmtSec = (n: number) => (n === 0 ? "0" : fmtS(n));
-  const vt = d.aws?.status === "ok" ? d.aws.settings?.visibilityTimeoutS ?? null : null;
+  const w = wordsOf(d);
+  const aws = awsOf(d);
+  const vt = aws?.status === "ok" ? aws.settings?.visibilityTimeoutS ?? null : null;
   const rules = vt ? [{ value: vt, label: `visibility timeout ${fmtS(vt)}` }] : [];
   const hasVersions = d.series.some((b) => b.byVersion?.some((v) => v.version !== null));
   const split = p.split && hasVersions;
@@ -313,8 +354,8 @@ function SpanCharts({ d, p, hover, setHover }: { d: QueuePageData; p: QueuePageP
 
   const handled: ChartLine = { key: "handled", label: "handled", color: HANDLER, values: rate("handled") };
   const sendsLines: ChartLine[] = split
-    ? [{ key: "sends", label: "sends", color: SEND, values: rate("sends") }, { ...handled, opacity: 0, quiet: true }, ...versionLines(at, "handled", HANDLER, (v) => perMin(v, range.stepS))]
-    : [{ key: "sends", label: "sends", color: SEND, values: rate("sends") }, handled];
+    ? [{ key: "sends", label: w.sends, color: SEND, values: rate("sends") }, { ...handled, opacity: 0, quiet: true }, ...versionLines(at, "handled", HANDLER, (v) => perMin(v, range.stepS))]
+    : [{ key: "sends", label: w.sends, color: SEND, values: rate("sends") }, handled];
   const noSend = d.series.reduce((n, b) => n + b.noSendReceives, 0);
   const marks = at.flatMap((b, i) => [
     ...(b && b.dlqSeen > 0 ? [{ i, kind: "seen" as const, n: b.dlqSeen }] : []),
@@ -327,34 +368,51 @@ function SpanCharts({ d, p, hover, setHover }: { d: QueuePageData; p: QueuePageP
 
   return (
     <div className="grid gap-3 lg:grid-cols-2">
-      <Chart {...common} title="Sends and handled per minute" source="spans" fmt={fmtR} lines={sendsLines}
+      <Chart {...common} title={`${cap(w.sends)} and handled per minute`} source="spans" fmt={fmtR} lines={sendsLines}
         band={{ upper: "sends", lower: "handled", color: SEND }}
         legend={[...legendOf(sendsLines), ...versionLegend(HANDLER, "handled"), ...markerLegend]}
-        caption="Sends above handled means work is arriving faster than it's finished."
-        tip={(i) => raw(i, [["sends", "sends"], ["handled", "handled"]])} />
-      <Chart {...common} title="Receives and handled per minute" source="spans" fmt={fmtR}
-        lines={[{ key: "receives", label: "receives", color: WAIT, values: rate("receives") }, handled]} marks={marks}
-        legend={[{ label: "receives", color: WAIT }, { label: "handled", color: HANDLER }, { label: "moved to the DLQ (seen)", color: LOST, shape: "diamond" }, { label: "reached maxReceiveCount (inferred)", color: LOST, shape: "diamond-dashed" }, ...markerLegend]}
-        caption="The gap between the lines is receives that were never deleted."
+        caption={`${cap(w.sends)} above handled means work is arriving faster than it's finished.`}
+        tip={(i) => raw(i, [[w.sends, "sends"], ["handled", "handled"]])} />
+      <Chart {...common} title={`${cap(w.receives)} and handled per minute`} source="spans" fmt={fmtR}
+        lines={[{ key: "receives", label: w.receives, color: WAIT, values: rate("receives") }, handled]} marks={marks}
+        legend={[{ label: w.receives, color: WAIT }, { label: "handled", color: HANDLER }, { label: "moved to the DLQ (seen)", color: LOST, shape: "diamond" }, { label: w.inferred, color: LOST, shape: "diamond-dashed" }, ...markerLegend]}
+        caption={w.gapCaption}
         tip={(i) => {
           const b = at[i];
-          return b ? [...raw(i, [["receives", "receives"], ["handled", "handled"]]), `Of which re-received: ${fmtNum(b.reReceives)}`, ...(b.dlqSeen ? [`Moved to the DLQ (seen): ${b.dlqSeen}`] : []), ...(b.dlqInferred ? [`Reached maxReceiveCount (inferred): ${b.dlqInferred}`] : [])] : [];
+          return b ? [...raw(i, [[w.receives, "receives"], ["handled", "handled"]]), `Of which ${w.again}: ${fmtNum(b.reReceives)}`, ...(b.dlqSeen ? [`Moved to the DLQ (seen): ${b.dlqSeen}`] : []), ...(b.dlqInferred ? [`${cap(w.inferred)}: ${b.dlqInferred}`] : [])] : [];
         }} />
       <Chart {...common} title="p95 time in queue (s)" source="spans" fmt={fmtSec} lines={queueLines} rules={rules}
         legend={[...legendOf(queueLines), ...versionLegend(WAIT, "p95 in queue"), ...ruleLegend, ...markerLegend]}
-        caption={<>From send to first receive. Waits after a failed receive show as re-receives in the chart above.{noSend > 0 && <> {fmtNum(noSend)} {noSend === 1 ? "receive had no recorded send and isn’t" : "receives had no recorded send and aren’t"} counted.</>}</>} />
+        caption={<>{w.queueCaption}{noSend > 0 && <> {fmtNum(noSend)} {noSend === 1 ? `${w.receive} had no recorded ${w.send} and isn’t` : `${w.receives} had no recorded ${w.send} and aren’t`} counted.</>}</>} />
       <Chart {...common} title="p95 time in handler (s)" source="spans" fmt={fmtSec} lines={handlerLines} rules={rules}
         legend={[...legendOf(handlerLines), ...versionLegend(HANDLER, "p95 in handler"), ...ruleLegend, ...markerLegend]}
-        caption="From receive to delete or processing error." />
+        caption={w.handlerCaption} />
     </div>
   );
 }
 
 function CloudWatchBand({ d, p, hover, setHover }: { d: QueuePageData; p: QueuePageProps; hover: number | null; setHover: (i: number | null) => void }) {
   const Link = p.Link ?? UiLink;
-  const aws = d.aws;
+  const aws = awsOf(d);
   const console = consoleUrl(d.queue);
   const roleLink = p.href.connections && <> <Link href={p.href.connections} className={link}>Check the role in Connections</Link></>;
+  if (isRabbit(d.queue)) {
+    return (
+      <Panel title="What Trailbeam can’t see here">
+        <div className={`border-t border-line px-4 py-3 ${BAND}`}>
+          <p>Trailbeam makes no calls to RabbitMQ. It records what your services report, so it can&rsquo;t see:</p>
+          <ul className="mt-1 list-disc pl-5">
+            <li>how many messages are ready or unacked;</li>
+            <li>the oldest message&rsquo;s age;</li>
+            <li>how many are in the dead-letter queue;</li>
+            <li>messages published or delivered by services without Trailbeam;</li>
+            <li>whether the queue is a quorum or a classic queue, and its arguments.</li>
+          </ul>
+          <p className="mt-2">The RabbitMQ management UI&rsquo;s Queues and Streams tab shows these.</p>
+        </div>
+      </Panel>
+    );
+  }
   if (!aws) {
     return (
       <Panel title="What Trailbeam can’t see here">
@@ -474,6 +532,7 @@ function triggerLine(t: Trigger) {
 
 function Tables({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
   const Link = p.Link ?? UiLink;
+  const w = wordsOf(d);
   const [moreS, setMoreS] = useState(false);
   const [moreC, setMoreC] = useState(false);
   const mins = Math.max(1, (d.range.toMs - d.range.fromMs) / 60_000);
@@ -528,11 +587,11 @@ function Tables({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
         <div className="overflow-x-auto border-t border-line">
           <table className="w-full text-sm">
             <thead><tr>
-              <th scope="col" className={`${TH} pl-4`}>Service</th><th scope="col" className={`${TH} text-right`}>Sends per minute</th>
-              {sCols.versions && <th scope="col" className={TH}>Versions</th>}{sCols.last && <th scope="col" className={`${TH} pr-4 text-right`}>Last send</th>}
+              <th scope="col" className={`${TH} pl-4`}>Service</th><th scope="col" className={`${TH} text-right`}>{cap(w.sends)} per minute</th>
+              {sCols.versions && <th scope="col" className={TH}>Versions</th>}{sCols.last && <th scope="col" className={`${TH} pr-4 text-right`}>Last {w.send}</th>}
             </tr></thead>
             <tbody>
-              {senders.length === 0 && <tr><td colSpan={sSpan} className={`${TD} border-b-0 pl-4 text-ink-3`}>No service reported a send on this queue in the range.</td></tr>}
+              {senders.length === 0 && <tr><td colSpan={sSpan} className={`${TD} border-b-0 pl-4 text-ink-3`}>No service reported a {w.send} on this queue in the range.</td></tr>}
               {(moreS ? senders : senders.slice(0, 8)).map((s) => (
                 <tr key={s.service} className={ROW}>
                   <td className={`${TD} pl-4`}>{name(s.service)}</td>
@@ -550,13 +609,13 @@ function Tables({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
         <div className="overflow-x-auto border-t border-line">
           <table className={`w-full text-sm ${cSpan > 4 ? "min-w-[720px]" : ""}`}>
             <thead><tr>
-              <th scope="col" className={`${TH} pl-4`}>Consumer</th><th scope="col" className={`${TH} text-right`}>Receives</th>
+              <th scope="col" className={`${TH} pl-4`}>Consumer</th><th scope="col" className={`${TH} text-right`}>{cap(w.receives)}</th>
               {cCols.handled && <th scope="col" className={`${TH} text-right`}>Handled</th>}{cCols.failed && <th scope="col" className={`${TH} text-right`}>Failed</th>}
               {cCols.p95 && <th scope="col" className={`${TH} text-right`}>p95 in handler</th>}{cCols.versions && <th scope="col" className={TH}>Versions</th>}
-              {cCols.last && <th scope="col" className={`${TH} pr-4 text-right`}>Last receive</th>}
+              {cCols.last && <th scope="col" className={`${TH} pr-4 text-right`}>Last {w.receive}</th>}
             </tr></thead>
             <tbody>
-              {consumers.length === 0 && !(d.silentTriggers ?? []).length && <tr><td colSpan={cSpan} className={`${TD} border-b-0 pl-4 text-ink-3`}>No service reported a receive on this queue in the range.</td></tr>}
+              {consumers.length === 0 && !(d.silentTriggers ?? []).length && <tr><td colSpan={cSpan} className={`${TD} border-b-0 pl-4 text-ink-3`}>No service reported a {w.receive} on this queue in the range.</td></tr>}
               {(moreC ? consumers : consumers.slice(0, 8)).map(cRow)}
               {(d.silentTriggers ?? []).map((t) => (
                 <tr key={`t:${t.functionName}`} className={`${ROW} [&>td]:border-dashed`}>
@@ -676,7 +735,7 @@ export function QueuePage(p: QueuePageProps) {
           <div className="grid gap-3 lg:grid-cols-2">{SPAN_TITLES.map((t) => <ChartSkeleton key={t} title={t} />)}</div>
         ) : empty ? (
           <p className={`rounded-card border border-line bg-surface px-4 py-3 shadow-card ${BAND}`}>
-            No send or receive on <span className={`${mono} text-caption text-ink`}>{d.queue.name}</span> from {utc(d.range.fromMs, { date: true })} to {utc(d.range.toMs, { date: true })} UTC.
+            No {wordsOf(d).send} or {wordsOf(d).receive} on <span className={`${mono} text-caption text-ink`}>{d.queue.name}</span> from {utc(d.range.fromMs, { date: true })} to {utc(d.range.toMs, { date: true })} UTC.
             {" "}Try the <Link href={p.href.range("1d")} className={link}>past 24 hours</Link> or the <Link href={p.href.range("7d")} className={link}>past 7 days</Link>.
           </p>
         ) : (
