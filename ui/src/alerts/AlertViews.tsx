@@ -77,8 +77,8 @@ export function AlertMe({ cause, rule, view, canManage, actions, hrefs, sample =
 
   if (sample) return (
     <Tooltip content="Sample data. Alerts work on your own messages." className="shrink-0">
-      <Button size="sm" variant="ghost" disabled className="text-ink-3">
-        <Bell size={14} aria-hidden /><span className="hidden md:inline">Alert me</span><span className="sr-only md:hidden">Alert me</span>
+      <Button size="sm" variant="ghost" disabled aria-label="Alert me" className="text-ink-3">
+        <Bell size={14} aria-hidden /><span data-row-label="alert" className="hidden md:inline">Alert me</span><span className="sr-only md:hidden">Alert me</span>
       </Button>
     </Tooltip>
   );
@@ -87,7 +87,7 @@ export function AlertMe({ cause, rule, view, canManage, actions, hrefs, sample =
       <Button ref={button} size="sm" variant="ghost" aria-label={s.aria} aria-expanded={open} aria-haspopup="dialog" onClick={() => setOpen((o) => !o)}
         className={s.tone}>
         {s.firing && <span aria-hidden className="size-2 shrink-0 rounded-[2px] bg-critical" />}
-        <Icon size={14} aria-hidden /><span className="hidden md:inline" suppressHydrationWarning>{s.word}</span>
+        <Icon size={14} aria-hidden /><span data-row-label="alert" className="hidden md:inline" suppressHydrationWarning>{s.word}</span>
       </Button>
       {open && (
         <div ref={box} role="dialog" aria-label={rule ? "Edit the alert on this cause" : "Alert me about this cause"}

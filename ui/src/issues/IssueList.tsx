@@ -33,9 +33,24 @@ type View = Row & { n: number; here: Tally; cells: Tally[]; isNew: boolean };
 const defaultHref = (id: string) => `/issues/${encodeURIComponent(id)}`;
 /* The columns from 768 px. On a phone (QV-797) a row is one column: the issue, and its messages under it;
    the receives, the bars and the times wait for a wider screen, and so does the header that sorts by them.
-   The list comes before the filters there, so the issues are the first thing under the chart. */
-const COLS = "md:grid-cols-[minmax(12.5rem,1fr)_8.5rem_4.5rem_minmax(8rem,0.55fr)_4.75rem_4.75rem]";
+   The list comes before the filters there, so the issues are the first thing under the chart.
+   A row is its columns and then its actions (--row-actions), and the two never overlap (QV-873):
+   - below 1440 px there is no First seen column (the First seen filter still says which are new), and the
+     columns are a little narrower, so at 1280 px the row fits: 11 + 8 + 4.5 + 7 + 4.75 rem, 4 gaps and the
+     1 rem left padding come to 628 px, and with the 152 px of actions to 780 px, in a list 787 to 804 px wide;
+   - from 1440 px every column is back: 764 px, and 916 px with the actions;
+   - below 1536 px the row's controls are icons only (their labels are in aria-label), so triage, alert and link
+     always fit 9.5 rem; from 1536 px the triage control says who is assigned again, in 15 rem.
+   The list is never narrower than its columns and its actions, so a narrow window scrolls sideways instead.
+   The breakpoints are in rem (90rem = 1440 px, 2xl = 96rem = 1536 px): Tailwind can't order a px breakpoint
+   against md's 48rem, and put min-[1440px] before md, so md's columns won at every width. */
+const COLS = "md:grid-cols-[minmax(11rem,1fr)_8rem_4.5rem_minmax(7rem,0.55fr)_4.75rem] min-[90rem]:grid-cols-[minmax(12.5rem,1fr)_8.5rem_4.5rem_minmax(8rem,0.55fr)_4.75rem_4.75rem]";
+const LIST_MIN = "md:min-w-[48.75rem] min-[90rem]:min-w-[57.25rem] 2xl:min-w-[62.75rem]";
+const ACTIONS = "[--row-actions:9.5rem] 2xl:[--row-actions:15rem]";
+/* The labels inside a row's controls: hidden below 1536 px; from there the triage control's (not the alert's). */
+const ROW_LABELS = "[&_[data-row-label]]:hidden 2xl:[&_[data-row-label]:not([data-row-label=alert])]:inline 2xl:[&_span[data-row-label]]:max-w-[5rem]";
 const WIDE = "max-md:hidden";
+const FIRST = "hidden min-[90rem]:block";
 const ROW_BARS = 40; // the most bars a row draws
 const zero = (): Tally => ({ dlq: 0, open: 0, done: 0 });
 const total = (c: Tally) => c.dlq + c.open + c.done;
@@ -194,7 +209,7 @@ export function IssueList({ rows, now, filters, controls, filterName, emptyText,
 
   return (
     <HoverCtx.Provider value={{ at, set: setAt }}>
-      <div className="flex min-h-[calc(100vh-3.5rem)] flex-col [--row-actions:9.5rem]">
+      <div className={`flex min-h-[calc(100vh-3.5rem)] flex-col ${ACTIONS}`}>
         {/* ── 1 and 2. filter, time range, and the chart ── */}
         <div className="grid gap-3 border-b border-line px-5 py-3">
           <div className="flex flex-wrap items-center gap-2">
@@ -282,13 +297,13 @@ export function IssueList({ rows, now, filters, controls, filterName, emptyText,
           {/* ── 4. one row per issue ── */}
           <section className="flex min-w-0 flex-col bg-canvas max-md:order-first max-md:border-b max-md:border-line" aria-label={`${filterName} issues`}>
             <div className="min-w-0 flex-1 overflow-x-auto">
-              <div className={`grid md:min-w-[800px] ${COLS} h-[33px] max-md:hidden items-center gap-x-3 border-b border-line bg-surface pr-[var(--row-actions)] pl-4 text-xs font-medium text-ink-3`}>
+              <div className={`grid ${LIST_MIN} ${COLS} h-[33px] max-md:hidden items-center gap-x-3 border-b border-line bg-surface pr-[var(--row-actions)] pl-4 text-xs font-medium text-ink-3`}>
                 {th("worst", "Issue")}{th("count", "Messages")}{th("receives", "Receives")}
                 <span className="flex justify-between font-mono text-micro font-normal tabular-nums"><span className="sr-only">Failing messages from </span><span className="whitespace-nowrap">{clock(time.from)}</span><span className="whitespace-nowrap">{time.preset ? <span className="font-sans">Now</span> : clock(time.to)}</span></span>
-                {th("first", "First seen", "justify-self-end")}{th("recent", "Last seen", "justify-self-end")}
+                <span className={`${FIRST} justify-self-end`}>{th("first", "First seen")}</span>{th("recent", "Last seen", "justify-self-end")}
               </div>
               {shown.length ? (
-                <ul className="md:min-w-[800px]">
+                <ul className={LIST_MIN}>
                   {shown.map((v) => {
                     const stand = parts({ count: v.n, inDlq: v.here.dlq, notFinished: v.here.open });
                     const atMax = v.maxReceiveCount !== null && v.maxReceives >= v.maxReceiveCount;
@@ -316,10 +331,10 @@ export function IssueList({ rows, now, filters, controls, filterName, emptyText,
                           </span>
                           <span className={`${WIDE} font-mono text-[13px] tabular-nums ${atMax ? "text-critical-text" : "text-ink-2"}`}>{v.maxReceiveCount !== null ? `${v.maxReceives} of ${v.maxReceiveCount}` : v.maxReceives}</span>
                           <span className={WIDE}><RowBars cells={cells} at={at} onAt={setAt} label={cellLabel} /></span>
-                          <span className={`${WIDE} text-right text-xs whitespace-nowrap text-ink-2`}>{ago(v.firstSeen, now)}</span>
+                          <span className={`${FIRST} text-right text-xs whitespace-nowrap text-ink-2`}>{ago(v.firstSeen, now)}</span>
                           <span className={`${WIDE} text-right text-xs whitespace-nowrap text-ink-2`}>{ago(v.lastSeen, now)}</span>
                         </UiLink>
-                        <div className="flex w-[var(--row-actions)] shrink-0 items-center justify-end pr-2">{actions[v.id]}</div>
+                        <div className={`flex w-[var(--row-actions)] shrink-0 items-center justify-end pr-2 ${ROW_LABELS}`}>{actions[v.id]}</div>
                       </li>
                     );
                   })}
