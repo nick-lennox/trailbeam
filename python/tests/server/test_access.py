@@ -742,6 +742,16 @@ def app_version():
     return __version__
 
 
+def test_the_no_admin_log_line_advises_users_create_with_accounts():
+    """users create refuses without --accounts unless TRAILBEAM_ACCOUNTS=1 is in its own environment, which a
+    server started with the flag doesn't give it: both commands in the line carry the flag (QV-803)."""
+    import re
+
+    commands = re.findall(r"trailbeam users create(?: \S+)?", first_admin.NO_ADMIN)
+    assert len(commands) == 2
+    assert all(c == "trailbeam users create --accounts" for c in commands)
+
+
 def test_start_up_says_what_the_shared_token_and_ingest_open_now(serve):
     import logging
 

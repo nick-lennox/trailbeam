@@ -16,7 +16,7 @@ a form for an email, a name and a password; that account becomes the first admin
   person who ran ``trailbeam start`` sees it.
 
 **Headless installs** (Docker, Compose, Kubernetes) get no link, because container logs are often readable by many
-people. Either run ``trailbeam users create --email ... --role admin`` in the container, or set
+people. Either run ``trailbeam users create --accounts --email ... --role admin`` in the container, or set
 ``TRAILBEAM_ADMIN_EMAIL`` and ``TRAILBEAM_ADMIN_PASSWORD_FILE`` (and optionally ``TRAILBEAM_ADMIN_NAME``): read at
 start, and only while the store has no admin, so changing them later changes nothing. The same lock as the setup
 link means replicas starting together create one admin.
@@ -38,9 +38,11 @@ PATH = "/setup"
 EMAIL_ENV = "TRAILBEAM_ADMIN_EMAIL"
 PASSWORD_FILE_ENV = "TRAILBEAM_ADMIN_PASSWORD_FILE"
 NAME_ENV = "TRAILBEAM_ADMIN_NAME"
-NO_ADMIN = ("this server has no admin account yet: create one with trailbeam users create --email <email> --role "
-            "admin (in the container: docker exec -it <container> trailbeam users create ...), or set "
-            f"{EMAIL_ENV} and {PASSWORD_FILE_ENV}")
+# --accounts in both commands: users create refuses without it (or TRAILBEAM_ACCOUNTS=1 in its own environment),
+# and a server switched on with the flag doesn't pass the variable on (QV-803)
+NO_ADMIN = ("this server has no admin account yet: create one with trailbeam users create --accounts --email <email> "
+            "--role admin (in the container: docker exec -it <container> trailbeam users create --accounts ...), or "
+            f"set {EMAIL_ENV} and {PASSWORD_FILE_ENV}")
 
 log = logging.getLogger("trailbeam.server")
 
