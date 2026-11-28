@@ -192,6 +192,8 @@ function putRecordAttrs(config, operation, input, output, callError) {
  * The fields of one `aws:kinesis` record of a Lambda event, or undefined if it is not one with a valid
  * `eventSourceARN` naming a stream and an `eventID` of `<shard>:<kinesis.sequenceNumber>`.
  */
+const MAX_ARRIVAL_SECONDS = 1e11; // K4: an arrival time at or above this is not a time in seconds
+
 function lambdaRecord(r) {
   if (!isObject(r) || r.eventSource !== 'aws:kinesis') return undefined;
   const k = r.kinesis;
@@ -206,7 +208,10 @@ function lambdaRecord(r) {
   if (sep < 0 || eventId.slice(sep + 1) !== seq || !validShard(shard)) return undefined;
   const out = { stream, streamArn: arn, shardId: shard, sequenceNumber: seq };
   const ts = k.approximateArrivalTimestamp;
-  if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0) out.arrivalMs = Math.round(ts * 1000);
+  // K4: seconds, so 1e11 (the year 5138) or more is not one: most likely milliseconds in a hand-written test event.
+  if (typeof ts === 'number' && Number.isFinite(ts) && ts > 0 && ts < MAX_ARRIVAL_SECONDS) {
+    out.arrivalMs = Math.round(ts * 1000);
+  }
   return out;
 }
 

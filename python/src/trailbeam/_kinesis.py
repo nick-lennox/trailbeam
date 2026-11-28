@@ -23,6 +23,7 @@ _STREAM_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,128}\Z")
 _STREAM_ARN_RE = re.compile(r"^arn:aws[a-z-]*:kinesis:[a-z0-9-]{1,32}:[0-9]{12}:stream/([a-zA-Z0-9_.-]{1,128})\Z")
 _SHARD_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,128}\Z")
 _SEQUENCE_RE = re.compile(r"^(?:0|[1-9][0-9]{0,128})\Z")
+MAX_ARRIVAL_SECONDS = 1e11  # K4: an arrival time at or above this is not a time in seconds
 _ERROR_CODE_RE = re.compile(r"^[A-Za-z0-9_.:#-]{1,128}\Z")
 _B64_RE = re.compile(r"^[A-Za-z0-9+/]*={0,2}\Z")
 
@@ -196,7 +197,8 @@ def lambda_record(r: Any) -> Optional[dict]:
         return None
     out = {"stream": stream, "stream_arn": arn, "shard_id": shard, "sequence_number": seq}
     ts = k.get("approximateArrivalTimestamp")
-    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts) and ts > 0:
+    # K4: seconds, so 1e11 (the year 5138) or more is not one: most likely milliseconds in a hand-written test event.
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts) and 0 < ts < MAX_ARRIVAL_SECONDS:
         out["arrival_ms"] = int(round(ts * 1000))
     return out
 

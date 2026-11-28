@@ -470,6 +470,9 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     return out
 
 
+MAX_ARRIVAL_MS = 253_402_300_799_999  # the last millisecond of the year 9999, the latest a datetime can hold
+
+
 def _kinesis_fields(ev: dict, r) -> None:
     """The shard, sequence number and stream of a Kinesis put or receive (K3, K4), and Kinesis's arrival time."""
     a = kinesis_mod.attributes(r)
@@ -478,7 +481,8 @@ def _kinesis_fields(ev: dict, r) -> None:
         if isinstance(a.get(name), str):
             ev[field] = a[name]
     ms = a.get(kinesis_mod.ARRIVAL_MS)
-    if r["kind"] == "receive" and isinstance(ms, int) and not isinstance(ms, bool) and ms > 0:
+    # K4: a time a date can hold (up to the year 9999), so a wrong value from any producer can't fail the timeline.
+    if r["kind"] == "receive" and isinstance(ms, int) and not isinstance(ms, bool) and 0 < ms <= MAX_ARRIVAL_MS:
         ev["arrival_timestamp"] = iso(ms * 1_000_000)
         ev["arrival_timestamp_ms"] = ms
 

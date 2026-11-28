@@ -1,5 +1,5 @@
 {
- "_about": "Shared vectors for contract/span-contract-kinesis.md (schema version 4). put_record: the trailbeam put_record spans of one PutRecord or PutRecords call (K3), body capture off unless the case says so; Data is given as UTF-8 text unless data_b64 is set. The partition key is never exported, capture on or off (K6). outcomes: Lambda's checkpoint rule for one batch (K5): sequence numbers in batch order, what the handler returned (or threw), and per record [trailbeam.outcome, trailbeam.kinesis.retry]. lambda_records: aws:kinesis records that get spans (K4) or none. Sources: https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html, https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html, https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-batchfailurereporting.html (retrieved 2026-11-28).",
+ "_about": "Shared vectors for contract/span-contract-kinesis.md (schema version 4). put_record: the trailbeam put_record spans of one PutRecord or PutRecords call (K3), body capture off unless the case says so; Data is given as UTF-8 text unless data_b64 is set. The partition key is never exported, capture on or off (K6). outcomes: Lambda's checkpoint rule for one batch (K5): sequence numbers in batch order, what the handler returned (or threw), and per record [trailbeam.outcome, trailbeam.kinesis.retry]. lambda_records: aws:kinesis records that get spans (K4) or none; an attribute whose want is null is not exported. Sources: https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html, https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html, https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-batchfailurereporting.html (retrieved 2026-11-28).",
  "put_record": {
   "present": [
    "trailbeam.schema_version",
@@ -605,6 +605,52 @@
     "trailbeam.kinesis.arrival_timestamp_ms": 1545084650987,
     "messaging.message.body.size": 22,
     "trailbeam.body.capture_status": "off"
+   }
+  },
+  {
+   "name": "arrival_time_in_milliseconds_is_dropped",
+   "record": {
+    "kinesis": {
+     "kinesisSchemaVersion": "1.0",
+     "partitionKey": "1",
+     "sequenceNumber": "49590338271490256608559692538361571095921575989136588898",
+     "data": "SGVsbG8sIHRoaXMgaXMgYSB0ZXN0Lg==",
+     "approximateArrivalTimestamp": 1700000000500
+    },
+    "eventSource": "aws:kinesis",
+    "eventVersion": "1.0",
+    "eventID": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898",
+    "eventName": "aws:kinesis:record",
+    "invokeIdentityArn": "arn:aws:iam::123456789012:role/lambda-role",
+    "awsRegion": "us-east-2",
+    "eventSourceARN": "arn:aws:kinesis:us-east-2:123456789012:stream/lambda-stream"
+   },
+   "want": {
+    "messaging.message.id": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898",
+    "trailbeam.kinesis.arrival_timestamp_ms": null
+   }
+  },
+  {
+   "name": "arrival_time_just_under_1e11_seconds",
+   "record": {
+    "kinesis": {
+     "kinesisSchemaVersion": "1.0",
+     "partitionKey": "1",
+     "sequenceNumber": "49590338271490256608559692538361571095921575989136588898",
+     "data": "SGVsbG8sIHRoaXMgaXMgYSB0ZXN0Lg==",
+     "approximateArrivalTimestamp": 99999999999.999
+    },
+    "eventSource": "aws:kinesis",
+    "eventVersion": "1.0",
+    "eventID": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898",
+    "eventName": "aws:kinesis:record",
+    "invokeIdentityArn": "arn:aws:iam::123456789012:role/lambda-role",
+    "awsRegion": "us-east-2",
+    "eventSourceARN": "arn:aws:kinesis:us-east-2:123456789012:stream/lambda-stream"
+   },
+   "want": {
+    "messaging.message.id": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898",
+    "trailbeam.kinesis.arrival_timestamp_ms": 99999999999999
    }
   },
   {

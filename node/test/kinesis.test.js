@@ -141,7 +141,7 @@ for (const c of VECTORS.lambda_records) {
       return;
     }
     assert.strictEqual(got.length, 1);
-    assert.deepStrictEqual(Object.fromEntries(Object.keys(c.want).map((k) => [k, got[0][k]])), c.want);
+    assert.deepStrictEqual(Object.fromEntries(Object.keys(c.want).map((k) => [k, got[0][k] ?? null])), c.want);
   });
 }
 

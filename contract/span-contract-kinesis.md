@@ -106,7 +106,7 @@ these checks gets no span. The span is zero-length, `trailbeam.start_observed` `
 | `trailbeam.kinesis.stream_arn` | string | must | `eventSourceARN` |
 | `messaging.message.id` | string | must | `eventID` |
 | `trailbeam.kinesis.shard_id`, `trailbeam.kinesis.sequence_number` | string | must | from `eventID` |
-| `trailbeam.kinesis.arrival_timestamp_ms` | int | when present | `kinesis.approximateArrivalTimestamp` (seconds, with a fraction) in milliseconds. Kinesis's clock: shown, never used to order steps |
+| `trailbeam.kinesis.arrival_timestamp_ms` | int | when present | `kinesis.approximateArrivalTimestamp` (seconds, with a fraction) in milliseconds, when it is above 0 and under 1e11 seconds (the year 5138). A larger value is not a time in seconds (most likely milliseconds in a hand-written test event), so it is left out rather than multiplied. Kinesis's clock: shown, never used to order steps. The server shows it only up to 253402300799999 ms, the last millisecond of the year 9999 |
 | `faas.name`, `faas.invocation_id` | string | must | as section 4.2 |
 | `trailbeam.batch.size`, `trailbeam.batch.index` | int | should | the number of stream records in the event and this record's position |
 | `messaging.message.body.size` | int | should | the decoded size of `kinesis.data`, worked out from the base64 text's length |

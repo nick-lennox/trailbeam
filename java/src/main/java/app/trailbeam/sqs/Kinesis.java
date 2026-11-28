@@ -29,6 +29,11 @@ import java.util.regex.Pattern;
 final class Kinesis {
   static final String SYSTEM = "aws.kinesis";
   static final long SCHEMA_VERSION = 4;
+  /**
+   * K4: an arrival time at or above 1e11 seconds (the year 5138) is not a time in seconds, most likely milliseconds
+   * in a hand-written test event, which the runtime has multiplied by 1000 again.
+   */
+  static final long MAX_ARRIVAL_MS = 100_000_000_000_000L;
   static final String SPAN_PUT_RECORD = "trailbeam put_record";
   static final String KIND_PUT_RECORD = "kinesis.put_record";
   static final String KIND_RECEIVE = "kinesis.receive";
@@ -258,7 +263,7 @@ final class Kinesis {
       return null;
     }
     return new Delivery(stream, eventSourceArn, shard, sequenceNumber,
-        arrivalMs != null && arrivalMs > 0 ? arrivalMs : null, data);
+        arrivalMs != null && arrivalMs > 0 && arrivalMs < MAX_ARRIVAL_MS ? arrivalMs : null, data);
   }
 
   /**
