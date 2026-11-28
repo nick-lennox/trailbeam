@@ -98,9 +98,10 @@ test("the menu: every pick for an open cause, and what each sends", async () => 
   const a = stub();
   const items = menuItems("all", OPEN, CAUSE, a, "7");
   const labels = items.map((i) => ("sep" in i ? "-" : i.label));
-  assert.deepEqual(labels, ["Assign to me", "Assign to…", "-", "Resolve", "Resolve in a new version", "-", "Ignore for 1 h", "Ignore for 24 h", "Ignore for 7 days",
+  assert.deepEqual(labels, ["Assign to me", "Assign to…", "-", "Resolve", "Resolve in a new version", "-", "Ignore for 1 hour", "Ignore for 24 hours", "Ignore for 7 days",
     "Ignore until 10 more messages", "Ignore until 100 more messages", "Ignore until someone takes it off", "-", "Add a note…"]);
-  const pick = (k: string) => items.find((i) => i.key === k) as { run: () => Promise<unknown>; disabled?: string; hint?: string; go?: string };
+  const pick = (k: string) => items.find((i) => i.key === k) as { run: () => Promise<unknown>; disabled?: string; hint?: string; go?: string; toast?: string };
+  assert.deepEqual(["i3600", "i86400", "i604800"].map((k) => pick(k).toast), ["Ignored for 1 hour.", "Ignored for 24 hours.", "Ignored for 7 days."]);
   assert.match(pick("next").disabled ?? "", /doesn't report service\.version/, "no versions: resolving in a new version is off, and says why");
   for (const k of ["me", "resolve", "i3600", "m100", "iforever"]) await pick(k).run();
   assert.deepEqual(a.log, [
