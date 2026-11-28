@@ -124,6 +124,9 @@ class _NoRedirects(urllib.request.HTTPRedirectHandler):
         fp.close()
         raise Redirected(code, newurl)
 
+    # Python 3.10's handler has no 308 method, so a 308 would come back as a plain HTTPError (3.11 added it)
+    http_error_308 = urllib.request.HTTPRedirectHandler.http_error_302
+
 
 _OPENER = urllib.request.build_opener(_NoRedirects)
 
