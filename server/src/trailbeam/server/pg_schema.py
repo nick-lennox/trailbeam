@@ -789,6 +789,46 @@ def _current_key_place(conn, rclass: int, bucket: int) -> None:
         conn.row_factory = was
 
 
+def _sns_first_seen_place(conn, rclass: int, bucket: int) -> None:
+    """Version 29, one place: the first seen (messages.first_ns, first_clock) of every SNS delivery straight to Lambda
+    placed here whose publish was recorded is that publish's time, as its timeline's and as an export's refresh works
+    it out (summary.summarize, QV-894). Only those messages are read (their keys' range). Safe to run again."""
+    from . import postgres, sns, systems, timeline  # noqa: PLC0415  (not needed to open a current schema)
+    from psycopg.rows import dict_row  # noqa: PLC0415
+    import json  # noqa: PLC0415
+
+    lo = systems.message_key(systems.SNS, "x")[:-1]
+    hi = lo[:-1] + chr(ord(lo[-1]) + 1)
+    place = (rclass, bucket)
+    was = conn.row_factory
+    conn.row_factory = dict_row
+    try:
+        msgs = conn.execute("SELECT mid, strays_json, first_ns, first_clock FROM messages "
+                            "WHERE rclass = %s AND bucket = %s AND mid >= %s AND mid < %s ORDER BY mid",
+                            place + (lo, hi)).fetchall()
+        for k in range(0, len(msgs), 500):
+            batch = msgs[k:k + 500]
+            spans: dict = {}
+            wheres = {place} | {tuple(p) for m in batch for p in json.loads(m["strays_json"] or "[]")}
+            for pc, pb in sorted(wheres):
+                for r in conn.execute('SELECT "row", mid, kind, time_ns, attributes FROM spans '
+                                      "WHERE rclass = %s AND bucket = %s AND mid = ANY(%s)",
+                                      (pc, pb, [m["mid"] for m in batch])).fetchall():
+                    spans.setdefault(r["mid"], []).append(r)
+            put = []
+            for m in batch:
+                rows = sorted(spans.get(m["mid"], []), key=lambda r: (r["time_ns"], r["row"]))
+                if not rows:
+                    continue
+                at = sns.first_publish_ns(rows, postgres._publishes_in(conn, sns.message_keys(rows)))
+                if at is not None and (at, timeline.HOST_CLOCK) != (m["first_ns"], m["first_clock"]):
+                    put.append((at, timeline.HOST_CLOCK, rclass, bucket, m["mid"]))
+            conn.cursor().executemany("UPDATE messages SET first_ns = %s, first_clock = %s "
+                                      "WHERE rclass = %s AND bucket = %s AND mid = %s", put)
+    finally:
+        conn.row_factory = was
+
+
 def _steps_place(conn, rclass: int, bucket: int) -> None:
     """Version 16, one place: spans_identity on its spans partition (attached to the parent's, as _mid_indexes),
     and its step_rollup partition (made and attached as place_ddl does) built from its spans, writer 0. Safe to run
@@ -942,8 +982,11 @@ MIGRATIONS: tuple = (
     # Version 28 (QV-813): cause_triage and cause_events (triage_store.py: who has a cause, whether it is resolved or
     # ignored, and its thread of notes), new and empty. Not partitioned: they hold no spans.
     Migration(28, "triage of causes and their threads (QV-813)", tuple(statements(triage_store.PG_CREATE))),
+    # Version 29 (QV-894): an SNS delivery straight to Lambda whose publish was recorded lists the publish as its first
+    # seen, as its timeline does. Only those messages are read, by their keys' range in each place; no span changes.
+    Migration(29, "SNS to Lambda: first seen is the publish (QV-894)", (), per_place=(_sns_first_seen_place,)),
 )
-LATEST = 28
+LATEST = 29
 MIGRATION_LOCK = 0x7472_6169_6c62_6d01  # pg_advisory_lock key: "trailbm" + 1, held while the schema is opened
 
 

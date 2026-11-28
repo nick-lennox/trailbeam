@@ -128,11 +128,11 @@ def test_a_wait_that_runs_out_after_a_writer_took_the_export_waits_for_its_commi
         go.wait(10)  # the first writer holds the lock until the second export has queued
         write_group()
 
-    def slow_insert_rows(recs, moves):
+    def slow_insert_rows(recs, moves, *rest):
         if not slow.is_set():
             slow.set()
             time.sleep(0.3)  # longer than the second export's wait_s, with it already taken
-        return insert_rows(recs, moves)
+        return insert_rows(recs, moves, *rest)
 
     monkeypatch.setattr(db, "_write_group", held_write_group)
     monkeypatch.setattr(db, "_insert_rows", slow_insert_rows)

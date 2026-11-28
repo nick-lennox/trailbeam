@@ -149,6 +149,17 @@ def joined(keys: Keys, publishes: Iterable) -> list[tuple[Mapping, list[str]]]:
     return sorted(out, key=lambda x: (x[0]["time_ns"], x[0]["row"]))[:MAX_PUBLISHES]
 
 
+def first_publish_ns(rows, publishes: Iterable) -> Optional[int]:
+    """The time of the earliest of ``publishes`` (any publish rows) that a delivery straight to Lambda (section 29)
+    with these ``rows`` joins, on its producer host's clock; None if it joins none, or is not such a delivery. Its
+    first seen, on the timeline and in its summary (29.3: the publish is its send, QV-856, QV-894)."""
+    rows = list(rows)
+    if not rows or not is_delivery(rows[0]["mid"]):
+        return None
+    got = joined(message_keys(rows), publishes)
+    return min(p["time_ns"] for p, _ in got) if got else None
+
+
 def envelope_timestamp_ms(r) -> Optional[int]:
     v = attributes(r).get(ENVELOPE_TIMESTAMP_MS)
     if isinstance(v, str) and v.lstrip("-").isdigit():

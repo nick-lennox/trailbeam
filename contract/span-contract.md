@@ -1744,7 +1744,7 @@ as for SQS.
   ID on a retry (29.4).
 - **The publish is the message's send.** A recorded `trailbeam publish` joins the deliveries exactly as section 21.5
   joins receives (by `trailbeam.sns.message_id` and topic ARN, or by publish ID), and is shown as the observed
-  `published` step with `sends_this_message: true`; `send_observed` is true, and the timeline's `first_seen` is the publish's end on its host's clock, as a send's is (QV-856). For an SQS subscriber of the same topic
+  `published` step with `sends_this_message: true`; `send_observed` is true, and the timeline's `first_seen` is the publish's end on its host's clock, as a send's is (QV-856), as is the message's list item's, whichever span arrived first (QV-894). For an SQS subscriber of the same topic
   the publish stays the topic's step of section 21.5, unchanged, and lists the function's delivery among the messages
   it reached, under the topic's name. The publish lists each function's delivery as an entry of its own, with the
   topic's name and the `function` (`faas.name`), so a publish that reached two functions links to two messages.

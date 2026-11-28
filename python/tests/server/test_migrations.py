@@ -146,7 +146,7 @@ def test_the_fixture_is_a_schema_5_file():
 def test_a_file_from_main_upgrades_in_place_and_keeps_every_span(from_main):
     before = raw(from_main)
     db = Database(from_main, store_bodies=frozenset({"orders"}))
-    assert db.migrated == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34]
+    assert db.migrated == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35]
     db.close()
     assert raw(from_main) == before  # every row, every column, same row IDs
     assert meta_version(from_main) == str(LATEST)
@@ -176,7 +176,8 @@ def test_a_file_from_main_upgrades_in_place_and_keeps_every_span(from_main):
                                        (31, "server settings (AWS reads)", True),
                                        (32, "messages.current_key: purges by queue key", True),
                                        (33, "redrive log", True),
-                                       (34, "triage of causes and their threads", True)]
+                                       (34, "triage of causes and their threads", True),
+                                       (35, "SNS to Lambda: first seen is the publish (QV-894)", True)]
     assert schema(from_main) == schema_new_file(from_main + ".new")
 
 
@@ -305,6 +306,34 @@ def test_schema_32_gives_every_message_the_key_of_its_queue(tmp_path):
     [s] = db.summaries(["m1"])
     db.close()
     assert s["current_key"] == "orders"  # the schema 1 span has no URL: its key is its name (queues.key)
+
+
+
+def test_schema_35_gives_an_sns_to_lambda_delivery_its_publish_as_first_seen(tmp_path):
+    """QV-894: a summary written before 35 has the first delivery as first seen; 35 rewrites it to the publish, as the
+    timeline says. An SQS message's summary is left as it was."""
+    from spans import SEC, T0, Consumer, sns_delivery_key, to_proto  # noqa: PLC0415
+
+    path = str(tmp_path / "s.sqlite")
+    db = Database(path)
+    sns_id = "95df01b4-ee98-5cb9-9903-4c221d41eb5e"
+    spans = [Consumer("p", service="orders-api").publish(T0 + SEC, sns_id, start=T0),
+             Consumer("f", service="orders-fn").sns_deliver(T0 + 2 * SEC, sns_id, "req-1", sns_ts_ms=T0 // 10 ** 6),
+             Consumer().send(T0, "m-sqs")]
+    db.insert(decode(to_proto(spans).SerializeToString(), "application/x-protobuf").records)
+    key = sns_delivery_key(sns_id)
+    assert {s["mid"]: s["first_ns"] for s in db.summaries([key, "m-sqs"])} == {key: T0 + SEC, "m-sqs": T0}
+    db.close()
+    c = sqlite3.connect(path)
+    c.execute("UPDATE messages SET first_ns = ? WHERE mid = ?", (T0 + 2 * SEC, key))  # as written before 35
+    c.execute("UPDATE schema_version SET version = 34 WHERE version = 35")  # its version set back by hand
+    c.commit()
+    c.close()
+    db = Database(path)
+    assert db.migrated == [35]
+    assert {s["mid"]: (s["first_ns"], s["first_clock"]) for s in db.summaries([key, "m-sqs"])} == {
+        key: (T0 + SEC, "host"), "m-sqs": (T0, "host")}
+    db.close()
 
 
 # ---- every older version ---------------------------------------------------------------------------
