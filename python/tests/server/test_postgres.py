@@ -612,7 +612,7 @@ def test_version_2_fills_the_lookup_tables_place_by_place(pg_store):
         _as_version(c, 1)
     again = PostgresStore(s.url, bucket_ns=SEC, store_bodies={"orders"})
     try:
-        assert again.migrated == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        assert again.migrated == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
         with again.ingest.connection() as c:
             assert {t: c.execute(f"SELECT * FROM {t} ORDER BY 1, 2, 3").fetchall() for t in lookups} == lookups
             assert [r["version"] for r in c.execute("SELECT version FROM schema_version ORDER BY 1")] == list(range(1, pg_schema_latest() + 1))
@@ -767,7 +767,8 @@ def _as_version(c, version: int) -> None:
     (QV-313); 14 the single sign-on tables (QV-228); 15 spans_loose in place of spans_unjoined (QV-306); 16
     spans_identity in place of the (trace_id, span_id) key, and step_rollup (QV-468); 17 the EventBridge PutEvents
     entries (QV-489); 18 the S3 uploads (QV-511); 19 the eTag and versionId of s3_receives (QV-562); 20 the alert tables (QV-650); 21 the dashboard tables (QV-652); 22
-    the passkey tables (QV-665); 23 spans.seq (QV-593); 26 messages.current_key (QV-725)."""
+    the passkey tables (QV-665); 23 spans.seq (QV-593); 26 messages.current_key (QV-725); 29 SNS-to-Lambda first seen
+    (QV-894, no table change)."""
     if version < 26:
         c.execute("ALTER TABLE messages DROP COLUMN current_key")
     if version < 23:
@@ -929,7 +930,7 @@ def test_version_3_indexes_the_list_tables_place_by_place(pg_store):
     for attempt in range(2):
         again = PostgresStore(s.url, bucket_ns=SEC)
         try:
-            assert again.migrated == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+            assert again.migrated == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
             with again.ingest.connection() as c:
                 parts = _list_partitions(c)
                 assert len(parts["message_queues"]) == 11 + attempt  # 12 places less the dropped one, + "after-0"
@@ -1170,7 +1171,7 @@ def test_version_4_builds_the_rollup_place_by_place(pg_store):
         _as_version(c, 3)
     again = PostgresStore(s.url, bucket_ns=HOUR_MS * 10 ** 6)
     try:
-        assert again.migrated == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        assert again.migrated == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
         assert [_rollup_page(again, a, b) for a, b in ranges] == want
         with again.ingest.connection() as c:
             assert c.execute("SELECT * FROM tenant_events ORDER BY rclass, bucket, at_ms, mid, seq").fetchall() == events
@@ -1205,7 +1206,7 @@ def test_version_7_takes_deduplicated_fifo_sends_out_of_the_tenant_events(pg_sto
         _as_version(c, 6)
     again = PostgresStore(s.url, bucket_ns=SEC)
     try:
-        assert again.migrated == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        assert again.migrated == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
         assert queries.tenants(again, T0, 900, ms - 3_600_000, ms + 3_600_000) == want
         with again.ingest.connection() as c:
             assert [r["kind"] for r in c.execute("SELECT kind FROM tenant_events ORDER BY at_ms, kind")] == \
@@ -1452,7 +1453,7 @@ def test_version_5_partitions_the_lookup_tables_place_by_place(pg_store, tmp_pat
                          "AND relnamespace = current_schema()::regnamespace").fetchone()["relkind"] == "r"
     again = PostgresStore(s.url, bucket_ns=SEC, store_bodies={"orders"})
     try:
-        assert again.migrated == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        assert again.migrated == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
         with again.ingest.connection() as c:
             assert {t: c.execute(f"SELECT * FROM {t} ORDER BY 1, 2, 3").fetchall() for t in lookups} == lookups
             assert c.execute("SELECT to_regclass('mid_places_v4') AS t").fetchone()["t"] is None
@@ -1703,7 +1704,7 @@ def test_version_11_builds_the_queue_events_place_by_place(pg_store):
         _as_version(c, 10)
     again = PostgresStore(s.url, bucket_ns=HOUR_MS * 10 ** 6)
     try:
-        assert again.migrated == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        assert again.migrated == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
         assert _queue_page(again, ranges, now_ms) == want
         with again.ingest.connection() as c:
             assert c.execute(q).fetchall() == events
@@ -1712,6 +1713,68 @@ def test_version_11_builds_the_queue_events_place_by_place(pg_store):
         again.insert(tr._traffic(13, messages=50, hours=6))  # and it goes on taking spans
         rolled, ev = _queue_rollup_vs_events(again)
         assert rolled == ev
+    finally:
+        again.close()
+
+
+@needs_pg
+def test_a_publish_and_its_delivery_stored_at_once_still_join_in_the_summary(pg_store):
+    """QV-894: two exports at once, one with an SNS delivery straight to Lambda and one with its publish. The
+    delivery's transaction is held open after it wrote its rows (and read no publish); the publish's export starts
+    meanwhile. Without a lock in common it would read no delivery and commit, and the delivery's summary would keep
+    its first delivery as first seen. Both take the SNS message ID's lock, so the publish's export waits, then sees
+    the delivery and rewrites its summary."""
+    from spans import sns_delivery_key
+
+    s = pg_store(bucket_ns=SEC)
+    sns_id = "95df01b4-ee98-5cb9-9903-4c221d41eb5e"
+    wrote = threading.Event()
+    real = s._insert_sns_receives
+
+    def held(conn, prepared):
+        real(conn, prepared)
+        if any(r["kind"] == "receive" for r, *_ in prepared):
+            wrote.set()
+            time.sleep(0.5)  # the delivery's export, uncommitted, while the publish's starts
+    s._insert_sns_receives = held
+    try:
+        b = threading.Thread(target=s.insert, args=(records([Consumer("f", service="orders-fn").sns_deliver(
+            T0 + 2 * SEC, sns_id, "req-1")]),))
+        b.start()
+        assert wrote.wait(10)
+        s.insert(records([Consumer("p", service="orders-api").publish(T0 + SEC, sns_id, start=T0)]))
+        b.join(30)
+    finally:
+        del s._insert_sns_receives
+    [m] = s.summaries([sns_delivery_key(sns_id)])
+    assert (m["first_ns"], m["first_clock"]) == (T0 + SEC, "host")
+
+
+@needs_pg
+def test_version_29_gives_an_sns_to_lambda_delivery_its_publish_as_first_seen(pg_store):
+    """A version-28 database, whose SNS-to-Lambda summaries have the first delivery as first seen, upgrades in place:
+    each delivery whose publish was recorded gets the publish's time, as its timeline says (QV-894). An SQS message, and
+    a delivery whose publish was not recorded, keep theirs."""
+    from spans import sns_delivery_key
+    from trailbeam.server.postgres import PostgresStore
+
+    s = pg_store(bucket_ns=SEC)
+    joined, alone = "95df01b4-ee98-5cb9-9903-4c221d41eb5e", "0b1c2d3e-ee98-5cb9-9903-4c221d41eb5e"
+    s.insert(records([Consumer("p", service="orders-api").publish(T0 + SEC, joined, start=T0),
+                      Consumer("f", service="orders-fn").sns_deliver(T0 + 2 * SEC, joined, "req-1"),
+                      Consumer("f", service="orders-fn").sns_deliver(T0 + 3 * SEC, alone, "req-2"),
+                      Consumer().send(T0, "x1")]))
+    keys = [sns_delivery_key(joined), sns_delivery_key(alone), "x1"]
+    first = lambda st: [(m["first_ns"], m["first_clock"]) for m in st.summaries(keys)]  # noqa: E731
+    want = [(T0 + SEC, "host"), (T0 + 3 * SEC, "host"), (T0, "host")]
+    assert first(s) == want
+    with s.ingest.connection() as conn:
+        conn.execute("UPDATE messages SET first_ns = %s WHERE mid = %s", (T0 + 2 * SEC, keys[0]))  # as 28 wrote it
+        _as_version(conn, 28)
+    again = PostgresStore(s.url, bucket_ns=SEC)
+    try:
+        assert again.migrated == [29]
+        assert first(again) == want
     finally:
         again.close()
 
@@ -1737,7 +1800,7 @@ def test_version_26_keys_each_message_by_its_queue_so_a_purge_elsewhere_purges_n
         _as_version(conn, 25)
     again = PostgresStore(s.url, bucket_ns=SEC)
     try:
-        assert again.migrated == [26, 27, 28]
+        assert again.migrated == [26, 27, 28, 29]
         assert again.summaries(["x1", "y1"]) == want
         assert [m["current_key"] for m in want] == ["000000000000/us-east-1/orders", "000000000000//orders"]
         p = c.purge(T0 + 10 * SEC, start=T0 + 10 * SEC)
@@ -1765,7 +1828,7 @@ def test_version_15_indexes_the_spans_of_no_message_and_takes_rabbitmq_spans(pg_
         _as_version(conn, 14)
     again = PostgresStore(s.url)
     try:
-        assert again.migrated == [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        assert again.migrated == [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
         with again.ingest.connection() as conn:
             names = {r["indexname"] for r in conn.execute("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() "
                                                 "AND tablename = 'spans'").fetchall()}
@@ -1914,7 +1977,7 @@ def test_version_16_keys_the_spans_by_time_and_builds_the_step_rollup(pg_store):
         assert conn.execute("SELECT to_regclass('step_rollup') AS t").fetchone()["t"] is None
     again = PostgresStore(s.url, bucket_ns=hour)
     try:
-        assert again.migrated == [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28]
+        assert again.migrated == [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29]
         with again.ingest.connection() as conn:
             parts = conn.execute("SELECT COUNT(*) AS n FROM places").fetchone()["n"]
             assert parts > 5

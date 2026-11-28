@@ -16,7 +16,9 @@ tests/server/test_summary.py checks ``item(summarize(rows))`` against the timeli
 
 The fields (every one is a column of the SQLite ``messages`` table, migrations.CREATE):
 
-- ``mid``; ``first_ns`` and ``first_clock`` (timeline.first_seen_ns); ``last_ns``, the newest span's time.
+- ``mid``; ``first_ns`` and ``first_clock`` (timeline.first_seen_ns; for an SNS delivery straight to Lambda whose
+  publish was recorded, that publish's time, as its timeline's: ``summarize``'s ``publishes``); ``last_ns``, the
+  newest span's time.
 - ``current_key``: the queue key (queues.key: account, region and name) of the queue ``current_queue`` names,
   which a purge is matched by (purge.py; schema 32 and Postgres 26, QV-725).
 - ``source_queue``, ``current_queue``, ``in_dlq`` and ``moved`` (an observed move to a dead-letter queue,
@@ -85,8 +87,10 @@ def message_tenant(rows) -> Optional[str]:
     return next((t for t in map(span_tenant, ordered) if t is not None), None)
 
 
-def summarize(rows) -> dict:
-    """The summary of one message from every row of it (Store.message_rows), any order."""
+def summarize(rows, publishes=()) -> dict:
+    """The summary of one message from every row of it (Store.message_rows), any order. ``publishes``: for an SNS
+    delivery straight to Lambda, the publish rows its receives join (Store.publishes of sns.message_keys), whose
+    earliest is its first seen, as on its timeline (sns.first_publish_ns, QV-894); ignored for any other message."""
     rows = sorted(rows, key=lambda r: (r["time_ns"], r["row"]))
     amqp = rabbitmq.is_rabbitmq(rows)
     if amqp:
@@ -137,6 +141,8 @@ def summarize(rows) -> dict:
         lambda_wait = klatest["time_ns"] if own is None else None
     consumers = sorted({(r["service_name"], r["client_id"], timeline.span_version(r)) for r in receives}, key=str)
     first_ns, first_clock = timeline.first_seen_ns(rows)
+    if sns_delivery and (published := sns.first_publish_ns(rows, publishes)) is not None:
+        first_ns, first_clock = published, timeline.HOST_CLOCK
 
     # Duplicates and Stuck, as Store.duplicate_messages and Store.stuck_messages define them
     ok_deliveries = {r["receive_row"] for r in rows if r["kind"] == "delete" and r["result"] == "ok"

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from trailbeam.server import queries
+from trailbeam.server import queries, timeline
 from trailbeam.server.otlp import decode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -84,7 +84,34 @@ def test_publish_delivery_and_outcome_are_one_message(new_store):
     assert t["order"]["edges"] == [{"from": "e1", "to": "e2", "sources": ["clock"]},
                                    {"from": "e1", "to": "e3", "sources": ["clock"]},
                                    {"from": "e2", "to": "e3", "sources": ["clock", "process_order"]}]
-    assert listed(s)["state"] == "processed"
+    item = listed(s)
+    assert item["state"] == "processed"
+    # QV-894: the messages list says the same first seen as the timeline's header, not the first delivery
+    assert (item["first_seen"], item["first_seen_clock"]) == (t["first_seen"], t["first_seen_clock"]) == (pub["time"],
+                                                                                                         "host")
+
+
+def first_seen(x):
+    return x["first_seen"], x["first_seen_clock"]
+
+
+def test_a_publish_stored_after_its_deliveries_moves_their_first_seen_to_it(new_store):
+    """QV-894: the publisher's export often arrives after the function's. Storing the publish rewrites the summary of
+    each delivery it joins (here two functions'), so the list agrees with the timeline from then on; before it, both
+    say the first delivery."""
+    s = new_store()
+    put(s, *fn_attempt("orders-fn", T0 + 2 * SEC, "req-o1", "success"))
+    put(s, *fn_attempt("billing-fn", T0 + 3 * SEC, "req-b1", "success"))
+    orders, billing = sns_delivery_key(SNS_ID, SUB_ORDERS), sns_delivery_key(SNS_ID, SUB_BILLING)
+    for key, at in ((orders, T0 + 2 * SEC), (billing, T0 + 3 * SEC)):
+        t = queries.message(s, key, NOW, LT)
+        assert first_seen(listed(s, key=key)) == first_seen(t) == (timeline.iso(at), "host")
+        assert t["events"][0]["type"] == "arrived_via_sns"
+    put(s, P.publish(T0 + SEC, SNS_ID, publish_id=PID, start=T0))
+    for key in (orders, billing):
+        t = queries.message(s, key, NOW, LT)
+        assert t["events"][0]["type"] == "published"
+        assert first_seen(listed(s, key=key)) == first_seen(t) == (timeline.iso(T0 + SEC), "host")
 
 
 def test_three_failed_attempts_are_probably_dropped(new_store):
@@ -146,6 +173,7 @@ def test_without_a_recorded_publish_sns_is_shown_as_the_origin(new_store):
     assert types(t) == ["arrived_via_sns", "received", "lambda_outcome"]
     assert t["send_observed"] is False and "send_not_observed" in codes(t)
     assert t["events"][0]["sns_timestamp_ms"] == T0_MS + 1000
+    assert first_seen(listed(s)) == first_seen(t)  # no publish to join: both the first delivery (QV-894)
 
 
 def test_an_sqs_message_with_the_same_id_is_another_message(new_store):

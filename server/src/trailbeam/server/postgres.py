@@ -946,9 +946,15 @@ class PostgresStore(Store):
         publishes = [x for x in prepared if x[0]["kind"] == sns.KIND]
         entries = [x for x in prepared if x[0]["kind"] == eventbridge.KIND]
         uploads = [x for x in prepared if x[0]["kind"] == s3.KIND]
+        # An SNS publish and the deliveries straight to Lambda it joins, in two exports at once, would each miss the
+        # other's rows, and the deliveries' summaries their publish (first seen, QV-894): both take the SNS message
+        # ID's lock, with their others, so the second sees the first.
+        more_locks = set(more_locks) | _sns_locks(prepared)
         if not purges and not publishes and not entries and not uploads:
             inserted, dupes = self._insert_spans(conn, prepared, more_locks)
         else:
+            if not any(x[0]["kind"] not in ("purge", sns.KIND, eventbridge.KIND, s3.KIND) for x in prepared):
+                conn.execute("SELECT pg_advisory_xact_lock(k) FROM unnest(%s::bigint[]) AS k", (sorted(more_locks),))
             inserted = dupes = 0
             if purges:
                 inserted, dupes = self._insert_purges(conn, purges)
@@ -967,7 +973,31 @@ class PostgresStore(Store):
                 inserted, dupes = inserted + i, dupes + d
         self._insert_sns_receives(conn, prepared)
         self._insert_s3_receives(conn, prepared)
+        if publishes:
+            self._refresh_deliveries(conn, publishes, {own for _, own, *_ in prepared if own})
         return inserted, dupes
+
+    def _refresh_deliveries(self, conn, publishes, own) -> None:
+        """Rewrite the summaries of the SNS deliveries straight to Lambda that the export's publishes join, but its
+        own messages' (written already): a delivery's first seen is its publish (summary.summarize, QV-894). Their
+        locks are taken without waiting, as a joined settle span's message's (_insert_spans)."""
+        env, pids = set(), set()
+        for r, _own, attrs, *_ in publishes:
+            k = sns.keys_of_publish({"attributes": attrs, "message_id": r.get("message_id")})
+            env |= k.envelope
+            pids |= k.publish_ids
+        keys = sns.Keys(frozenset(env), frozenset(pids))
+        if not keys:
+            return
+        mids = sorted({r["mid"] for r in _sns_receivers_in(conn, keys) if sns.is_delivery(r["mid"])} - own)
+        if not mids:
+            return
+        locks = sorted({_key("m:" + m) for m in mids})
+        if not conn.execute("SELECT bool_and(pg_try_advisory_xact_lock(k)) AS ok FROM unnest(%s::bigint[]) AS k",
+                            (locks,)).fetchone()["ok"]:
+            raise _NeedLocks(locks)
+        self._tx.places = None  # read again under these locks (as _insert_spans, QV-422)
+        self._refresh(conn, mids)
 
     def _insert_publishes(self, conn, publishes) -> tuple[int, int]:
         """SNS publishes (contract section 21.1). The same span again (trace, span and end time) is a duplicate."""
@@ -1307,7 +1337,8 @@ class PostgresStore(Store):
             [mids])).fetchall()}
         # every place this changes rows in must be live
         self._require_live(conn, {(o["rclass"], o["bucket"]) for o in old_by.values()})
-        news = {m: summary.summarize(rows_by[m]) for m in mids if m in rows_by}
+        news = {m: summary.summarize(rows_by[m], _publishes_in(conn, sns.message_keys(rows_by[m]))
+                                     if sns.is_delivery(m) else ()) for m in mids if m in rows_by}
         want = {m: (max(self.queue_class(q) for q in s["queues"]), self.bucket(s["last_ns"])) for m, s in news.items()}
         place = self._resolve(conn, want)
 
@@ -2088,33 +2119,14 @@ class PostgresStore(Store):
     def publishes(self, keys) -> list[dict]:
         if not keys:
             return []
-        cols = ", ".join(c for c in sns.COLUMNS if c != "row")
-        env = sorted(keys.envelope)
         with self._reading() as c:
-            rows = c.execute(
-                f"""SELECT id AS "row", {cols} FROM sns_publishes
-                    WHERE (topic_arn, message_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))
-                       OR publish_id = ANY(%s::text[])
-                    ORDER BY time_ns, id LIMIT %s""",
-                ([a for a, _ in env], [m for _, m in env], sorted(keys.publish_ids), sns.MAX_PUBLISHES)).fetchall()
-        return [r for r in rows if sns.join_of(keys, r)]
+            return _publishes_in(c, keys)
 
     def sns_receivers(self, keys) -> list[dict]:
         if not keys:
             return []
-        env = [_env_key(e) for e in sorted(keys.envelope)]
         with self._reading() as c:
-            rows = c.execute(
-                """SELECT key, mid, queue, time_ns FROM sns_receives WHERE key = ANY(%s::text[])
-                   ORDER BY time_ns, key, mid LIMIT %s""",
-                (env + [_PID + p for p in sorted(keys.publish_ids)], 2 * sns.MAX_REACHED)).fetchall()
-        out: dict = {}
-        for i, r in enumerate(rows):
-            by = sns.BY_ENVELOPE if r["key"].startswith(_ENV) else sns.BY_PUBLISH_ID
-            was = out.get(r["mid"])
-            if was is None or (by == sns.BY_ENVELOPE and was["by"] != by):
-                out[r["mid"]] = {"row": i, "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"], "by": by}
-        return sorted(out.values(), key=lambda r: (r["time_ns"], r["row"]))[:sns.MAX_REACHED]
+            return _sns_receivers_in(c, keys)
 
     def put_events(self, event_ids) -> list[dict]:
         if not event_ids:
@@ -2555,6 +2567,50 @@ _S3_UPLOAD_INSERT = [c for c in s3.COLUMNS if c != "row"]
 def _env_key(env: tuple) -> str:
     """The sns_receives key of an envelope key (topic ARN, SNS message ID): ARNs have no spaces."""
     return f"{_ENV}{env[0]} {env[1]}"
+
+
+def _sns_locks(prepared) -> set:
+    """The advisory locks of the SNS message IDs of an export's publishes and its deliveries straight to Lambda."""
+    ids = set()
+    for r, own, attrs, *_ in prepared:
+        if r["kind"] == sns.KIND and r.get("message_id"):
+            ids.add(r["message_id"])
+        elif r["kind"] == "receive" and own and sns.is_delivery(own):
+            env, _ = sns.receive_keys({"attributes": attrs})
+            if env is not None:
+                ids.add(env[1])
+    return {_key("n:" + i) for i in ids}
+
+
+def _publishes_in(c, keys) -> list[dict]:
+    """Store.publishes, on connection ``c`` (an export's sees the publishes it wrote)."""
+    cols = ", ".join(x for x in sns.COLUMNS if x != "row")
+    env = sorted(keys.envelope)
+    rows = c.execute(
+        f"""SELECT id AS "row", {cols} FROM sns_publishes
+            WHERE (topic_arn, message_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))
+               OR publish_id = ANY(%s::text[])
+            ORDER BY time_ns, id LIMIT %s""",
+        ([a for a, _ in env], [m for _, m in env], sorted(keys.publish_ids), sns.MAX_PUBLISHES)).fetchall()
+    return [r for r in rows if sns.join_of(keys, r)]
+
+
+def _sns_receivers_in(c, keys) -> list[dict]:
+    """Store.sns_receivers, on connection ``c``."""
+    env = [_env_key(e) for e in sorted(keys.envelope)]
+    rows = c.execute(
+        """SELECT key, mid, queue, time_ns FROM sns_receives WHERE key = ANY(%s::text[])
+           ORDER BY time_ns, key, mid LIMIT %s""",
+        (env + [_PID + p for p in sorted(keys.publish_ids)], 2 * sns.MAX_REACHED)).fetchall()
+    out: dict = {}
+    for i, r in enumerate(rows):
+        by = sns.BY_ENVELOPE if r["key"].startswith(_ENV) else sns.BY_PUBLISH_ID
+        was = out.get(r["mid"])
+        if was is None or (by == sns.BY_ENVELOPE and was["by"] != by):
+            out[r["mid"]] = {"row": i, "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"], "by": by}
+    return sorted(out.values(), key=lambda r: (r["time_ns"], r["row"]))[:sns.MAX_REACHED]
+
+
 # A PurgeQueue call SQS accepted on the message's queue that started after its newest step ended (contract section 18,
 # purge.classify): the message is purged, not stuck. The purges are few, so they are read first and matched by queue
 # key in Python (purge.stuck_starts: a purge of "orders" in another account or region is of another queue, QV-725);

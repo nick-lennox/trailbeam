@@ -431,8 +431,9 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         dlq_move = None
     groups = _groups(evs, n_groups)
     first_ns, first_clock = first_seen_ns(rows)
-    if sns_delivery and publishes:  # 29.3: the publish is its send, so first seen is the publish, as a send's (QV-856)
-        first_ns, first_clock = min(r["time_ns"] for r in prows), HOST_CLOCK
+    # 29.3: the publish is its send, so first seen is the publish, as a send's (QV-856); the summary says the same
+    if sns_delivery and (published := sns_mod.first_publish_ns(rows, (x["publish"] for x in publishes))) is not None:
+        first_ns, first_clock = published, HOST_CLOCK  # (summary.summarize's ``publishes``, QV-894)
     shard = kinesis_mod.shard_of(rows, kfacts["stream_arn"]) if stream_record else None
     out = {
         "message_id": mid,

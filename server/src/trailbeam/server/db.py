@@ -328,8 +328,9 @@ class SqliteStore(Store):
                 for job in group:
                     c.execute("SAVEPOINT export")
                     mine: list = []
+                    touched: list = []
                     try:
-                        job.result = self._insert_rows(job.records, mine)
+                        job.result = self._insert_rows(job.records, mine, touched)
                     except Exception as e:  # this export only: the others in the group still commit
                         if not c.in_transaction:  # SQLite rolled back the whole transaction (SQLITE_FULL can)
                             raise
@@ -338,6 +339,8 @@ class SqliteStore(Store):
                     else:
                         for row, old, new in mine:
                             changes.move(row, old, new)
+                        for m in touched:
+                            changes.touch(m)
                     c.execute("RELEASE export")
                 summary_table.refresh(c, changes)
                 c.execute("COMMIT")
@@ -359,9 +362,11 @@ class SqliteStore(Store):
                 job.ended, job.done = ended, True
                 job.finished.set()
 
-    def _insert_rows(self, records: list, moves: list) -> tuple[int, int]:
+    def _insert_rows(self, records: list, moves: list, touched: Optional[list] = None) -> tuple[int, int]:
         """One export's rows and joins, in the open transaction. Appends to ``moves`` each row that joined a
-        message, as (row, message it was in or None, message it is in): summary_table.Changes.move."""
+        message, as (row, message it was in or None, message it is in): summary_table.Changes.move; and to
+        ``touched`` each SNS delivery straight to Lambda that a new publish joins, whose summary's first seen is
+        that publish (summary_table.Changes.touch, QV-894)."""
         inserted = dupes = 0
         c = self.conn
         on_join = self.on_join
@@ -393,6 +398,9 @@ class SqliteStore(Store):
                 k = (r["time_ns"] // HOUR_NS, r["queue"], r.get("service_name") or "", kind)
                 steps[k] = steps.get(k, 0) + 1
             moves.append((cur.lastrowid, None, mid))
+            if kind == sns.KIND and touched is not None:
+                touched.extend(x["mid"] for x in summary_table.sns_receivers(
+                    c, sns.keys_of_publish({"attributes": attrs, "message_id": own})) if sns.is_delivery(x["mid"]))
             if kind == "receive":
                 s3_row = migrations.s3_receive(cur.lastrowid, attrs)
                 if s3_row is not None:
@@ -719,47 +727,12 @@ class SqliteStore(Store):
     # SNS fan-out (contract section 21). Each lookup is by one of the partial indexes of migrations.SNS_INDEXES,
     # named with INDEXED BY so a plan that scanned spans fails instead of running.
     def publishes(self, keys) -> list[sqlite3.Row]:
-        if not keys:
-            return []
-        cols = ", ".join(sns.COLUMNS)
-        out = {}
-        if keys.envelope:
-            ids = sorted({m for _, m in keys.envelope})
-            for r in self.query(f"SELECT {cols} FROM spans INDEXED BY spans_publish_msg WHERE kind = 'publish' "
-                                f"AND message_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)):
-                out[r["row"]] = r
-        if keys.publish_ids:
-            for r in self.query(f"SELECT {cols} FROM spans INDEXED BY spans_sns_pid "
-                                f"WHERE kind IN ('publish', 'receive') AND {migrations.SNS_PID} IS NOT NULL "
-                                f"AND {migrations.SNS_PID} IN (SELECT value FROM json_each(?)) AND kind = 'publish'",
-                                (json.dumps(sorted(keys.publish_ids)),)):
-                out[r["row"]] = r
-        rows = [r for r in out.values() if sns.join_of(keys, r)]
-        return sorted(rows, key=lambda r: (r["time_ns"], r["row"]))[:sns.MAX_PUBLISHES]
+        with self.reader() as c:
+            return summary_table.publishes(c, keys)
 
     def sns_receivers(self, keys) -> list[sqlite3.Row]:
-        if not keys:
-            return []
-        cols = "row, mid, queue, time_ns, attributes"
-        out: dict = {}
-        if keys.envelope:
-            ids = sorted({m for _, m in keys.envelope})
-            for r in self.query(f"SELECT {cols} FROM spans INDEXED BY spans_receive_sns "
-                                f"WHERE kind = 'receive' AND {migrations.SNS_MSG} IS NOT NULL "
-                                f"AND {migrations.SNS_MSG} IN (SELECT value FROM json_each(?))", (json.dumps(ids),)):
-                if sns.receive_keys(r)[0] in keys.envelope:
-                    out[r["row"]] = {"row": r["row"], "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"],
-                                     "by": sns.BY_ENVELOPE}
-        if keys.publish_ids:
-            for r in self.query(f"SELECT {cols} FROM spans INDEXED BY spans_sns_pid "
-                                f"WHERE kind IN ('publish', 'receive') AND {migrations.SNS_PID} IS NOT NULL "
-                                f"AND {migrations.SNS_PID} IN (SELECT value FROM json_each(?)) AND kind = 'receive'",
-                                (json.dumps(sorted(keys.publish_ids)),)):
-                if r["row"] not in out:
-                    out[r["row"]] = {"row": r["row"], "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"],
-                                     "by": sns.BY_PUBLISH_ID}
-        rows = [r for r in out.values() if r["mid"] is not None]
-        return sorted(rows, key=lambda r: (r["time_ns"], r["row"]))[:sns.MAX_REACHED]
+        with self.reader() as c:
+            return summary_table.sns_receivers(c, keys)
 
     # EventBridge PutEvents (contract section 25), by the partial indexes of migrations.EB_INDEXES.
     def put_events(self, event_ids) -> list[sqlite3.Row]:

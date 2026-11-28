@@ -298,6 +298,9 @@ CREATE TABLE IF NOT EXISTS schema_version (
 # empty. It changes no span data.
 # Schema 34 (QV-813) adds cause_triage and cause_events (triage_store.py: who has a cause, whether it is resolved or
 # ignored, and its thread of notes), empty. It changes no span data.
+# Schema 35 (QV-894) rewrites the summaries of SNS deliveries straight to Lambda (contract section 29), so one whose
+# publish was recorded lists the publish as its first seen, as its timeline does. Only those messages are read, by
+# the primary key's range of their keys; no span data changes.
 _REBUILD_SPANS = (statements(SPANS_TABLE.format(name="spans_new", added=""))
                   + [f"INSERT INTO spans_new ({SPANS_COLUMNS}) SELECT {SPANS_COLUMNS} FROM spans ORDER BY row",
                      "DROP TABLE spans",
@@ -391,6 +394,21 @@ def _to_25(conn: sqlite3.Connection) -> None:
     conn.execute("DROP INDEX IF EXISTS spans_receive_s3")
 
 
+def _to_35(conn: sqlite3.Connection) -> None:
+    """The summaries of SNS deliveries straight to Lambda (keys ``~aws.sns~...``, by the messages primary key) are
+    rewritten, so a delivery whose publish was recorded has the publish as its first seen, as its timeline (QV-894).
+    Other messages are not read."""
+    from . import systems  # noqa: PLC0415
+
+    lo = systems.message_key(systems.SNS, "x")[:-1]
+    hi = lo[:-1] + chr(ord(lo[-1]) + 1)
+    again = summary_table.Changes()
+    for (mid,) in conn.execute("SELECT mid FROM messages WHERE mid >= ? AND mid < ?", (lo, hi)).fetchall():
+        again.touch(mid)
+    if again:
+        summary_table.refresh(conn, again)
+
+
 MIGRATIONS = (
     Migration(2, "spans.start_ns", ("ALTER TABLE spans ADD COLUMN start_ns INTEGER",)),
     Migration(3, "spans call order", ("ALTER TABLE spans ADD COLUMN order_scope TEXT",
@@ -440,6 +458,7 @@ MIGRATIONS = (
     Migration(32, "messages.current_key: purges by queue key", (), run=_to_32),
     Migration(33, "redrive log", tuple(statements(redrive_log.SQLITE_CREATE))),
     Migration(34, "triage of causes and their threads", tuple(statements(triage_store.SQLITE_CREATE))),
+    Migration(35, "SNS to Lambda: first seen is the publish (QV-894)", (), run=_to_35),
 )
 LATEST = MIGRATIONS[-1].version
 VERSION_TABLE_FROM = 6  # the first version with the schema_version table

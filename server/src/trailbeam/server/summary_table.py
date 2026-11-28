@@ -36,7 +36,7 @@ import json
 import sqlite3
 from typing import Iterable, Optional
 
-from . import rollup, summary
+from . import rollup, sns, summary
 from .summary import FIELDS
 
 CREATE = """
@@ -220,11 +220,81 @@ class Changes:
             self.added.get(old, set()).discard(row)
         self.add(new, row)
 
+    def touch(self, mid) -> None:
+        """Rewrite this message's summary though none of its rows changed: a publish it joins was stored (QV-894)."""
+        if mid is not None:
+            self.added.setdefault(mid, set())
+
     def __iter__(self):
         return iter(self.added.keys() | self.removed.keys())
 
     def __bool__(self):
         return bool(self.added or self.removed)
+
+
+# SNS fan-out (contract section 21), on any connection: the writer's, in an export's transaction, sees the publishes
+# and receives the export wrote. Each lookup is by one of the partial indexes of migrations.SNS_INDEXES, named with
+# INDEXED BY so a plan that scanned spans fails instead of running. SqliteStore.publishes and sns_receivers.
+def publishes(conn: sqlite3.Connection, keys) -> list:
+    from . import migrations  # noqa: PLC0415  (migrations imports this module)
+
+    if not keys:
+        return []
+    cur = conn.cursor()
+    cur.row_factory = sqlite3.Row
+    cols = ", ".join(sns.COLUMNS)
+    out = {}
+    if keys.envelope:
+        ids = sorted({m for _, m in keys.envelope})
+        for r in cur.execute(f"SELECT {cols} FROM spans INDEXED BY spans_publish_msg WHERE kind = 'publish' "
+                             f"AND message_id IN (SELECT value FROM json_each(?))", (json.dumps(ids),)).fetchall():
+            out[r["row"]] = r
+    if keys.publish_ids:
+        for r in cur.execute(f"SELECT {cols} FROM spans INDEXED BY spans_sns_pid "
+                             f"WHERE kind IN ('publish', 'receive') AND {migrations.SNS_PID} IS NOT NULL "
+                             f"AND {migrations.SNS_PID} IN (SELECT value FROM json_each(?)) AND kind = 'publish'",
+                             (json.dumps(sorted(keys.publish_ids)),)).fetchall():
+            out[r["row"]] = r
+    rows = [r for r in out.values() if sns.join_of(keys, r)]
+    return sorted(rows, key=lambda r: (r["time_ns"], r["row"]))[:sns.MAX_PUBLISHES]
+
+
+def sns_receivers(conn: sqlite3.Connection, keys) -> list:
+    from . import migrations  # noqa: PLC0415
+
+    if not keys:
+        return []
+    cur = conn.cursor()
+    cur.row_factory = sqlite3.Row
+    cols = "row, mid, queue, time_ns, attributes"
+    out: dict = {}
+    if keys.envelope:
+        ids = sorted({m for _, m in keys.envelope})
+        for r in cur.execute(f"SELECT {cols} FROM spans INDEXED BY spans_receive_sns "
+                             f"WHERE kind = 'receive' AND {migrations.SNS_MSG} IS NOT NULL "
+                             f"AND {migrations.SNS_MSG} IN (SELECT value FROM json_each(?))",
+                             (json.dumps(ids),)).fetchall():
+            if sns.receive_keys(r)[0] in keys.envelope:
+                out[r["row"]] = {"row": r["row"], "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"],
+                                 "by": sns.BY_ENVELOPE}
+    if keys.publish_ids:
+        for r in cur.execute(f"SELECT {cols} FROM spans INDEXED BY spans_sns_pid "
+                             f"WHERE kind IN ('publish', 'receive') AND {migrations.SNS_PID} IS NOT NULL "
+                             f"AND {migrations.SNS_PID} IN (SELECT value FROM json_each(?)) AND kind = 'receive'",
+                             (json.dumps(sorted(keys.publish_ids)),)).fetchall():
+            if r["row"] not in out:
+                out[r["row"]] = {"row": r["row"], "mid": r["mid"], "queue": r["queue"], "time_ns": r["time_ns"],
+                                 "by": sns.BY_PUBLISH_ID}
+    rows = [r for r in out.values() if r["mid"] is not None]
+    return sorted(rows, key=lambda r: (r["time_ns"], r["row"]))[:sns.MAX_REACHED]
+
+
+def summarize(conn: sqlite3.Connection, spans) -> dict:
+    """summary.summarize of a message's spans, with the publishes an SNS delivery straight to Lambda joins (its
+    first seen, QV-894): one indexed lookup for such a message, none for any other."""
+    if spans and sns.is_delivery(spans[0]["mid"]):
+        return summary.summarize(spans, publishes(conn, sns.message_keys(spans)))
+    return summary.summarize(spans)
 
 
 def rows_of(conn: sqlite3.Connection, mid: str, select: Optional[str] = None) -> list:
@@ -325,7 +395,7 @@ def _refresh_one(conn, cur, changes: Changes, mid, old, deltas: "rollup.Deltas")
     rows = set(json.loads(old["rows_json"])) if old is not None else set()
     rows = (rows | changes.added.get(mid, set())) - changes.removed.get(mid, set())
     spans = cur.execute(_ROWS, (json.dumps(sorted(rows)),)).fetchall() if rows else []
-    new = summary.summarize(spans) if spans else None
+    new = summarize(conn, spans) if spans else None
     if new is not None:
         new["rows_json"] = json.dumps(sorted(r["row"] for r in spans))
     if new is None:
