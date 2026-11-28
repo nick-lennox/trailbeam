@@ -168,6 +168,37 @@ def test_a_span_that_ends_before_it_starts_is_rejected(server, db):
     assert get(server, "/api/health")[1]["ingest"]["rejected"] == 1
 
 
+@pytest.mark.parametrize("encode", ["proto", "json"])
+@pytest.mark.parametrize("start,end", [(T0, 2 ** 63), (T0, 2 ** 64 - 1), (2 ** 63, 2 ** 64 - 1)])
+def test_a_time_after_2262_rejects_that_span_and_keeps_the_rest(server, db, encode, start, end):
+    # OTLP times are unsigned 64-bit; the store's are signed. Such a span used to fail the export with a 500 (QV-904).
+    c = Consumer()
+    spans = [c.send(end, "m1", start=start), c.send(T0 + SEC, "m2")]
+    if encode == "proto":
+        status, _, body = post(server, to_proto(spans).SerializeToString())
+        ps = ExportTraceServiceResponse.FromString(body).partial_success
+        rejected, message = ps.rejected_spans, ps.error_message
+    else:
+        status, _, body = post(server, json.dumps(to_json(spans)).encode(), ctype="application/json")
+        out = json.loads(body)["partialSuccess"]
+        rejected, message = int(out["rejectedSpans"]), out["errorMessage"]
+    assert (status, rejected) == (200, 1) and "after 2262" in message
+    assert kinds(db) == [("send", "m2")]
+
+
+def test_the_last_time_the_store_holds_is_kept(server, db):
+    assert post(server, to_proto([Consumer().send(2 ** 63 - 1, "m1", start=T0)]).SerializeToString())[0] == 200
+    assert db.query("SELECT time_ns FROM spans")[0]["time_ns"] == 2 ** 63 - 1
+
+
+def test_a_negative_json_time_is_rejected(server, db):
+    doc = to_json([Consumer().send(T0, "m1")])
+    doc["resourceSpans"][0]["scopeSpans"][0]["spans"][0]["startTimeUnixNano"] = str(-2 ** 64)
+    out = json.loads(post(server, json.dumps(doc).encode(), ctype="application/json")[2])
+    assert out["partialSuccess"]["rejectedSpans"] == "1"
+    assert kinds(db) == []
+
+
 def post_chunked(url, chunks, encoding=None, conn=None):
     """POST with Transfer-Encoding: chunked and no Content-Length, as the Node.js OTLP exporter does."""
     host = url.split("//", 1)[1]

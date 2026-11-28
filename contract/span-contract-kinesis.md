@@ -228,7 +228,7 @@ the new notices of `Notice`. Each store keeps the spans as message rows (no sche
 
 Trailbeam rejects a `kinesis.*` span, in `partial_success`, whose `trailbeam.schema_version` is not `4`, whose
 `messaging.system.name` is not `aws.kinesis`, whose `messaging.operation.name` is not one K3 or K4 allow for its kind,
-whose times are missing or reversed, whose `messaging.destination.name` is not a valid stream name, or whose
+whose times are missing, reversed or after 2262 (section 4.5), whose `messaging.destination.name` is not a valid stream name, or whose
 `trailbeam.kinesis.stream_arn` (required on receive and outcome, checked whenever present) does not name that stream.
 It also rejects:
 
