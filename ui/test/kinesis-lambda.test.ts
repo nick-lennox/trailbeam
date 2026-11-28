@@ -119,3 +119,17 @@ test("the message page's lanes and Details card name the stream, the shard and t
   assert.ok(!("Queue" in rows) && !("Time in queue" in rows) && !("Receives" in rows));
   assert.equal(rows.Put, "00:27:22.000");
 });
+
+test("the Handler errors box counts Lambda's attempts, with no SQS receive or queue (QV-854)", () => {
+  let boxes = 0;
+  for (const t of timelines) {
+    const html = text(render(t));
+    const at = html.indexOf("Handler errors, by cause");
+    if (at < 0) continue;
+    boxes++;
+    const box = html.slice(at);
+    assert.doesNotMatch(box, /receive|queue/i, t.message_id);
+    assert.match(box, /when the stream's name is listed in their error text setting/, t.message_id);
+  }
+  assert.ok(boxes >= 1, "the fixtures have failed Kinesis records");
+});

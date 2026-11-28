@@ -14,17 +14,26 @@ const OUTCOME: Record<string, string> = {
 const time = (iso: string) => iso.slice(11, 23);
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-/** `attempts`: the message is on no queue (an SNS delivery straight to a function, a Kinesis record), so its
- *  deliveries are Lambda's attempts, not receives. */
-export function ErrorCauses({ causes, attempts = false }: { causes: ErrorCause[]; attempts?: boolean }) {
+/** Which setting turns error text on, by how the message reached the function. The Python and Node.js packages
+ *  take a queue's, an SNS topic's or a Kinesis stream's name in the same list (`error_queues`, `errorQueues`). */
+const WHICH: Record<"sqs" | "sns" | "kinesis", string> = {
+  sqs: "only for queues in their error queue list",
+  sns: "for a function SNS delivers to only when the SNS topic's name is listed in their error text setting",
+  kinesis: "for a function reading a Kinesis stream only when the stream's name is listed in their error text setting",
+};
+
+/** `via`: an SNS delivery straight to a function or a Kinesis record is on no queue, so its deliveries are
+ *  Lambda's attempts, not receives. */
+export function ErrorCauses({ causes, via = "sqs" }: { causes: ErrorCause[]; via?: "sqs" | "sns" | "kinesis" }) {
   if (!causes.length) return null;
+  const attempts = via !== "sqs";
   const total = causes.reduce((a, c) => a + c.count, 0);
   return (
     <section aria-label="Handler errors, by cause" className="border-t border-line px-4 pt-5 pb-6 md:px-6">
       <h4 className="font-serif text-[15px] leading-[1.45] font-semibold text-ink">Handler errors, by cause</h4>
       <p className="mt-1 max-w-[44rem] text-[13px] leading-[1.45] text-ink-3">
-        {plural(total, "failed outcome")} in {plural(causes.length, "cause")}. The packages record error text only for queues in their
-        error queue list, and redact it before it leaves the function.
+        {plural(total, "failed outcome")} in {plural(causes.length, "cause")}. The packages record error text {WHICH[via]}, and redact
+        it before it leaves the function.
       </p>
       <ul className="mt-3 grid max-w-[48rem] gap-2">
         {causes.map((c) => (
