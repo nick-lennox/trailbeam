@@ -193,9 +193,14 @@ export type Series = { name: string; points: number[]; now: number };
 
 /* ── alerting ─────────────────────────────────────────────────────── */
 
+/* A warn or crit limit that counts: a finite number. null (a field cleared in the JSON editor), NaN, a string or true
+   sets no limit, as the server's alerts.is_limit has it (QV-661): a saved definition isn't checked field by field. */
+export const isLimit = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+/* A rule that sets a warn or crit limit: one toneOf gives a tone for (alerts.has_limit). */
+export const hasLimit = (rule?: Rule | null): rule is Rule => !!rule && typeof rule === "object" && (isLimit(rule.warn) || isLimit(rule.crit));
 export function toneOf(v: number, rule?: Rule): Tone | null {
-  if (!rule || (rule.warn === undefined && rule.crit === undefined)) return null;
-  const over = (limit?: number) => limit !== undefined && (rule.below ? v < limit : v > limit);
+  if (!hasLimit(rule)) return null;
+  const over = (limit: unknown) => isLimit(limit) && (rule.below ? v < limit : v > limit);
   return over(rule.crit) ? "critical" : over(rule.warn) ? "warning" : "good";
 }
 export const TONE_WORD: Record<Tone, string> = { good: "OK", warning: "Warning", critical: "Critical" };
@@ -394,8 +399,8 @@ export function dashboardMeasures(o: { language?: QueryLanguage; sample?: Sample
     const tone = toneOf(all.now, w.rule);
     if (!tone) return null;
     const worst = m.now ? seriesFor(m, filter, "queue", time, 2, data)[0]?.name ?? "" : "";
-    const limit = tone === "critical" || w.rule.warn === undefined ? w.rule.crit : w.rule.warn;
-    return { widget: w, tone, value: fmt(all.now, m.unit), limit: `${w.rule.below ? "below" : "above"} ${fmtLimit(limit ?? 0, m.unit)}`, queue: worst };
+    const limit = tone === "critical" || !isLimit(w.rule.warn) ? w.rule.crit : w.rule.warn;
+    return { widget: w, tone, value: fmt(all.now, m.unit), limit: `${w.rule.below ? "below" : "above"} ${fmtLimit(isLimit(limit) ? limit : 0, m.unit)}`, queue: worst };
   }
 
   /* The fields a widget may group by or count by: the Event explorer's own list. */

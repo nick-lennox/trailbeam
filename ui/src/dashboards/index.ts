@@ -7,7 +7,7 @@
 */
 export * from "./types.ts";
 export {
-  ASKS, MAX_DEF_BYTES, QUEUE_MEASURES, TONE_WORD, dashboardMeasures, effectiveFilter, fmt, fmtLimit, noDepth, p95Of, queuesFor, toneOf,
+  ASKS, MAX_DEF_BYTES, QUEUE_MEASURES, TONE_WORD, dashboardMeasures, effectiveFilter, fmt, fmtLimit, hasLimit, isLimit, noDepth, p95Of, queuesFor, toneOf,
   whyNone, type Alert, type DashboardMeasures, type EventData, type Measure, type QueueMeasureId, type SampleFigures, type Series,
   type Tone, type Unit,
 } from "./measures.ts";
