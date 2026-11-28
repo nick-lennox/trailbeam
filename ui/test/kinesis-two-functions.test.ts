@@ -68,3 +68,28 @@ test("the headline is about the deciding function's attempts, then names the oth
   assert.equal(answerFor(both), "Put on stream search-stream on shard shardId-000000000000 and delivered once to each of search-fn and billing-fn. Each handler succeeded, so Lambda checkpointed past it for every function.");
   assert.doesNotMatch(answerFor(both), /2 times|attempt 2/);
 });
+
+/*
+  QV-902: the current server also sends kinesis.function null when the deciding lane's spans have no faas.name (it
+  keys that lane (arn, None)). That is not an older server: the deciding lane is still the null-function one, so the
+  note, the headline and the steps stay search-fn's, called by its consumer's service name.
+*/
+const unnamed = (() => {
+  const t = structuredClone(after);
+  for (const e of t.events) if ("function" in e && e.function === "search-fn") delete (e as { function?: string }).function;
+  t.kinesis!.function = null;
+  t.kinesis!.functions!.find((f) => f.function === "search-fn")!.function = null;
+  return t;
+})();
+
+test("a lane with no faas.name decides like a named one, not like an older server", () => {
+  assert.equal(blockedStep(render(unnamed)), "e5"); // not billing-fn's success (e7)
+  assert.equal(answerFor(unnamed), answerFor(after));
+  assert.deepEqual(titles(unnamed), titles(after));
+});
+
+test("an older server (no kinesis.functions) still counts every outcome", () => {
+  const t = structuredClone(unnamed);
+  delete t.kinesis!.functions;
+  assert.equal(blockedStep(render(t)), "e7");
+});
