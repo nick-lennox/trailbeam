@@ -111,8 +111,8 @@ function snsRecords(event) {
 function snsBase(record, fields) {
   const arn = fields['trailbeam.sns.topic_arn'];
   const attrs = { 'messaging.message.id': fields['trailbeam.sns.message_id'], 'aws.sns.topic.arn': arn };
-  const sub = record.EventSubscriptionArn;
-  if (typeof sub === 'string' && sub.startsWith(`${arn}:`)) attrs['trailbeam.sns.subscription_arn'] = sub;
+  const sub = capture.snsSubscriptionArn(record.EventSubscriptionArn, arn);
+  if (sub !== undefined) attrs['trailbeam.sns.subscription_arn'] = sub;
   return [arn.split(':').pop(), attrs];
 }
 

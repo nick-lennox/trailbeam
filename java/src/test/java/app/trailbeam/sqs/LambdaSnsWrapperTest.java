@@ -8,10 +8,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import com.amazonaws.services.lambda.runtime.Context;
 import com.amazonaws.services.lambda.runtime.RequestHandler;
 import com.amazonaws.services.lambda.runtime.events.SNSEvent;
+import com.fasterxml.jackson.databind.JsonNode;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.sdk.testing.exporter.InMemorySpanExporter;
 import io.opentelemetry.sdk.trace.data.SpanData;
 import io.opentelemetry.sdk.trace.export.SimpleSpanProcessor;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
@@ -279,5 +281,38 @@ class LambdaSnsWrapperTest {
     e.getRecords().get(0).setEventSubscriptionArn("arn:aws:sns:us-east-1:123456789012:other:21be56ed");
     wrapper(Typed.class.getName()).handleRequest(e, new LambdaWrapperTest.Ctx("r"));
     assertNull(str(all().get(0), "trailbeam.sns.subscription_arn"));
+  }
+
+  /**
+   * Contract vectors, section 29.1 (QV-845): a long, control-character or other-topic EventSubscriptionArn is left off
+   * both spans, and the delivery is still recorded; a valid one is kept verbatim. A lone surrogate is not a letter,
+   * digit or '-' either. A non-string vector can't be set on the typed event, so it is skipped here.
+   */
+  @Test
+  void theSubscriptionArnIsRecordedOnlyInItsValidForm() throws Exception {
+    JsonNode v = ContractVectorsTest.vectors().get("sns").get("subscription_arns");
+    assertEquals(TOPIC_ARN, v.get("topic_arn").asText());
+    List<String[]> cases = new ArrayList<>();
+    for (JsonNode c : v.get("cases")) {
+      JsonNode a = c.get("subscription_arn");
+      String value = a.isObject() ? a.get("prefix").asText() + a.get("repeat").asText().repeat(a.get("times").asInt())
+          : a.isTextual() ? a.asText() : null;
+      if (value != null) {
+        cases.add(new String[] {c.get("name").asText(), value, c.get("valid").asBoolean() ? value : null});
+      }
+    }
+    assertTrue(cases.size() >= 12, "the vectors were read");
+    cases.add(new String[] {"a lone surrogate", TOPIC_ARN + ":\ud800", null});
+    for (String[] c : cases) {
+      install();
+      SNSEvent e = docs();
+      e.getRecords().get(0).setEventSubscriptionArn(c[1]);
+      wrapper(Typed.class.getName()).handleRequest(e, new LambdaWrapperTest.Ctx("r"));
+      List<SpanData> got = all();
+      assertEquals(2, got.size(), c[0]);
+      for (SpanData s : got) {
+        assertEquals(c[2], str(s, "trailbeam.sns.subscription_arn"), c[0]);
+      }
+    }
   }
 }
