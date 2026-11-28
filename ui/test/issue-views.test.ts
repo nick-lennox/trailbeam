@@ -136,3 +136,15 @@ test("the views' copy: no native title, no em dash, no spaced dot fragments", ()
     }
   }
 });
+
+test("QV-814: the host's controls sit after the time range, in one group that wraps together", () => {
+  const html = list({ controls: h("button", { className: "slot-copy" }, "Copy link") });
+  const picker = html.indexOf('aria-haspopup="dialog"');
+  const copy = html.indexOf("slot-copy");
+  assert.ok(picker > 0 && copy > picker, `picker ${picker}, copy ${copy}`);
+  // the picker and the controls share one wrapper: nothing but the picker's own markup between the group's start and the copy
+  const group = html.lastIndexOf('<div class="ml-auto flex items-center gap-2">', picker);
+  assert.ok(group > 0 && group > html.indexOf('aria-label="Filter issues"'), String(group));
+  // with no controls the list draws as before
+  assert.ok(!list().includes("slot-copy"));
+});
