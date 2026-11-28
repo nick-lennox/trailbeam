@@ -192,7 +192,7 @@ export function EventExplorer({ query, setQuery, time, setTime, data, messageHre
   return (
     <div className={page ? "flex min-h-0 flex-1 flex-col" : "mt-8 overflow-hidden rounded-xl border border-line bg-surface"}>
       <div className={`grid gap-3 border-b border-line ${page ? "px-5 py-3" : "p-4"}`}>
-        <div className="flex items-start gap-3">
+        <div className="flex items-start gap-3 max-md:flex-wrap">
         <QueryInput
           query={query}
           setQuery={setQuery}
