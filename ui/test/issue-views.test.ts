@@ -13,6 +13,7 @@ import {
 } from "../src/issues/index.ts";
 import { TimeSeries, fmt } from "../src/charts/index.ts";
 import { issuesOfPage, type Issue } from "../src/model/index.ts";
+import { day } from "../src/model/timerange.ts";
 
 const f = JSON.parse(readFileSync(new URL("./fixtures/viewmodel-parity.json", import.meta.url), "utf8"));
 const NOW: number = f.nowMs;
@@ -40,6 +41,18 @@ test("the list has a row per issue, each a link to its page, with the host's tag
   assert.match(html, /aria-label="Filter issues"/);
   // a row's own link from hrefs wins over issueHref
   assert.ok(list({ hrefs: { [issues[0].id]: "/kept?status=open" } }).includes(`href="/kept?status=open"`));
+});
+
+test("over the sparklines the header prints the range's ends short: days across days, times within one (QV-852)", () => {
+  const ends = (html: string) => [...html.matchAll(/<span aria-hidden="true" class="min-w-0[^"]*">(.*?)<\/span>/g)].map((m) => m[1]);
+  const D = 86_400_000, start = Math.floor(NOW / D) * D - 19 * D;
+  const across = list({ initialRange: { from: start, to: start + 19 * D, label: "custom" } });
+  assert.deepEqual(ends(across), [day(start), day(start + 19 * D)]);
+  assert.doesNotMatch(ends(across).join(" "), /\d\d:\d\d/);
+  const within = list({ initialRange: { from: start + 3_600_000, to: start + 5 * 3_600_000, label: "custom" } });
+  assert.deepEqual(ends(within), ["01:00", "05:00"]);
+  // the full range stays for screen readers
+  assert.match(within, /<span class="sr-only">Failing messages from 01:00 to 05:00<\/span>/);
 });
 
 test("with no issues, the list says what the host's empty text says", () => {
