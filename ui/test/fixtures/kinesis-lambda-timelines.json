@@ -59,8 +59,8 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "0570c030dd1aebdddf260d919298c559",
-      "span_id": "0000000000000024"
+      "trace_id": "813c5cc81688657f8570d7efed1da25f",
+      "span_id": "0000000000000029"
      },
      "process_order": {
       "scope": "33333333-3333-4333-8333-333333333333",
@@ -94,8 +94,8 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "1a1ef2ca2232869181346200ad2d04b1",
-      "span_id": "0000000000000028"
+      "trace_id": "2e295ad2d619f3c0a2cc57a1d3532f58",
+      "span_id": "000000000000002d"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -109,6 +109,7 @@
      "sequence_number": "49660000000000000000000000000000000000000000000000000001",
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
+     "function": "orders-fn",
      "after": []
     },
     {
@@ -134,8 +135,8 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "b7a744e23877510710fcdda6dde8df0f",
-      "span_id": "000000000000002b"
+      "trace_id": "7d2b816a80d231505f76151b2690e2c2",
+      "span_id": "0000000000000030"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -146,6 +147,7 @@
      "delivery": 1,
      "retry": "none",
      "will_be_retried": false,
+     "function": "orders-fn",
      "after": [
       {
        "event": "e1",
@@ -202,7 +204,17 @@
     "shard_id": "shardId-000000000000",
     "sequence_number": "49660000000000000000000000000000000000000000000000000001",
     "shard_blocked": false,
-    "failed_in_a_row": 0
+    "failed_in_a_row": 0,
+    "function": "orders-fn",
+    "functions": [
+     {
+      "function": "orders-fn",
+      "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+      "state": "processed",
+      "attempts": 1,
+      "failed_in_a_row": 0
+     }
+    ]
    }
   },
   {
@@ -263,8 +275,8 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "d322c10878fd15a80b142459b942f799",
-      "span_id": "0000000000000025"
+      "trace_id": "9febad971ee9015e0245d7bc1ede8e05",
+      "span_id": "000000000000002a"
      },
      "process_order": {
       "scope": "33333333-3333-4333-8333-333333333333",
@@ -298,8 +310,8 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "ba68d731f86199abc0d885c01f7b6941",
-      "span_id": "0000000000000029"
+      "trace_id": "18f9a730fd7538ecadc440ba304b0639",
+      "span_id": "000000000000002e"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -313,6 +325,7 @@
      "sequence_number": "49660000000000000000000000000000000000000000000000000002",
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
+     "function": "orders-fn",
      "after": []
     },
     {
@@ -338,8 +351,8 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "0b2acd4ae3777467c6b89b359060a9ca",
-      "span_id": "000000000000002c"
+      "trace_id": "a79633c6c4d7af2dee464ad44b41df43",
+      "span_id": "0000000000000031"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -350,6 +363,7 @@
      "delivery": 1,
      "retry": "from_this_record",
      "will_be_retried": true,
+     "function": "orders-fn",
      "after": [
       {
        "event": "e1",
@@ -395,8 +409,8 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "c4475f3350384ffa72ceb2c0d424713b",
-      "span_id": "000000000000002e"
+      "trace_id": "3da469fe8fbca284c95e9622c98788f8",
+      "span_id": "0000000000000033"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -410,6 +424,7 @@
      "sequence_number": "49660000000000000000000000000000000000000000000000000002",
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
+     "function": "orders-fn",
      "after": []
     },
     {
@@ -435,8 +450,8 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "cddc5534af50e48371de1776f83e4268",
-      "span_id": "0000000000000030"
+      "trace_id": "44628e6e2b46b3b6e24b6337ee0178e2",
+      "span_id": "0000000000000035"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -447,6 +462,7 @@
      "delivery": 2,
      "retry": "from_this_record",
      "will_be_retried": true,
+     "function": "orders-fn",
      "after": [
       {
        "event": "e3",
@@ -531,7 +547,7 @@
    "notices": [
     {
      "code": "kinesis_shard_blocked",
-     "message": "The function failed this record 2 times in a row, and each time Lambda resumed shard shardId-000000000000 of stream orders-stream from it. Lambda processes a shard in order, so no record after this one is processed until it succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record expires (MaximumRecordAgeInSeconds, or the stream's retention period). By default Lambda retries until the record expires, then discards it unless the mapping has an on-failure destination. Trailbeam does not read those settings."
+     "message": "Function orders-fn failed this record 2 times in a row, and each time Lambda resumed shard shardId-000000000000 of stream orders-stream from it. Lambda processes a shard in order, so no record after this one is processed until it succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record expires (MaximumRecordAgeInSeconds, or the stream's retention period). By default Lambda retries until the record expires, then discards it unless the mapping has an on-failure destination. Trailbeam does not read those settings."
     }
    ],
    "kinesis": {
@@ -540,7 +556,17 @@
     "shard_id": "shardId-000000000000",
     "sequence_number": "49660000000000000000000000000000000000000000000000000002",
     "shard_blocked": true,
-    "failed_in_a_row": 2
+    "failed_in_a_row": 2,
+    "function": "orders-fn",
+    "functions": [
+     {
+      "function": "orders-fn",
+      "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+      "state": "blocking_shard",
+      "attempts": 2,
+      "failed_in_a_row": 2
+     }
+    ]
    }
   },
   {
@@ -601,8 +627,8 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "66804506f321e3d5431932aea26997f8",
-      "span_id": "0000000000000026"
+      "trace_id": "b015887e6c9c859cd0e4d1fa0e785d57",
+      "span_id": "000000000000002b"
      },
      "process_order": {
       "scope": "33333333-3333-4333-8333-333333333333",
@@ -636,8 +662,8 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "38a98c6f986548f6dc11754a863e8c9b",
-      "span_id": "000000000000002a"
+      "trace_id": "992d83b8b6d7ac004ef52cbb9b62fdd0",
+      "span_id": "000000000000002f"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -651,6 +677,7 @@
      "sequence_number": "49660000000000000000000000000000000000000000000000000003",
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
+     "function": "orders-fn",
      "after": []
     },
     {
@@ -676,8 +703,8 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "33d2e79cd4882d21eeb22493117b19af",
-      "span_id": "000000000000002d"
+      "trace_id": "22914b3cbbf209258501f570c4cadd73",
+      "span_id": "0000000000000032"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -688,6 +715,7 @@
      "delivery": 1,
      "retry": "after_earlier_failure",
      "will_be_retried": true,
+     "function": "orders-fn",
      "after": [
       {
        "event": "e1",
@@ -733,8 +761,8 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "78d1dda0896a84c82541e7f355060213",
-      "span_id": "000000000000002f"
+      "trace_id": "7abf5a3088cad852cb4f1821c6f2ad2e",
+      "span_id": "0000000000000034"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -748,6 +776,7 @@
      "sequence_number": "49660000000000000000000000000000000000000000000000000003",
      "arrival_timestamp": "2025-11-14T00:27:22.000000Z",
      "arrival_timestamp_ms": 1763080042000,
+     "function": "orders-fn",
      "after": []
     },
     {
@@ -773,8 +802,8 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "0a71b6d04857061daaa9105bf94b6a48",
-      "span_id": "0000000000000031"
+      "trace_id": "0e52a14c8a09b28b565f518a465af020",
+      "span_id": "0000000000000036"
      },
      "process_order": {
       "scope": "44444444-4444-4444-8444-444444444444",
@@ -785,6 +814,7 @@
      "delivery": 2,
      "retry": "after_earlier_failure",
      "will_be_retried": true,
+     "function": "orders-fn",
      "after": [
       {
        "event": "e3",
@@ -869,7 +899,7 @@
    "notices": [
     {
      "code": "kinesis_will_be_retried",
-     "message": "Lambda will deliver this record again: its latest attempt left it at or after the checkpoint of shard shardId-000000000000 of stream orders-stream (this record or one before it in the batch failed, or the invocation ended without an outcome). Lambda retries unless the event source mapping's retries have run out or the record has expired, which Trailbeam can't see."
+     "message": "Lambda will deliver this record again to orders-fn: its latest attempt left it at or after the checkpoint of shard shardId-000000000000 of stream orders-stream (this record or one before it in the batch failed, or the invocation ended without an outcome). Lambda retries unless the event source mapping's retries have run out or the record has expired, which Trailbeam can't see."
     }
    ],
    "kinesis": {
@@ -878,7 +908,17 @@
     "shard_id": "shardId-000000000000",
     "sequence_number": "49660000000000000000000000000000000000000000000000000003",
     "shard_blocked": false,
-    "failed_in_a_row": 0
+    "failed_in_a_row": 0,
+    "function": "orders-fn",
+    "functions": [
+     {
+      "function": "orders-fn",
+      "stream_arn": "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream",
+      "state": "will_be_retried",
+      "attempts": 2,
+      "failed_in_a_row": 0
+     }
+    ]
    }
   },
   {
@@ -929,8 +969,8 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "25862968b6af83939ba08573be5db0f5",
-      "span_id": "0000000000000027"
+      "trace_id": "edb4691132f89111fbb0c6afc1480d4f",
+      "span_id": "000000000000002c"
      },
      "process_order": {
       "scope": "33333333-3333-4333-8333-333333333333",
@@ -959,7 +999,9 @@
     "shard_id": "shardId-000000000000",
     "sequence_number": "49660000000000000000000000000000000000000000000000000004",
     "shard_blocked": false,
-    "failed_in_a_row": 0
+    "failed_in_a_row": 0,
+    "function": null,
+    "functions": []
    }
   }
  ]

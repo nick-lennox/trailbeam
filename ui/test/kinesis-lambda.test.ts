@@ -66,7 +66,7 @@ test("the record that keeps failing at the checkpoint says it blocks its shard, 
   assert.deepEqual(notes.map(([k]) => k), ["retry", "blocked"]);
   assert.match(notes[0][1], /^Lambda resumes the shard from this record/);
   assert.match(notes[1][1], /^Blocking shard shardId-000000000000: this record failed at the checkpoint 2 times in a row/);
-  assert.match(words, /The function failed this record 2 times in a row/); // the server's notice
+  assert.match(words, /Function orders-fn failed this record 2 times in a row/); // the server's notice
   assert.match(words, /Reported in batchItemFailures 2 times, attempts 1, 2 /);
   assert.doesNotMatch(words, SQS_TERMS);
 });

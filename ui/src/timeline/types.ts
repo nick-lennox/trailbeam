@@ -432,6 +432,18 @@ export type KinesisFacts = {
   shard_blocked: boolean;
   /** attempts, counted back from the latest, after which Lambda resumed the shard at this record */
   failed_in_a_row: number;
+  /** the consuming function (faas.name) whose state is the record's: the worst of functions (K7) */
+  function?: string | null;
+  /** each function reading the stream, with its own state, attempts and failures in a row (K7) */
+  functions?: KinesisFunctionFacts[];
+};
+
+export type KinesisFunctionFacts = {
+  function: string | null;
+  stream_arn: string | null;
+  state: string;
+  attempts: number;
+  failed_in_a_row: number;
 };
 
 /* ───────────────────────── PROPOSED: the paid AWS-side view ───────────────────────── */
