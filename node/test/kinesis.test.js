@@ -14,6 +14,7 @@ const Kinesis = require('@aws-sdk/client-kinesis');
 
 const trailbeam = require('../src/index');
 const kinesis = require('../src/kinesis');
+const capture = require('../src/capture');
 const { memoryExporter } = require('./helpers');
 
 api.context.setGlobalContextManager(new AsyncLocalStorageContextManager().enable());
@@ -64,6 +65,7 @@ function request(c) {
     delete req.data_b64;
   }
   if (typeof req.Data === 'string') req.Data = new Uint8Array(Buffer.from(req.Data, 'utf8'));
+  if ('records_repeat' in c) req.Records = Array.from({ length: c.records_repeat }, () => clone(req.Records[0]));
   for (const r of req.Records || []) r.Data = new Uint8Array(Buffer.from(r.Data, 'utf8'));
   return req;
 }
@@ -85,13 +87,16 @@ for (const c of PUT.cases) {
     else await client.send(cmd);
     assert.deepStrictEqual(input, before); // the request is never changed
     const got = spans();
-    assert.strictEqual(got.length, c.spans.length, JSON.stringify(got.map((s) => s.attributes)));
+    const count = c.span_count === undefined ? c.spans.length : c.span_count;
+    assert.strictEqual(got.length, count, JSON.stringify(got.slice(0, 3).map((s) => s.attributes)));
     const captureOn = Boolean(c.capture);
+    const pick = (a, want) => Object.fromEntries(Object.keys(want).map((k) => [k, a[k] === undefined ? null : a[k]]));
     got.forEach((s, i) => {
-      const want = c.spans[i];
+      const want = c.spans[i] || {};
       assert.strictEqual(s.name, 'trailbeam put_record');
       const a = s.attributes;
-      assert.deepStrictEqual(Object.fromEntries(Object.keys(want).map((k) => [k, a[k] === undefined ? null : a[k]])), want);
+      assert.deepStrictEqual(pick(a, want), want);
+      assert.deepStrictEqual(pick(a, c.every_span || {}), c.every_span || {});
       for (const k of PUT.present) assert.ok(k in a, `${k} missing`);
       const absent = PUT.absent.filter((k) => !(captureOn && k === 'trailbeam.body')); // K6: the partition key never
       for (const k of absent) assert.ok(!(k in a), `${k} present`);
@@ -99,6 +104,21 @@ for (const c of PUT.cases) {
     });
   });
 }
+
+test('a PutRecords call gets spans for its first 500 entries only (K3)', () => {
+  const config = new capture.Config({});
+  const input = { StreamName: 'orders', Records: Array(100000).fill({ Data: new Uint8Array(1), PartitionKey: 'k' }) };
+  const got = kinesis.putRecordAttrs(config, 'PutRecords', input, undefined, 'ValidationException');
+  assert.strictEqual(got.length, kinesis.MAX_PUT_ENTRIES);
+  assert.strictEqual(got.length, 500);
+  assert.deepStrictEqual(got.map((a) => a['trailbeam.kinesis.entry_index']), [...Array(500).keys()]);
+  assert.ok(got.every((a) => a['trailbeam.kinesis.entries_dropped'] === 99500));
+  const ok = { ShardId: 'shardId-000000000000', SequenceNumber: '1' };
+  const five = kinesis.putRecordAttrs(config, 'PutRecords', { StreamName: 'orders', Records: Array(500).fill({}) },
+    { Records: Array(500).fill(ok) }, undefined);
+  assert.strictEqual(five.length, 500);
+  assert.ok(!('trailbeam.kinesis.entries_dropped' in five[0]));
+});
 
 test('a call that threw without a service error code fails every entry with the error type', async (t) => {
   const { client, spans } = setup(t, () => { throw new TypeError('socket hang up'); });

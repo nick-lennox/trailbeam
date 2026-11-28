@@ -11,6 +11,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.TreeSet;
+import java.util.function.Supplier;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -91,15 +92,21 @@ final class Kinesis {
    * body is (section 15), in insertion order. The partition key is never exported (K6).
    */
   static Map<String, Object> dataAttrs(Capture.Config config, String stream, byte[] raw) {
+    return raw == null ? new LinkedHashMap<>() : dataAttrs(config, stream, raw.length, () -> raw);
+  }
+
+  /**
+   * {@link #dataAttrs(Capture.Config, String, byte[])} for data of {@code size} bytes that {@code read} copies out
+   * only when capture is on for the stream, so a put with capture off copies no entry's data.
+   */
+  static Map<String, Object> dataAttrs(Capture.Config config, String stream, long size, Supplier<byte[]> read) {
     Map<String, Object> out = new LinkedHashMap<>();
-    if (raw == null) {
-      return out;
-    }
-    out.put("messaging.message.body.size", (long) raw.length);
+    out.put("messaging.message.body.size", size);
     if (!config.bodyOn(stream)) {
       out.put("trailbeam.body.capture_status", Capture.STATUS_OFF);
       return out;
     }
+    byte[] raw = read.get();
     String text;
     try {
       text = StandardCharsets.UTF_8.newDecoder()
@@ -124,12 +131,24 @@ final class Kinesis {
 
   // -- the producer (K3) -------------------------------------------------------------------------
 
-  /** One entry of a PutRecord(s) request: its data (null if not read). Its partition key is never read (K6). */
+  /** K3: a PutRecords call gets spans for its first 500 entries only, the most Kinesis takes in one call. */
+  static final int MAX_PUT_ENTRIES = 500;
+
+  /**
+   * One entry of a PutRecord(s) request: the size of its data in bytes, and how to copy the data out (null if it has
+   * none). The data is read only when capture is on. Its partition key is never read (K6).
+   */
   static final class Entry {
-    final byte[] data;
+    final long size;
+    final Supplier<byte[]> data;
+
+    Entry(long size, Supplier<byte[]> data) {
+      this.size = size;
+      this.data = data;
+    }
 
     Entry(byte[] data) {
-      this.data = data;
+      this(data == null ? 0 : data.length, data == null ? null : () -> data);
     }
   }
 
@@ -159,16 +178,21 @@ final class Kinesis {
    * K3: the attributes of one {@code trailbeam put_record} per entry, in entry order, each with
    * {@code messaging.destination.name}. {@code results} is null when the call failed as a whole with
    * {@code callError}, and every entry with it. An entry Kinesis accepted carries its shard ID and sequence number; a
-   * failed one its error code and no key. A null entry, or one with no result, gets no span.
+   * failed one its error code and no key. A null entry, or one with no result, gets no span. {@code requestEntries}
+   * is the number of entries in the request: only the first {@link #MAX_PUT_ENTRIES} get spans (so {@code entries}
+   * need hold no more), and each of those then carries {@code trailbeam.kinesis.entries_dropped}.
    */
   static List<Map<String, Object>> putRecordAttrs(Capture.Config config, String operation, String[] stream,
-                                                  List<Entry> entries, List<Result> results, String callError) {
+                                                  List<Entry> entries, int requestEntries, List<Result> results,
+                                                  String callError) {
     List<Map<String, Object>> out = new ArrayList<>();
     if (stream == null) {
       return out;
     }
     boolean batch = "PutRecords".equals(operation);
-    for (int i = 0; i < entries.size(); i++) {
+    long dropped = Math.max(0, requestEntries - MAX_PUT_ENTRIES);
+    int n = Math.min(entries.size(), MAX_PUT_ENTRIES);
+    for (int i = 0; i < n; i++) {
       Entry entry = entries.get(i);
       if (entry == null) {
         continue;
@@ -192,6 +216,9 @@ final class Kinesis {
       if (batch) {
         a.put("trailbeam.kinesis.entry_index", (long) i);
       }
+      if (dropped > 0) {
+        a.put("trailbeam.kinesis.entries_dropped", dropped);
+      }
       if (r == null) {
         a.put("trailbeam.result", "failed");
         a.put("trailbeam.error_code", callError);
@@ -206,7 +233,9 @@ final class Kinesis {
         a.put("trailbeam.error_code",
             r.errorCode != null && ERROR_CODE.matcher(r.errorCode).matches() ? r.errorCode : NO_SEQUENCE);
       }
-      a.putAll(dataAttrs(config, stream[0], entry.data));
+      if (entry.data != null) {
+        a.putAll(dataAttrs(config, stream[0], entry.size, entry.data));
+      }
       out.add(a);
     }
     return out;

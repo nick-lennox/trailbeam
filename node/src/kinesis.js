@@ -138,8 +138,13 @@ function dataAttrs(config, stream, raw, b64) {
  * K3: the attributes of one trailbeam put_record per entry of a PutRecord or PutRecords request, in entry order,
  * each with `messaging.destination.name`. `callError`: the call failed as a whole, and every entry with it. An entry
  * Kinesis accepted carries its shard ID and sequence number; a failed one its error code and no key. Nothing is
- * emitted for a request without a valid stream name or ARN.
+ * emitted for a request without a valid stream name or ARN. Only the first MAX_PUT_ENTRIES entries get spans, each
+ * with `trailbeam.kinesis.entries_dropped` when the request has more.
  */
+// K3: a PutRecords call gets spans for its first 500 entries only, the most Kinesis takes in one call: a longer one is
+// rejected whole, and one span per entry would flood the exporter's queue.
+const MAX_PUT_ENTRIES = 500;
+
 function putRecordAttrs(config, operation, input, output, callError) {
   if (!PUT_OPERATIONS.has(operation) || !isObject(input)) return [];
   const [stream, arn] = streamOf(input);
@@ -156,13 +161,16 @@ function putRecordAttrs(config, operation, input, output, callError) {
       if (!Array.isArray(results)) return [];
     }
   }
+  const dropped = Math.max(0, entries.length - MAX_PUT_ENTRIES);
   const out = [];
-  entries.forEach((entry, i) => {
-    if (!isObject(entry)) return;
-    if (results !== undefined && (i >= results.length || !isObject(results[i]))) return;
+  for (let i = 0; i < Math.min(entries.length, MAX_PUT_ENTRIES); i++) {
+    const entry = entries[i];
+    if (!isObject(entry)) continue;
+    if (results !== undefined && (i >= results.length || !isObject(results[i]))) continue;
     const a = { 'trailbeam.schema_version': KINESIS_SCHEMA_VERSION, 'messaging.destination.name': stream };
     if (arn) a['trailbeam.kinesis.stream_arn'] = arn;
     if (operation === 'PutRecords') a['trailbeam.kinesis.entry_index'] = i;
+    if (dropped > 0) a['trailbeam.kinesis.entries_dropped'] = dropped;
     if (callError !== undefined) {
       a['trailbeam.result'] = 'failed';
       a['trailbeam.error_code'] = callError;
@@ -182,7 +190,7 @@ function putRecordAttrs(config, operation, input, output, callError) {
     }
     Object.assign(a, dataAttrs(config, stream, dataBytes(entry.Data)));
     out.push(a);
-  });
+  }
   return out;
 }
 
@@ -376,6 +384,7 @@ module.exports = {
   MIDDLEWARE_NAME,
   KinesisHooks,
   kinesisMiddleware,
+  MAX_PUT_ENTRIES,
   putRecordAttrs,
   dataAttrs,
   lambdaRecord,

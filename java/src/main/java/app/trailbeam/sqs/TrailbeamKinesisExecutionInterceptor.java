@@ -121,24 +121,30 @@ public final class TrailbeamKinesisExecutionInterceptor implements ExecutionInte
           field(request, "StreamARN", String.class));
       List<Kinesis.Entry> entries = new ArrayList<>();
       List<Kinesis.Result> results = null;
+      int requestEntries;
       if ("PutRecord".equals(call.operation)) {
         entries.add(entry(request));
+        requestEntries = 1;
         if (callError == null) {
           results = Collections.singletonList(result(response));
         }
       } else {
-        for (Object e : list(request, "Records")) {
+        // K3: only the first 500 entries get spans, so no more are looked at
+        List<?> records = list(request, "Records");
+        requestEntries = records.size();
+        for (Object e : records.subList(0, Math.min(records.size(), Kinesis.MAX_PUT_ENTRIES))) {
           entries.add(e instanceof SdkPojo ? entry((SdkPojo) e) : null);
         }
         if (callError == null) {
+          List<?> got = list(response, "Records");
           results = new ArrayList<>();
-          for (Object r : list(response, "Records")) {
+          for (Object r : got.subList(0, Math.min(got.size(), Kinesis.MAX_PUT_ENTRIES))) {
             results.add(r instanceof SdkPojo ? result((SdkPojo) r) : null);
           }
         }
       }
-      for (Map<String, Object> a : Kinesis.putRecordAttrs(tb.capture, call.operation, stream, entries, results,
-          callError)) {
+      for (Map<String, Object> a : Kinesis.putRecordAttrs(tb.capture, call.operation, stream, entries,
+          requestEntries, results, callError)) {
         String name = (String) a.remove("messaging.destination.name");
         AttributesBuilder b = Attributes.builder();
         Kinesis.putAll(b, a);
@@ -152,7 +158,11 @@ public final class TrailbeamKinesisExecutionInterceptor implements ExecutionInte
 
   private static Kinesis.Entry entry(SdkPojo e) {
     SdkBytes data = field(e, "Data", SdkBytes.class);
-    return new Kinesis.Entry(data == null ? null : data.asByteArray());
+    if (data == null) {
+      return new Kinesis.Entry(null);
+    }
+    // the size without a copy; the bytes are copied out only if capture is on for the stream
+    return new Kinesis.Entry(data.asByteBuffer().remaining(), data::asByteArray);
   }
 
   private static Kinesis.Result result(SdkPojo r) {

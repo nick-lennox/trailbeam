@@ -71,7 +71,13 @@ Kinesis has none of them.
 ## K3. `trailbeam put_record`
 
 One span per entry of a `PutRecord` call (one entry) or a `PutRecords` call (one per `Records` entry, up to 500), accepted
-or failed, after the response, as a child of the stock span of the call. The span is the interval of the call (start
+or failed, after the response, as a child of the stock span of the call. Only the first 500 entries of a `PutRecords`
+request get spans, whatever the outcome: Kinesis takes at most 500 records per call ("Maximum number of 500 items",
+[PutRecords](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html)) [verified], so it rejects a
+longer request whole, and one span per entry of a request with thousands would fill the exporter's queue (OTel's
+default holds 2,048 spans) and drop the application's other spans. Each of those 500 spans then carries
+`trailbeam.kinesis.entries_dropped`. The package reads no entry past the 500th, and reads an entry's `Data` itself only
+when capture is on for the stream (K6); its size it takes without a copy where the SDK allows. The span is the interval of the call (start
 observed, both order ticks), `messaging.operation.type` `send`, `messaging.operation.name` the operation, and:
 
 | Attribute | Type | Req. | Value |
@@ -83,6 +89,7 @@ observed, both order ticks), `messaging.operation.type` `send`, `messaging.opera
 | `messaging.message.id`, `trailbeam.kinesis.shard_id`, `trailbeam.kinesis.sequence_number` | string | must when `ok` | from the response entry. A failed entry was never written: it has **no key** |
 | `trailbeam.error_code` | string | must when `failed` | the entry's `ErrorCode` (`ProvisionedThroughputExceededException`, `InternalFailure`); the call's error code without a namespace when the whole call failed (every entry gets it); `NoSequenceNumber` for an entry answered with neither a sequence number nor an error code |
 | `trailbeam.kinesis.entry_index` | int | must on `PutRecords` | the entry's index in the request. The response's `Records` match the request's in order [verified: PutRecords] |
+| `trailbeam.kinesis.entries_dropped` | int | must when the request has more than 500 entries | the number of entries past the 500th, which got no span |
 | `messaging.message.body.size` | int | should | the entry's `Data` in bytes |
 | body attributes | | K6 | |
 
@@ -276,3 +283,4 @@ wrapper in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step 7).
 | | a key's attempts are counted per stream ARN, and a key that holds more than one record has the notice `kinesis_records_merged` (K2, K7) |
 | | a key's attempts are counted per function too, and each step and the `kinesis` object name the function (K7) |
 | | a receive is read as the moment the function got the record, so the put and the previous attempt are ordered before it (K7, `span-contract.md` 9a; QV-890) |
+| | a `PutRecords` call gets spans for its first 500 entries only, each with `trailbeam.kinesis.entries_dropped` when the request had more (K3; QV-881) |
