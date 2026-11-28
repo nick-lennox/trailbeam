@@ -9,7 +9,7 @@ import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { AlertChannels, AlertMe, AlertRules } from "../src/alerts/AlertViews.tsx";
 import {
-  FOREVER, NAME_PLACEHOLDER, channelRowsOf, checkEvery, checkStatus, heldText, quietText, ruleState, rulesViewOf, sortRules, whenText,
+  FOREVER, NAME_PLACEHOLDER, channelRowsOf, checkEvery, checkStatus, deliveredWhen, heldText, heldWord, hm, quietText, ruleState, rulesViewOf, sortRules, whenText,
   type ApiChannel, type ApiRules, type ApiState,
 } from "../src/alerts/Alerts.ts";
 import type { AlertHrefs, ChannelActions, ChannelRow, RuleActions, RuleView, RulesView } from "../src/alerts/types.ts";
@@ -140,6 +140,15 @@ test("channels: an admin can test and remove them and add one; everyone else is 
   const none = renderToStaticMarkup(createElement(AlertChannels, { channels: [], canManage: true, actions: channelActions }));
   assert.match(none, /No channels yet\./);
   copyRules(none);
+});
+
+test("alert times are UTC in any browser zone, as on every other page (QV-805)", () => {
+  const at = Date.UTC(2026, 10, 28, 11, 14);
+  assert.equal(hm(at), "11:14");
+  assert.equal(deliveredWhen(at), "28 Nov, 11:14");
+  assert.equal(deliveredWhen(Date.UTC(2026, 0, 3, 23, 5)), "3 Jan, 23:05");
+  assert.equal(heldWord({ by: null, until: at, more: null }), "Held until 11:14");
+  assert.equal(ruleState(rule("1", { firingSince: at }), view([]).channels).word, "Firing since 11:14");
 });
 
 test("the last check: when, how often, and late after two intervals", () => {
