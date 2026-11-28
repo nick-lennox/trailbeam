@@ -225,6 +225,22 @@ def test_trace_messages(new_store):
     assert s.trace_messages("ab" * 16, t, t + 60 * sec, 10) == []
 
 
+def test_service_activity(new_store):
+    """QV-816: per service, the spans ending in [from, to), the newest one's time and its service.version."""
+    t, sec = cases.T0, cases.SEC
+    old, new = cases.Consumer(client_id="p", service="api", version="1.0.0"), cases.Consumer(client_id="p", service="api", version="1.1.0")
+    w = cases.Consumer(client_id="w", service="worker")
+    s = new_store()
+    s.insert(decode(cases.to_proto([old.send(t, "m-a"), new.send(t + 2 * sec, "m-b"), old.send(t + sec, "m-c"),
+                                    w.receive(t + 3 * sec, "m-a", "rh-a")])
+                    .SerializeToString(), "application/x-protobuf").records)
+    got = sorted(s.service_activity(t, t + 60 * sec))
+    assert got == [("api", 3, t + 2 * sec, "1.1.0"), ("worker", 1, t + 3 * sec, None)]
+    # [from, to): a span ending at `to` is not in it
+    assert sorted(s.service_activity(t, t + 2 * sec)) == [("api", 2, t + sec, "1.0.0")]
+    assert s.service_activity(t + 60 * sec, t + 120 * sec) == []
+
+
 @pytest.mark.parametrize("case", BODY_VIEWS["cases"], ids=lambda c: c["name"])
 def test_body_views_match_the_shared_expected_outputs(new_store, case):
     s = new_store(frozenset(case["store_bodies"]))

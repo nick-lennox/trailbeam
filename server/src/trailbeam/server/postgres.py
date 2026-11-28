@@ -1952,6 +1952,25 @@ class PostgresStore(Store):
                     newest[r["mid"]] = max(newest.get(r["mid"], r["last_ns"]), r["last_ns"])
         return sorted(newest.items(), key=lambda m: (-m[1], m[0]))[:limit]
 
+    def service_activity(self, from_ns: int, to_ns: int) -> list[tuple]:
+        """As SqliteStore.service_activity: each place's range of spans_identity, a batch of places a statement. A
+        span is in its own time's place or a later one (step_rows), so only the places from the window's first
+        bucket on; a service's spans can be in several places, so they are added up and the newest kept."""
+        branch = ("SELECT COALESCE(s.service_name, '') AS service, COUNT(*) AS n, MAX(s.time_ns) AS last_ns, "
+                  "(ARRAY_AGG(s.service_version ORDER BY s.time_ns DESC))[1] AS version FROM spans s "
+                  "WHERE {p} AND s.time_ns >= %s AND s.time_ns < %s GROUP BY 1")
+        out: dict[str, list] = {}
+        for r in self._walk_all(branch, [from_ns, to_ns], from_ns):
+            n, last = int(r["n"]), int(r["last_ns"])
+            o = out.get(r["service"])
+            if o is None:
+                out[r["service"]] = [n, last, r["version"]]
+            else:
+                o[0] += n
+                if last > o[1]:
+                    o[1], o[2] = last, r["version"]
+        return [(k, n, last, v) for k, (n, last, v) in out.items()]
+
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:
         """As SqliteStore.step_counts: step_rollup for the hours events.hour_split says, plus or minus the spans of the

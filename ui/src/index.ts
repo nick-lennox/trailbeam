@@ -90,3 +90,7 @@ export {
 } from "./redrive/words.ts";
 export type * from "./redrive/types.ts";
 // the views are in the design entry (@trailbeam/ui/design): they use its Nav
+// the Services list (QV-816): its rows and words; the list itself, ServicesList, is in @trailbeam/ui/design
+export {
+  REPORTING_MS, SERVICE_STATE, agoText, goneQuietText, serviceState, servicesOf, type ServiceRow, type ServiceState, type ServicesAnswer,
+} from "./services/model.ts";

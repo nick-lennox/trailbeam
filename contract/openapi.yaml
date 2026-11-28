@@ -1971,6 +1971,47 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
+  /api/services:
+    get:
+      operationId: list-services
+      x-example-request: /api/services?from_ms=1794852000000&to_ms=1794855599999
+      tags: [Messages]
+      summary: List the services that send spans
+      description: |
+        Returns each service with a span that ended in the time window: its spans in the window,
+        when its newest span ended, and that span's `service.version`. A service with spans in the
+        window just before, of the same length, and none in this one is listed too, with
+        `gone_quiet` set and its newest span from then. Gone quiet services come first, then the
+        most recent span first. The Services page uses this.
+      parameters:
+        - $ref: '#/components/parameters/window_from_ms'
+        - $ref: '#/components/parameters/window_to_ms'
+        - $ref: '#/components/parameters/since_s'
+      responses:
+        '200':
+          description: The services and the windows that were read.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Services'}
+              example:
+                from_ms: 1794852000000
+                to_ms: 1794855599999
+                previous_from_ms: 1794848400000
+                services:
+                - service: billing-worker
+                  spans: 0
+                  last_span_ms: 1794851200000
+                  version: 1.8.0
+                  gone_quiet: true
+                - service: orders-api
+                  spans: 1204
+                  last_span_ms: 1794855590000
+                  version: 2.4.0
+                  gone_quiet: false
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/tenants/search:
     get:
       operationId: search-tenants
@@ -5947,6 +5988,26 @@ components:
             properties:
               message_id: {type: string, description: 'The message ID, as the message page takes it.'}
               last_seen_ms: {type: integer, description: "When the message's newest span in the trace ended, in Unix milliseconds."}
+    Services:
+      type: object
+      additionalProperties: false
+      required: [from_ms, to_ms, previous_from_ms, services]
+      properties:
+        from_ms: {type: integer, description: 'The start of the time window, in Unix milliseconds.'}
+        to_ms: {type: integer, description: 'The end of the time window, in Unix milliseconds.'}
+        previous_from_ms: {type: integer, description: 'The start of the window before, which ends at from_ms, in Unix milliseconds.'}
+        services:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [service, spans, last_span_ms, version, gone_quiet]
+            properties:
+              service: {type: string, description: "The resource's service.name; unknown_service for spans without one."}
+              spans: {type: integer, description: 'Spans that ended in the window; 0 for a service gone quiet.'}
+              last_span_ms: {type: integer, description: "When the service's newest span ended, in Unix milliseconds."}
+              version: {type: [string, 'null'], description: "The newest span's service.version, as stored; null if it had none."}
+              gone_quiet: {type: boolean, description: 'Spans in the window before and none in this one.'}
     TenantSearch:
       type: object
       additionalProperties: false

@@ -379,6 +379,13 @@ class Store(abc.ABC):
         most ``limit``. Search by trace ID (QV-815). There is no index on trace_id: it reads the window's range of
         spans_identity, which holds trace_id, so the cost is the window's spans, not all history."""
 
+    def service_activity(self, from_ns: int, to_ns: int) -> list[tuple]:
+        """The services with a span ending in [from_ns, to_ns), as (service.name, '' for none; spans; the newest
+        span's time_ns; that span's service.version, None if it had none), any order: the Services page (QV-816).
+        It reads the window's range of spans_identity, so the cost is the window's spans. A store without it
+        raises NotImplementedError, and the API answers 501."""
+        raise NotImplementedError("the services list is not available on this store yet")
+
     @abc.abstractmethod
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:

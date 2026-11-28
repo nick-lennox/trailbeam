@@ -87,7 +87,7 @@ test("below 768 px the Sidebar is a drawer behind a menu button, and the frame t
 
 test("the shell's items are its header's: People for admins, Tokens for anyone signed in, Settings for admins", () => {
   const labels = (g: ReturnType<typeof shellItems>) => g.map((x) => x.map((i) => i.label));
-  assert.deepEqual(labels(shellItems(null, "/")), [["Overview", "Event explorer", "Messages", "Duplicates", "Issues", "Tenants"]]);
+  assert.deepEqual(labels(shellItems(null, "/")), [["Overview", "Event explorer", "Messages", "Duplicates", "Issues", "Tenants", "Services"]]);
   const admin = { auth: "accounts", via: "session", user: { id: 1, email: "a@b.c", name: "A", role: "admin" } } as const;
   assert.deepEqual(labels(shellItems(admin, "/"))[1], ["People", "Tokens", "Settings"]);
   assert.deepEqual(labels(shellItems({ ...admin, user: { ...admin.user, role: "member" } }, "/"))[1], ["Tokens"]);

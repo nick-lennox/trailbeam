@@ -156,3 +156,27 @@ def test_trace_messages_finds_every_message_of_a_trace(server):
     assert (empty["trace_id"], empty["messages"]) == (None, [])
     assert get(server, "/api/trace-messages?trace_id=m-a")[0] == 400
     assert get(server, "/api/trace-messages/x?trace_id=" + trace.hex())[0] == 404
+
+
+def test_services_lists_each_service_and_the_ones_gone_quiet(server):
+    """QV-816: /api/services lists the services with spans in the range, their newest span and service.version, and
+    one that sent spans in the range before and none in this one as gone quiet."""
+    api, worker = Consumer("a", service="api", version="2.4.0"), Consumer("w", service="worker")
+    old = Consumer("b", service="billing", version="0.9.1")
+    t_ms = T0 // 10 ** 6
+    post(server, [old.send(T0, "m-0"), api.send(T0 + 60 * SEC, "m-a"), worker.receive(T0 + 70 * SEC, "m-a", "rh-a"),
+                  api.send(T0 + 80 * SEC, "m-b")])
+    # this range: [T0 + 60 s, T0 + 120 s]; the one before: [T0, T0 + 60 s)
+    status, d = get(server, f"/api/services?from_ms={t_ms + 60_000}&to_ms={t_ms + 119_999}")
+    assert status == 200 and (d["from_ms"], d["to_ms"], d["previous_from_ms"]) == (t_ms + 60_000, t_ms + 119_999, t_ms)
+    assert d["services"] == [
+        {"service": "billing", "spans": 0, "last_span_ms": t_ms, "version": "0.9.1", "gone_quiet": True},
+        {"service": "api", "spans": 2, "last_span_ms": t_ms + 80_000, "version": "2.4.0", "gone_quiet": False},
+        {"service": "worker", "spans": 1, "last_span_ms": t_ms + 70_000, "version": None, "gone_quiet": False}]
+    # a range with billing in it: nothing gone quiet
+    d = get(server, f"/api/services?from_ms={t_ms}&to_ms={t_ms + 119_999}")[1]
+    assert [(x["service"], x["spans"], x["gone_quiet"]) for x in d["services"]] == [("api", 2, False), ("worker", 1, False), ("billing", 1, False)]
+    # the default range is the last day, long after T0
+    assert get(server, "/api/services")[1]["services"] == []
+    assert get(server, "/api/services/x")[0] == 404
+    assert get(server, f"/api/services?from_ms={t_ms + 1}&to_ms={t_ms}")[0] == 400

@@ -22,13 +22,14 @@ import { AccountPage } from "./account.tsx";
 import { AlertsPage } from "./alerts.tsx";
 import { PeoplePage } from "./people.tsx";
 import { SettingsPage } from "./settings.tsx";
+import { ServicesPage } from "./services.tsx";
 import { QueueShellPage } from "./queue.tsx";
 import { IssuePage, IssuesPage, StuckRedirect, issueIdOf } from "./issues.tsx";
 import { TenantsPage } from "./tenants.tsx";
 import { TokensPage } from "./tokens.tsx";
 import "./styles.css";
 
-const PAGES: Record<string, () => React.JSX.Element> = { "/": HomePage, "/duplicates": DuplicatesPage, "/issues": IssuesPage, "/stuck": StuckRedirect, "/tenants": TenantsPage, "/queue": QueueShellPage, "/queues": QueuesRedirect, "/overview": OverviewPage, "/events": EventsPage, "/dashboards": DashboardsShellPage, "/people": PeoplePage, "/tokens": TokensPage, "/account": AccountPage, "/alerts": AlertsPage, "/settings": SettingsPage };
+const PAGES: Record<string, () => React.JSX.Element> = { "/": HomePage, "/duplicates": DuplicatesPage, "/issues": IssuesPage, "/stuck": StuckRedirect, "/tenants": TenantsPage, "/queue": QueueShellPage, "/queues": QueuesRedirect, "/overview": OverviewPage, "/events": EventsPage, "/dashboards": DashboardsShellPage, "/people": PeoplePage, "/tokens": TokensPage, "/account": AccountPage, "/alerts": AlertsPage, "/settings": SettingsPage, "/services": ServicesPage };
 /* The shell's Nav is the browser's history (HistoryNav): a view that moves with the Nav's push changes the page
    without a full load. The page is keyed on the Nav's version, so it reads location and its data again. */
 function App() {
