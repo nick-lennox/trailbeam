@@ -1269,7 +1269,8 @@ Set these too:
 
 - A channel that fails a send is marked on the **Alerts** page and not retried. The next change goes out at the
   next check.
-- A rule still alerts while its cause is ignored in triage.
+- While a cause is ignored on **Issues**, its rule sends nothing. If the rule is still firing when the ignore ends,
+  one "Back from ignored" alert goes out. When a resolved cause fails again, one "Regressed" alert goes out.
 
 The API is the Alerts tag of [`contract/openapi.yaml`](contract/openapi.yaml).
 

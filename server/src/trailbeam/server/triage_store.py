@@ -339,6 +339,75 @@ class TriageTables:
                       (g["id"], str(g["label"])[:LABEL_MAX], g["queue"], self.ws, row["causeKey"]))
         return moved
 
+    # ---- what the alert check reads (QV-837) --------------------------------------------------------------------
+
+    def rules_triage(self, keys: list, groups: list, at: int,
+                     names: Optional[Callable[[list], dict]] = None) -> dict:
+        """The triage of each "Alert me" rule's cause now, by the rule's cause key, as the hosted app's rulesTriage
+        (lib/alerts/run.ts) works it out for alerts_run.Deps.triage: the cause's row (row_for) worked out against
+        the messages the check read (triage_of), with what it found written once (``settle``), as a page read does.
+
+        ``groups``: the causes the check read, each with its ``arrivals``. A rule's cause is the group with its key,
+        or else the one its messages are in now (merged or split), the one with the most messages. ``names``: user
+        IDs -> {ID: name}, for who resolved it, who has it and who ignored it ("someone" for an ID it doesn't name).
+        {cause key: {"triage", "info", "ignoredHow"}}; a rule whose cause has no row is left out (open, nobody's).
+        A workspace that has never triaged anything costs one read."""
+        out: dict = {}
+        if not keys:
+            return out
+        rows = self.rows()
+        if not rows:
+            return out
+        pending = []
+        for key in dict.fromkeys(keys):
+            gs = [g for g in groups if triage.same_cause(key, g["key"])]
+            main = next((g for g in gs if g["key"] == key), None)
+            if main is None and gs:
+                main = sorted(gs, key=lambda g: (-int(g.get("count") or 0), triage._js_key(g["key"])))[0]
+            row = triage.row_for(rows, main["key"] if main else key)
+            if row is None:
+                continue
+            t = triage.triage_of(row, {"id": main["id"], "arrivals": main.get("arrivals") or []} if main else None, at)
+            ref = ({"key": main["key"], "id": main["id"], "label": main.get("label") or "",
+                    "queue": main.get("queue") or ""} if main else None)
+            self.settle(row, t, ref)
+            pending.append((key, row, t))
+        ignores = {row["causeKey"]: self._latest_ignore(row["causeKey"]) for _, row, _ in pending}
+        ids = [x for _, row, _ in pending for x in (row.get("assignee"), row.get("statusBy")) if x]
+        ids += [e["actor"] for e in ignores.values() if e and e["actor"]]
+        ids = list(dict.fromkeys(ids))
+        known: dict = {}
+        if ids and names is not None:
+            try:
+                known = names(ids) or {}
+            except Exception:  # noqa: BLE001 - as the hosted app: a name that can't be read is "someone"
+                known = {}
+
+        def name(i):
+            return (known.get(i) or "someone") if i else None
+
+        for key, row, t in pending:
+            e = ignores[row["causeKey"]]
+            how = None
+            if e is not None:
+                # how it was ignored, for "Back from ignored": the latest ignore in its thread
+                d = json.loads(e["data"]) if e["data"] else {}
+                by = name(e["actor"]) if e["actor"] else "Trailbeam"
+                more, for_s = d.get("more"), d.get("forS")
+                how = f"ignored by {by} " + (
+                    f"until {more} more messages" if _is_number(more) else
+                    f"for {ignore_text(for_s)}" if _is_number(for_s) else "until someone took it off")
+            out[key] = {"triage": t, "ignoredHow": how,
+                        "info": {"status": t["status"], "regressed": bool(t["regressed"]) and t["status"] == "open",
+                                 "assignee": name(t["assignee"]), "notes": t["notes"],
+                                 "resolvedBy": name(row.get("statusBy"))}}
+        return out
+
+    def _latest_ignore(self, cause_key: str) -> Optional[dict]:
+        es = self._read("SELECT actor, data FROM cause_events WHERE ws = ? AND cause_key = ? AND kind = 'ignored' "
+                        "ORDER BY created_at DESC, id DESC LIMIT 1", (self.ws, cause_key))
+        return es[0] if es else None
+
     # ---- changes ------------------------------------------------------------------------------------------------
 
     def _change(self, cause: dict, by: str, at: int, step: Callable[[dict, int], Optional[tuple]]) -> dict:
@@ -549,6 +618,20 @@ class TriageTables:
 def _literal(s: str) -> str:
     """Text a LIKE pattern matches only as itself (escape character ``!``)."""
     return s.replace("!", "!!").replace("%", "!%").replace("_", "!_")
+
+
+def ignore_text(s) -> str:
+    """How long an ignore lasts, as @trailbeam/ui's ignoreText says it: "1 h", "24 h", "7 days"."""
+    if s == 3600:
+        return "1 h"
+    if s == 86_400:
+        return "24 h"
+    d = s / 86_400
+    return f"{int(d) if float(d).is_integer() else d} days"
+
+
+def _is_number(v: Any) -> bool:
+    return not isinstance(v, bool) and isinstance(v, (int, float))
 
 
 def _is_one_of(v: Any, allowed) -> bool:

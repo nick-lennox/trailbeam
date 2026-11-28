@@ -669,3 +669,103 @@ def test_a_still_firing_that_cannot_be_cleared_is_sent_by_the_next_check(store):
     [[x]] = delivered
     assert r["failed"] == [] and x["kind"] == "fired" and x["alert"]["rule"]["afterSnooze"]
     assert not store.rules_with_memory(WS)[0]["memory"]["wasMuted"] and store.held(WS) == []
+
+
+# ── an "Alert me" rule and its cause's triage, on the server's own store (QV-837) ────────────────────────────────
+
+@pytest.fixture(params=["sqlite", "sqlite-memory", pytest.param("postgres", marks=needs_pg)])
+def backed(request, tmp_path):
+    """The alert tables and the triage tables on one SQLite or Postgres store, as the server has them."""
+    from trailbeam.server.triage_store import TriageTables
+    o = Opened(request.param, tmp_path)
+    yield o.tables, TriageTables(o.backing)
+    o.close()
+
+
+CAUSE = {"key": MAKE.KEY, "id": "c1", "label": "TimeoutError: read timed out", "queue": "orders"}
+
+
+def _arrival(mid, ms, version=None):
+    return {"mid": mid, "seq": ms * 1000, "ms": ms, "version": version}
+
+
+def _triage_deps(store, tt, delivered, at, mids, arrivals=()):
+    """The check as check_deps builds it: the rules' causes' triage from the triage tables (rules_triage)."""
+    read = {"groups": [{**MAKE.group(len(mids)), "arrivals": list(arrivals)}], "causeOf": {m: "c1" for m in mids},
+            "capped": False}
+    return run.Deps(store=store, dashboards=lambda only: {}, data=lambda ws, boards: {}, causes=lambda ws: read,
+                    triage=lambda ws, keys, r, at_: tt.rules_triage(keys, r["groups"], at_, lambda ids: {"u1": "Ada"}),
+                    deliver=lambda ws, ch: delivered.extend(ch), now=lambda: at, owner="me")
+
+
+def test_an_ignored_causes_rule_is_held_and_sends_back_from_ignored_once_when_the_ignore_ends(backed):
+    store, tt = backed
+    add(store, WS, MAKE.rule(), MAKE.memory())
+    assert tt.set_status(CAUSE, {"status": "ignored", "forS": 3600}, [], "u1", T - 30 * MAKE.MIN)["token"]
+    sent: list = []
+    # a new message after the quiet hour: the rule fires, but its cause is ignored, so nothing is sent
+    r = run.run_alerts(_triage_deps(store, tt, sent, T, ["m1", "m2"]))
+    assert r["failed"] == [] and sent == []
+    assert store.alert_states(WS)[0]["tone"] == "critical", "worked out as usual"
+    assert store.rules_with_memory(WS)[0]["memory"]["wasHeld"]
+    run.run_alerts(_triage_deps(store, tt, sent, T + run.MIN_GAP_MS, ["m1", "m2", "m3"]))
+    assert sent == [], "still held"
+    # the ignore ended at T + 30 min, with the rule still firing: one "Back from ignored"
+    at = T + 31 * MAKE.MIN
+    r = run.run_alerts(_triage_deps(store, tt, sent, at, ["m1", "m2", "m3"]))
+    [x] = sent
+    assert r["failed"] == [] and x["kind"] == "fired" and x["alert"]["widgetId"] == "r1"
+    assert x["alert"]["rule"]["backFromIgnored"] == {"how": "ignored by Ada for 1 h"}
+    assert tt.row_by_key(MAKE.KEY)["status"] == "open", "the end of the ignore is written, as a page read does"
+    assert [e["kind"] for e in tt.thread(MAKE.KEY)["items"]] == ["ignore_ended", "ignored"]
+    sent.clear()
+    run.run_alerts(_triage_deps(store, tt, sent, at + run.MIN_GAP_MS, ["m1", "m2", "m3"]))
+    assert sent == [], "once"
+
+
+def test_a_resolved_causes_regression_sends_regressed_once(backed):
+    store, tt = backed
+    add(store, WS, MAKE.rule(), MAKE.memory())
+    tt.set_status(CAUSE, {"status": "resolved", "mode": "now"}, [], "u1", T - MAKE.H)
+    sent: list = []
+    # m2 failed after the resolve: the cause regressed, and the rule fires at the same check: one message
+    arrivals = [_arrival("m1", T - 2 * MAKE.H), _arrival("m2", T - MAKE.MIN, "1.4.2")]
+    r = run.run_alerts(_triage_deps(store, tt, sent, T, ["m1", "m2"], arrivals))
+    [x] = sent
+    assert r["failed"] == [] and x["kind"] == "fired"
+    assert x["alert"]["rule"]["regressed"] == {"count": 1, "version": "1.4.2", "by": "Ada", "resolvedAt": T - MAKE.H}
+    row = tt.row_by_key(MAKE.KEY)
+    assert row["status"] == "open" and row["regressedAt"] == T - MAKE.MIN
+    sent.clear()
+    # another failure: the count grows, but the regression was sent
+    arrivals.append(_arrival("m3", T + MAKE.MIN, "1.4.2"))
+    run.run_alerts(_triage_deps(store, tt, sent, T + run.MIN_GAP_MS, ["m1", "m2", "m3"], arrivals))
+    assert sent == [] and tt.row_by_key(MAKE.KEY)["regressedCount"] == 2
+    assert [e["kind"] for e in tt.thread(MAKE.KEY)["items"]] == ["regressed", "resolved"]
+
+
+def test_a_regression_alone_sends_regressed_when_the_rule_does_not_fire(backed):
+    store, tt = backed
+    # the last new message was 10 minutes ago: inside the quiet hour, so record() sends nothing
+    add(store, WS, MAKE.rule(), MAKE.memory(seen=["m1"], lastNewAt=T - 10 * MAKE.MIN))
+    tt.set_status(CAUSE, {"status": "resolved", "mode": "now"}, [], "u1", T - 30 * MAKE.MIN)
+    sent: list = []
+    run.run_alerts(_triage_deps(store, tt, sent, T, ["m1", "m2"], [_arrival("m2", T - MAKE.MIN)]))
+    [x] = sent
+    assert x["kind"] == "fired" and x["alert"]["tone"] == "critical" and x["alert"]["rule"]["regressed"]["count"] == 1
+
+
+def test_rules_triage_leaves_out_causes_nobody_triaged_and_says_how_it_was_ignored(backed):
+    _store, tt = backed
+    group = {**MAKE.group(1), "arrivals": []}
+    assert tt.rules_triage([MAKE.KEY], [group], T) == {}
+    tt.set_status(CAUSE, {"status": "ignored", "more": 10}, [], "u9", T - MAKE.MIN)
+    other = "v1|billing|fn|exc:KeyError"
+    got = tt.rules_triage([MAKE.KEY, other], [group], T)
+    assert list(got) == [MAKE.KEY]
+    assert got[MAKE.KEY]["triage"]["status"] == "ignored"
+    assert got[MAKE.KEY]["ignoredHow"] == "ignored by someone until 10 more messages"
+    assert got[MAKE.KEY]["info"] == {"status": "ignored", "regressed": False, "assignee": None, "notes": 0,
+                                     "resolvedBy": "someone"}
+    # a cause with no unfinished messages now still has its row
+    assert tt.rules_triage([MAKE.KEY], [], T)[MAKE.KEY]["triage"]["gone"]
