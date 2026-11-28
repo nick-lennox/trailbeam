@@ -116,13 +116,13 @@ function kinesisAnswer(t: Timeline): string {
     case "processing":
       return `${put} to ${fn}, probably being handled now (inferred): attempt ${n} has no outcome yet.`;
     case "blocking_shard":
-      return `${put} to ${fn}, whose handler failed it ${plural(t.kinesis?.failed_in_a_row ?? n, "time")} in a row. Lambda resumes the shard from this record each time, so it is holding back every later record of the shard.`;
+      return `${put} to ${fn}, whose handler failed it ${plural(t.kinesis?.failed_in_a_row ?? n, "time")} in a row. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back the later records of the shard (with a ParallelizationFactor above 1, only those with its partition key).`;
     case "will_be_retried":
       if (last?.type === "lambda_outcome" && last.outcome === "success")
-        return `${put} to ${fn}, whose handler succeeded, but a record before it in the batch failed, so Lambda delivers it again.`;
+        return `${put} to ${fn}, whose handler succeeded, but a record before it in the batch failed, so Lambda delivers it again unless the retries have run out.`;
       if (last?.type === "lambda_outcome")
-        return `${put} to ${fn}, whose handler failed it on attempt ${n}, so Lambda delivers it again.`;
-      return `${put} to ${fn}. Attempt ${n} ended with no outcome, so Lambda delivers it again.`;
+        return `${put} to ${fn}, whose handler failed it on attempt ${n}, so Lambda delivers it again unless the retries have run out.`;
+      return `${put} to ${fn}. Attempt ${n} ended with no outcome, so Lambda delivers it again unless the retries have run out.`;
     default:
       return `${put} to ${fn}.`;
   }

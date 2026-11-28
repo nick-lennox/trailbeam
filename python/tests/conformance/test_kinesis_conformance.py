@@ -104,6 +104,8 @@ def test_a_record_that_keeps_failing_at_the_checkpoint_blocks_its_shard(new_stor
     assert t["kinesis"]["failed_in_a_row"] == 3 and t["deliveries"] == 3
     [n] = [n for n in t["notices"] if n["code"] == "kinesis_shard_blocked"]
     assert f"shard {SHARD} of stream orders-stream" in n["message"] and "MaximumRetryAttempts" in n["message"]
+    # QV-872: with a ParallelizationFactor above 1 Lambda keeps the order only per partition key
+    assert "only the later records with this record's partition key are held back" in n["message"]
     assert listed(s)["state"] == "blocking_shard"
     assert queries.stuck(s, NOW, LT, 1, 100) == []  # on no queue: its state says it, not the Stuck list
     put(s, *attempt(4, SEQ, "success", "none"))

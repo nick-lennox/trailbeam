@@ -5,8 +5,9 @@ the producer's ``kinesis.put_record``, its receives the Lambda wrapper's ``kines
 and its outcomes the ``kinesis.outcome`` spans. Each outcome says whether Lambda will deliver the record again
 (``trailbeam.kinesis.retry``): Lambda checkpoints a batch at its lowest failed record and retries every record from
 there, and it keeps retrying the shard from that record until the handler succeeds, the retries configured run out or
-the record expires (by default, until it expires). A record that keeps failing at the checkpoint holds back every
-record after it in its shard: Trailbeam flags it ``blocking_shard``.
+the record expires (by default, until it expires). A record that keeps failing at the checkpoint holds back the
+records after it in its shard (with a ParallelizationFactor above 1, Lambda keeps the order only per partition key, so
+only the later records with its partition key): Trailbeam flags it ``blocking_shard``.
 
 Such a record is on no queue: no delete is inferred, no purge applies, and it is not on the Stuck list.
 """
@@ -208,11 +209,13 @@ def notice(state: str, failed_in_a_row: int, shard: Optional[Mapping], function:
     if state == BLOCKING_SHARD:
         return {"code": "kinesis_shard_blocked", "message":
                 f"{fn} failed this record {failed_in_a_row} times in a row, and each time Lambda resumed "
-                f"{where} from it. Lambda processes a shard in order, so no record after this one is processed until it "
-                f"succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record expires "
-                f"(MaximumRecordAgeInSeconds, or the stream's retention period). By default Lambda retries until the "
-                f"record expires, then discards it unless the mapping has an on-failure destination. Trailbeam does not "
-                f"read those settings.{own}"}
+                f"{where} from it. Lambda processes a shard in order, so no later record of the shard is processed until "
+                f"this one succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record "
+                f"expires (MaximumRecordAgeInSeconds, or the stream's retention period). With a ParallelizationFactor "
+                f"above 1, Lambda keeps the order only per partition key, so only the later records with this record's "
+                f"partition key are held back. By default Lambda retries until the record expires, then discards it "
+                f"unless the mapping has an on-failure destination. Trailbeam does not read those settings, so once the "
+                f"retries have run out this record still shows this state, though Lambda has moved on.{own}"}
     if state == WILL_BE_RETRIED:
         to = f" to {function}" if function else ""
         return {"code": "kinesis_will_be_retried", "message":

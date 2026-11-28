@@ -4491,7 +4491,8 @@ components:
         is on no queue too, and its state comes from its latest attempt: `processed` (Lambda checkpointed past it),
         `processing`, `will_be_retried` (the attempt left it at or after the batch's checkpoint, or ended without an
         outcome: Lambda delivers it again), `blocking_shard` (it failed at the checkpoint 2 or more attempts in a row,
-        so Lambda holds back every later record of its shard) and `not_delivered` (only its put was seen).
+        so Lambda holds back the later records of its shard, or with a ParallelizationFactor above 1 only those with its
+        partition key) and `not_delivered` (only its put was seen).
       enum: [deleted, deleted_inferred, purged, processing, not_deleted, processed, failed, probably_dropped, will_be_retried, blocking_shard, not_delivered]
     Purge:
       type: object
@@ -4950,7 +4951,7 @@ components:
             stream_arn: {type: [string, 'null'], description: 'The stream''s ARN, when a span carried it. When the spans name more than one, the ARN whose attempts decide the state (span-contract-kinesis.md K7).'}
             shard_id: {type: [string, 'null']}
             sequence_number: {type: [string, 'null'], description: 'Kinesis''s sequence number, as decimal text (up to 129 digits).'}
-            shard_blocked: {type: boolean, description: 'This record is holding back its shard: `state` is `blocking_shard`.'}
+            shard_blocked: {type: boolean, description: 'This record is holding back its shard: `state` is `blocking_shard`. With a ParallelizationFactor above 1, only the later records with its partition key are held back (span-contract-kinesis.md K7).'}
             failed_in_a_row: {type: integer, description: 'Attempts, counted back from the latest, after which Lambda resumed the shard at this record.'}
             function: {type: [string, 'null'], description: 'The function (`faas.name`) whose attempts decide the state: of the functions reading the stream, the one worst off (span-contract-kinesis.md K7). Null with no attempt.'}
             functions:

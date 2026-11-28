@@ -184,6 +184,9 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
   outcome and Trailbeam's Lambda timeout has not passed; `blocking_shard` when the record's latest 2 or more attempts
   each ended at `from_this_record`; otherwise `will_be_retried`. A put with no delivery yet is `not_delivered`.
   `blocking_shard` and `will_be_retried` come with a notice (`kinesis_shard_blocked`, `kinesis_will_be_retried`).
+  With a `ParallelizationFactor` above 1, Lambda keeps the order only per partition key, so a `blocking_shard` record
+  holds back only the later records with its partition key, not the whole shard; the notice and `shard_blocked` say
+  so. Trailbeam does not read the mapping's settings, so it can't tell which case applies.
 - **More than one function on a stream.** Every Lambda function reading a stream has its own event source mapping,
   with its own checkpoint in each shard, and receives the same record with the same `eventID`, so their attempts
   share the record's key. The attempts are counted per stream ARN and function (`faas.name`): the state above is
@@ -244,7 +247,9 @@ Not verified (they need a run on AWS):
 - Whether `aws_request_id` repeats across Lambda's retries of a batch. K7's pairing works either way.
 - With `BisectBatchOnFunctionError` or `ParallelizationFactor` above 1, the attempts of one record may come in smaller
   batches or interleave with other batches of its shard; the state still comes from the record's own latest attempt
-  [estimate].
+  [estimate]. Verified in the documents: with `ParallelizationFactor` above 1, Lambda "still ensures in-order
+  processing at the partition-key level" ([Lambda with Kinesis](https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html)),
+  so a failing record holds back only the later records with its partition key (K7).
 
 ## K10. Test vectors
 

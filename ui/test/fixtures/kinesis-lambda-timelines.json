@@ -59,7 +59,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "813c5cc81688657f8570d7efed1da25f",
+      "trace_id": "797e54b490358da6167cc13eb8081043",
       "span_id": "0000000000000029"
      },
      "process_order": {
@@ -94,7 +94,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "2e295ad2d619f3c0a2cc57a1d3532f58",
+      "trace_id": "137d927c82458729c5d7943cdbb8d900",
       "span_id": "000000000000002d"
      },
      "process_order": {
@@ -135,7 +135,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "7d2b816a80d231505f76151b2690e2c2",
+      "trace_id": "3d890de0b009fe4dd7c6743e1a76c7bf",
       "span_id": "0000000000000030"
      },
      "process_order": {
@@ -275,7 +275,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "9febad971ee9015e0245d7bc1ede8e05",
+      "trace_id": "2bd6af75a04771259d81dafd4e9be3f8",
       "span_id": "000000000000002a"
      },
      "process_order": {
@@ -310,7 +310,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "18f9a730fd7538ecadc440ba304b0639",
+      "trace_id": "7da4c08f3ec9499aa027640d10824b85",
       "span_id": "000000000000002e"
      },
      "process_order": {
@@ -351,7 +351,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "a79633c6c4d7af2dee464ad44b41df43",
+      "trace_id": "18fa345b8bf24785c289a59c002bb971",
       "span_id": "0000000000000031"
      },
      "process_order": {
@@ -409,7 +409,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "3da469fe8fbca284c95e9622c98788f8",
+      "trace_id": "8d5cc288c0eb6b73125081d927d692bd",
       "span_id": "0000000000000033"
      },
      "process_order": {
@@ -450,7 +450,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "44628e6e2b46b3b6e24b6337ee0178e2",
+      "trace_id": "af918b8f4564f83d98ef77ecac8730e1",
       "span_id": "0000000000000035"
      },
      "process_order": {
@@ -547,7 +547,7 @@
    "notices": [
     {
      "code": "kinesis_shard_blocked",
-     "message": "Function orders-fn failed this record 2 times in a row, and each time Lambda resumed shard shardId-000000000000 of stream orders-stream from it. Lambda processes a shard in order, so no record after this one is processed until it succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record expires (MaximumRecordAgeInSeconds, or the stream's retention period). By default Lambda retries until the record expires, then discards it unless the mapping has an on-failure destination. Trailbeam does not read those settings."
+     "message": "Function orders-fn failed this record 2 times in a row, and each time Lambda resumed shard shardId-000000000000 of stream orders-stream from it. Lambda processes a shard in order, so no later record of the shard is processed until this one succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record expires (MaximumRecordAgeInSeconds, or the stream's retention period). With a ParallelizationFactor above 1, Lambda keeps the order only per partition key, so only the later records with this record's partition key are held back. By default Lambda retries until the record expires, then discards it unless the mapping has an on-failure destination. Trailbeam does not read those settings, so once the retries have run out this record still shows this state, though Lambda has moved on."
     }
    ],
    "kinesis": {
@@ -627,7 +627,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "b015887e6c9c859cd0e4d1fa0e785d57",
+      "trace_id": "5db984b014899f430e45702db070bdf4",
       "span_id": "000000000000002b"
      },
      "process_order": {
@@ -662,7 +662,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "992d83b8b6d7ac004ef52cbb9b62fdd0",
+      "trace_id": "113989a47969d5600697a617c8e3e1a4",
       "span_id": "000000000000002f"
      },
      "process_order": {
@@ -703,7 +703,7 @@
       "faas_invocation_id": "req-k-1"
      },
      "span": {
-      "trace_id": "22914b3cbbf209258501f570c4cadd73",
+      "trace_id": "2506efce97bfeab42eadf5732dff6ae7",
       "span_id": "0000000000000032"
      },
      "process_order": {
@@ -761,7 +761,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "7abf5a3088cad852cb4f1821c6f2ad2e",
+      "trace_id": "dcaf2b3a20f30c84f99550528a8700f0",
       "span_id": "0000000000000034"
      },
      "process_order": {
@@ -802,7 +802,7 @@
       "faas_invocation_id": "req-k-2"
      },
      "span": {
-      "trace_id": "0e52a14c8a09b28b565f518a465af020",
+      "trace_id": "e77f2f68b05a81667f9b72ec436d0121",
       "span_id": "0000000000000036"
      },
      "process_order": {
@@ -969,7 +969,7 @@
       "thread_name": "MainThread"
      },
      "span": {
-      "trace_id": "edb4691132f89111fbb0c6afc1480d4f",
+      "trace_id": "40b6aa83c6726f4e5547a0a424538c13",
       "span_id": "000000000000002c"
      },
      "process_order": {

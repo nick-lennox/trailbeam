@@ -111,7 +111,8 @@ before the handler, with the stream, shard and sequence number, and a `kinesis.o
 says whether Lambda delivers the record again (`trailbeam.kinesis.retry`). Lambda resumes the shard at the lowest
 sequence number in `batchItemFailures`, or at the batch's first record when the handler throws. Keep
 `report_batch_item_failures` equal to the mapping's `FunctionResponseTypes`, as for SQS. Trailbeam flags a record that
-keeps failing there as `blocking_shard`, since Lambda holds back the rest of its shard behind it. The record's data is
+keeps failing there as `blocking_shard`, since Lambda holds back the rest of its shard behind it (with a
+`ParallelizationFactor` above 1, only the later records with its partition key). The record's data is
 decoded and captured only for streams in `capture={"body_queues": [...]}`; error text is turned on by the stream's
 name in `"error_queues"`.
 
