@@ -83,3 +83,11 @@ NAME = (
     "9.07 828.24 148.49Q831.03 147.91 834.17 147.91Q843.03 147.91 847.08 153.05Q851.13 158.2 851.13 168.4"
     "2Z"
 )
+
+# The browser tab icon, served at /favicon.ico (server.py) without sign-in: the tile in trailbeam-app's
+# app/icon.svg, which the logo's rules name for sizes under 20px. An SVG: every current browser takes one as an icon.
+ICON = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">'
+        '<rect width="256" height="256" rx="56" fill="#0a0c22"/><g transform="translate(12 -3)">'
+        f'<path d="{DOME}" fill="#f3eee6"/><path d="{DOT}" fill="#ffb65e"/></g></svg>').encode()
+ICON_PATH = "/favicon.ico"
+ICON_LINK = f'<link rel="icon" type="image/svg+xml" href="{ICON_PATH}">'

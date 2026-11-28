@@ -108,7 +108,7 @@ def page(status: int, title: str, body: str) -> Response:
     """A whole page in the sky: the logo (a link to /), ``body`` in the left column, and the version and health."""
     html = ('<!doctype html><html lang="en"><head><meta charset="utf-8">'
             '<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">'
-            f"<title>{escape(title)} - Trailbeam</title><style>{CSS}</style></head><body>"
+            f"{logo.ICON_LINK}<title>{escape(title)} - Trailbeam</title><style>{CSS}</style></head><body>"
             '<div class="sky" aria-hidden="true"></div>'
             f'<header class="top"><a href="/" aria-label="Trailbeam">{LOGO}</a></header>'
             f'<main><div class="auth">{body}</div></main>'

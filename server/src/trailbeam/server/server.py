@@ -22,7 +22,7 @@ from . import github as github_mod
 from . import queues as queues_mod
 from . import queue_now as queue_now_mod
 from . import alerts_api, aws_api, redrive_api, queue_data, dashboards_api, access as access_mod, auth as auth_mod, causes as causes_mod, proxy_auth as proxy_auth_mod, bodies, csrf, first_admin, \
-    metrics, oidc as oidc_mod, passkeys as passkeys_mod, passwords, people_api, queries, \
+    logo, metrics, oidc as oidc_mod, passkeys as passkeys_mod, passwords, people_api, queries, \
     sessions as sessions_mod, sky, trace_links, ui_files, web
 from .accounts import AccountError, Accounts, AdminExists, BadSetupCode, check_email, check_name
 from .backpressure import GRPC_RESOURCE_EXHAUSTED, GRPC_UNAVAILABLE, IngestGate, Rejected, status_body
@@ -1127,6 +1127,9 @@ def make_handler(app: App):
                 return
             if path in (github_mod.START_PATH, github_mod.CALLBACK_PATH):
                 self._sso(github_mod, app.github, "GitHub sign-in", path, q)
+                return
+            if path == logo.ICON_PATH:  # the tab icon, before anyone is signed in: no 401 or 404 in the console
+                self._send(200, "image/svg+xml", logo.ICON, {"Cache-Control": "public, max-age=86400"})
                 return
             if ui_files.is_font(path):  # the sign-in pages' fonts, before anyone is signed in (sky.py)
                 self._page(path, q)

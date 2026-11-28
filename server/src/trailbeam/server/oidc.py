@@ -75,6 +75,7 @@ from typing import Callable, NamedTuple, Optional
 
 from .accounts import ROLES, AccountError, SsoRefused
 from .cookies import cookie
+from .logo import ICON_LINK
 
 log = logging.getLogger("trailbeam.server")
 
@@ -622,7 +623,7 @@ def continue_page(next_path: str) -> tuple[int, dict, bytes]:
 
     n = escape(next_path, quote=True)
     html = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-            f"<meta http-equiv=\"refresh\" content=\"0;url={n}\"><title>Signed in - Trailbeam</title></head>"
+            f"<meta http-equiv=\"refresh\" content=\"0;url={n}\">{ICON_LINK}<title>Signed in - Trailbeam</title></head>"
             f"<body><p>Signed in. <a href=\"{n}\">Continue</a></p></body></html>")
     return 200, {"Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store",
                  "Referrer-Policy": "no-referrer"}, html.encode()

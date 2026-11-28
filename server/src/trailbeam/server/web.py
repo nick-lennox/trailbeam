@@ -33,7 +33,7 @@ from html import escape
 from typing import Callable, Iterable, Optional
 from urllib.parse import quote, urlencode
 
-from . import __version__, sky, systems
+from . import __version__, logo, sky, systems
 from .rabbitmq import DEAD_LETTER_REASONS, DLQ_SOURCE as AMQP_DLQ_SOURCE
 from .timeline import DLQ_SOURCE, SNS_ENVELOPE_SOURCE, iso
 
@@ -899,7 +899,7 @@ def _account(api, q: dict) -> Response:
 def _page(status: int, title: str, body: str) -> Response:
     html = ("<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
             "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-            f"<title>{escape(title)} - Trailbeam</title><style>{CSS}</style></head><body>"
+            f"{logo.ICON_LINK}<title>{escape(title)} - Trailbeam</title><style>{CSS}</style></head><body>"
             '<header><a class="brand" href="/">Trailbeam</a><a href="/">Messages</a>'
             '<a href="/duplicates">Duplicates</a><a href="/issues">Issues</a><a href="/tenants">Tenants</a>'
             '<form method="get" action="/message"><input type="text" name="id" placeholder="Message ID">'

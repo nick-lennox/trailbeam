@@ -76,7 +76,9 @@ def test_a_sign_in_page_is_one_response_in_the_sky(name):
     html = r[2].decode()
     p = _parse(r)
     tags = [t for t, _ in p.tags]
-    assert "link" not in tags and "img" not in tags  # nothing fetched
+    # nothing fetched but the tab icon, which a browser asks for with or without the link (QV-802)
+    assert [a for t, a in p.tags if t == "link"] == [{"rel": "icon", "type": "image/svg+xml", "href": "/favicon.ico"}]
+    assert "img" not in tags
     assert not any(a.get("src") for _, a in p.tags)
     assert 'class="sky"' in html and 'aria-label="Trailbeam"' in html and "<header" in html
     assert "<h1>" in html and "Server health" in html and sky.__version__ in html
@@ -200,6 +202,29 @@ def test_the_pages_load_the_shells_fonts(built):
         assert _get(base + "/ui/assets/app-1.js")[0] == 401  # the rest of the shell stays behind sign-in
         assert _get(base + "/ui/assets/missing.woff2")[0] == 404
         assert _get(base + "/ui/assets/%2e%2e/index.woff2")[0] == 401  # only a file directly under assets/ is open
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        db.close()
+
+
+def test_the_tab_icon_is_open_and_every_page_names_it():
+    """/favicon.ico answers before sign-in, so the first page of a browser session logs no 401 or 404 (QV-802)."""
+    assert logo.DOME in logo.ICON.decode() and logo.DOT in logo.ICON.decode()
+    shell = (Path(__file__).resolve().parents[3] / "ui" / "shell" / "index.html").read_text()
+    assert 'rel="icon" type="image/svg+xml" href="/favicon.ico"' in shell
+    for page in (sky.page(200, "Sign in", ""), web.forbidden_page("no"), web.sign_in_page("/")):
+        assert logo.ICON_LINK.encode() in page[2]
+
+    db = Database()
+    httpd = make_server(db, "127.0.0.1", 0, auth=auth.Auth("s3cret-token-for-tests"))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    base = f"http://127.0.0.1:{httpd.server_address[1]}"
+    try:
+        status, headers, body = _get(base + "/favicon.ico")  # no token sent
+        assert (status, headers["Content-Type"], body) == (200, "image/svg+xml", logo.ICON)
+        assert headers["Cache-Control"] == "public, max-age=86400"
+        assert _get(base + "/stuck")[0] == 401  # everything else still needs the token
     finally:
         httpd.shutdown()
         httpd.server_close()
