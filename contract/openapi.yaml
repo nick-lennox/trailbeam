@@ -1213,7 +1213,9 @@ paths:
           example: orders
         - name: service
           in: query
-          description: Only steps whose span's resource sets this `service.name`.
+          description: >-
+            Only steps whose span's resource sets this `service.name`. `unknown_service` also gives the steps
+            whose span has no `service.name` (their `service_name` is null), as `/api/services` counts them in that row.
           schema: {type: string}
           example: orders-worker
         - name: kind
@@ -4686,7 +4688,7 @@ components:
         status: {type: string, enum: [ok, error]}
         queue: {type: string, description: The queue's name. For a move to the dead-letter queue, the queue it left.}
         messageId: {type: string}
-        service: {type: string, description: 'The service that did it: the producer, the consumer, or `sqs` for what SQS did.'}
+        service: {type: string, description: 'The service that did it: the producer, the consumer (`unknown_service` when its span has no `service.name`), or `sqs` for what SQS did.'}
         producer: {type: string, description: The service that sent the message, or empty when the send wasn't observed.}
         consumer: {type: string}
         tenant: {type: string, description: The message's tenant (contract 15.3).}

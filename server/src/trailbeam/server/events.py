@@ -29,6 +29,7 @@ import time
 from typing import Optional
 
 from .queries import CursorError
+from .queues import NO_SERVICE
 from .timeline import iso
 
 KINDS = ("send", "receive", "delete", "change_visibility", "outcome")
@@ -166,9 +167,19 @@ def step(r) -> dict:
     }
 
 
+def service_sql(col: str, mark: str, service: str) -> str:
+    """The ``service`` filter's SQL, `` AND ...`` on ``col`` with the parameter ``mark``: the spans with that
+    service.name, and for queues.NO_SERVICE also those without one (NULL in spans, '' in step_rollup), which the
+    Services page and the Event explorer show by that name (QV-886)."""
+    if service == NO_SERVICE:
+        return f" AND ({col} = {mark} OR {col} IS NULL OR {col} = '')"
+    return f" AND {col} = {mark}"
+
+
 def _matches(r, from_ns: int, to_ns: int, queue, service, kinds) -> bool:
     return (from_ns <= r["time_ns"] < to_ns and r["kind"] in (kinds or KINDS)
-            and (queue is None or r["queue"] == queue) and (service is None or r["service_name"] == service))
+            and (queue is None or r["queue"] == queue)
+            and (service is None or (r["service_name"] or NO_SERVICE) == service))
 
 
 def page(db, from_ms: int, to_ms: int, limit: int, *, queue: Optional[str] = None, service: Optional[str] = None,

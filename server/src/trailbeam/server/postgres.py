@@ -149,7 +149,7 @@ from psycopg import errors, sql
 from psycopg.rows import dict_row
 
 from . import body_table, eventbridge, pg_schema, purge, queues, rollup, s3, sns, summary
-from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split
+from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split, service_sql as events_service_sql
 from .lookup_filter import LookupFilter, hash_key, mid_key
 from .db import gate_record
 from .otlp import RECORD_FIELDS
@@ -1914,7 +1914,7 @@ class PostgresStore(Store):
         if queue is not None:
             where, p = where + f" AND {prefix}queue = %s", p + [queue]
         if service is not None:
-            where, p = where + f" AND {prefix}{service_col} = %s", p + [service]
+            where, p = where + events_service_sql(prefix + service_col, "%s", service), p + [service]
         return where, p
 
     def step_rows(self, from_ns: int, to_ns: int, limit: int, *, queue: Optional[str] = None,

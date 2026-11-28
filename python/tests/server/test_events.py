@@ -8,6 +8,7 @@ import pytest
 
 from spans import SEC, T0, Consumer, to_proto
 from trailbeam.server import events
+from trailbeam.server.otlp import decode
 
 MS = 1_000_000
 T0_MS = T0 // MS
@@ -151,8 +152,13 @@ def test_the_hourly_rollup_counts_what_the_spans_count(db, ingest):
                w.delete(t + 2 * SEC, f"h{i}", queue="a" if i % 3 else "b"))
     ingest(p.send(T0, "m0", queue="b"), service="checkout-api")  # an exporter retry: stored once, counted once
     ingest(w.delete(T0 + 5 * hour, "h-never"), w.purge(T0 + 6 * hour))
+    ingest(p.send(T0 + 3 * hour, "m-named"), service="unknown_service")
+    d = decode(to_proto([p.send(T0 + 4 * hour, "m-nameless")]).SerializeToString(), "application/x-protobuf")
+    for r in d.records:
+        r["service_name"] = None  # no service.name: NULL in spans, '' in step_rollup
+    db.insert(d.records)
     windows = [(T0 - 3 * 86_400 * SEC + 17, T0 + 4 * 86_400 * SEC), (T0 + 1, T0 + 20 * hour - 1), (T0, T0 + 24 * hour)]
-    filters = [{}, {"queue": "a"}, {"service": "checkout-api"}, {"kinds": ("delete",)}, {"queue": "b", "kinds": ("send",)}]
+    filters = [{}, {"queue": "a"}, {"service": "checkout-api"}, {"service": "unknown_service"}, {"kinds": ("delete",)}, {"queue": "b", "kinds": ("send",)}]
 
     def check():
         for a, b in windows:
