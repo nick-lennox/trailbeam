@@ -143,6 +143,29 @@ test('a subscription ARN of another topic is not recorded', async () => {
   assert.ok(!('trailbeam.sns.subscription_arn' in w.spans()[0].attributes));
 });
 
+const SUB_VECTORS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', '..', 'contract', 'span-contract-vectors.json'),
+  'utf8')).sns.subscription_arns;
+const subValue = (v) => (v !== null && typeof v === 'object' ? v.prefix + v.repeat.repeat(v.times) : v);
+
+// Contract vectors, section 29.1 (QV-845): a long, control-character or other-topic EventSubscriptionArn is left off
+// both spans, and the delivery is still recorded; a valid one is kept verbatim. A lone surrogate (JSON.parse of
+// "\ud800" gives one) is not a letter, digit or '-' either, so it never reaches the proto exporter.
+const SUB_CASES = [...SUB_VECTORS.cases, { name: 'a lone surrogate', subscription_arn: `${TOPIC_ARN}:\ud800`, valid: false }];
+for (const c of SUB_CASES) {
+  test(`subscription ARN: ${c.name}`, async () => {
+    assert.strictEqual(DOCS.Records[0].Sns.TopicArn, SUB_VECTORS.topic_arn);
+    const e = event();
+    e.Records[0].EventSubscriptionArn = subValue(c.subscription_arn);
+    const w = wrapped(async () => undefined);
+    await w.handler(e, ctx());
+    const spans = w.spans();
+    assert.deepStrictEqual(spans.map((s) => s.attributes['trailbeam.kind']), ['sns.deliver', 'sns.outcome']);
+    for (const s of spans) {
+      assert.strictEqual(s.attributes['trailbeam.sns.subscription_arn'], c.valid ? c.subscription_arn : undefined);
+    }
+  });
+}
+
 test('a timeout leaves a delivery without an outcome', async () => {
   const w = wrapped(() => new Promise(() => {}));
   w.handler(event(), ctx());

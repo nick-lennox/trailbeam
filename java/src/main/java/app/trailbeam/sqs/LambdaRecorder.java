@@ -52,6 +52,8 @@ final class LambdaRecorder {
   static final String PUBLISH_ID_ATTRIBUTE = "trailbeam.publish_id";
   // Section 21.3's checks on an envelope's fields, as the Python and Node.js packages make them.
   static final Pattern SNS_MESSAGE_ID = Pattern.compile("^[A-Za-z0-9-]{1,100}$");
+  /** Section 29.1 (QV-845): the ID after {@code <topic ARN>:} in a recorded subscription ARN. SNS's are UUIDs. */
+  static final Pattern SNS_SUBSCRIPTION_ID = Pattern.compile("^[A-Za-z0-9-]{1,100}$");
   static final Pattern TOPIC_ARN = Pattern.compile("^arn:[a-z0-9-]+:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}(?:[.]fifo)?$");
   static final Pattern PUBLISH_ID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
 
@@ -467,6 +469,18 @@ final class LambdaRecorder {
    * {@code Notification} and a valid {@code MessageId} and {@code TopicArn}; any other record gets no span. Nothing
    * else ({@code Message}, {@code Subject}, the signature) is read.
    */
+  /**
+   * Section 29.1 (QV-845): a record's {@code EventSubscriptionArn} when it is {@code <topic ARN>:<ID>} with an ID of 1
+   * to 100 letters, digits and {@code -} (SNS's are UUIDs), else null, so no unbounded or control-character value is
+   * exported. {@code topicArn} is the record's valid {@code Sns.TopicArn}.
+   */
+  static String snsSubscriptionArn(String value, String topicArn) {
+    if (value == null || !value.startsWith(topicArn + ":")) {
+      return null;
+    }
+    return SNS_SUBSCRIPTION_ID.matcher(value).region(topicArn.length() + 1, value.length()).matches() ? value : null;
+  }
+
   static List<SnsDelivery> snsRecords(SNSEvent event) {
     if (event == null || event.getRecords() == null) {
       return Collections.emptyList();
@@ -493,7 +507,7 @@ final class LambdaRecorder {
       if (a != null && "String".equals(a.getType()) && a.getValue() != null && PUBLISH_ID.matcher(a.getValue()).matches()) {
         publishId = a.getValue();
       }
-      out.add(new SnsDelivery(arn, mid, sub != null && sub.startsWith(arn + ":") ? sub : null, ts, publishId));
+      out.add(new SnsDelivery(arn, mid, snsSubscriptionArn(sub, arn), ts, publishId));
     }
     return out;
   }

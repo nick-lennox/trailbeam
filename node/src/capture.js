@@ -505,6 +505,7 @@ const SKIP_ATTRIBUTE_LIMIT = 'attribute_limit';
 const SKIP_SIZE_LIMIT = 'size_limit';
 const PUBLISH_ID_RE = /^[A-Za-z0-9-]{1,64}$/;
 const SNS_MESSAGE_ID_RE = /^[A-Za-z0-9-]{1,100}$/;
+const SNS_SUBSCRIPTION_ID_RE = /^[A-Za-z0-9-]{1,100}$/; // SNS's are UUIDs (section 29.1, QV-845)
 const TOPIC_ARN_RE = /^arn:[a-z0-9-]+:sns:[a-z0-9-]+:[0-9]{12}:[A-Za-z0-9_-]{1,256}(?:[.]fifo)?$/;
 const SNS_TIMESTAMP_RE = /^([0-9]{4})-([0-9]{2})-([0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:[.]([0-9]{1,9}))?Z$/;
 const INJECTED_BYTES = PUBLISH_ID_ATTRIBUTE.length + 'String'.length + 36; // name, type and a UUID: 62
@@ -657,6 +658,14 @@ function snsReceiveAttrs(config, queueName, body, attributes, lambdaRecord = fal
  * object, which has the envelope's fields (`MessageId`, `TopicArn`, `Timestamp`), and the publish ID from
  * `MessageAttributes` (`{"Type": "String", "Value": ...}` in a Lambda record). Undefined if the object has no valid
  * message ID and topic ARN. Nothing else (`Message`, `Subject`, the signature) is read. */
+/** Section 29.1 (QV-845): a Lambda record's `EventSubscriptionArn` when it is `<topic ARN>:<ID>` with an ID of 1 to 100
+ * letters, digits and `-` (SNS's are UUIDs), else undefined, so no unbounded or control-character value is exported.
+ * `topicArn` is the record's valid `Sns.TopicArn`. */
+function snsSubscriptionArn(value, topicArn) {
+  if (typeof value !== 'string' || !value.startsWith(`${topicArn}:`)) return undefined;
+  return SNS_SUBSCRIPTION_ID_RE.test(value.slice(topicArn.length + 1)) ? value : undefined;
+}
+
 function snsDeliveryAttrs(sns) {
   const out = snsFields(sns);
   if (out === undefined) return undefined;
@@ -845,6 +854,7 @@ module.exports = {
   snsEnvelope,
   snsReceiveAttrs,
   snsDeliveryAttrs,
+  snsSubscriptionArn,
   Config,
   resolveConfig,
   redactText,
