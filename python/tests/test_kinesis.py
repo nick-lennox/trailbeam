@@ -1,3 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Imports the server to check the timelines it makes of these spans (LICENSING.md).
 """Kinesis Data Streams (contract/span-contract-kinesis.md, schema version 4): the boto3 hook's ``trailbeam put_record``
 per PutRecord / PutRecords entry, the Lambda wrapper's ``kinesis.receive`` before the handler and ``kinesis.outcome``
 after it per ``aws:kinesis`` record, with Lambda's checkpoint rule. The end to end test (records put to a stream in

@@ -153,6 +153,8 @@ def main() -> int:
               "every file of the trailbeam-server wheel is under trailbeam/server/ (or its metadata)")
         if a.ui:
             check("trailbeam/server/ui/index.html" in srv_names, "the trailbeam-server wheel has the web screen")
+            check("trailbeam/server/ui/THIRD_PARTY_NOTICES.txt" in srv_names,
+                  "the trailbeam-server wheel has the web screen's third-party notices (QV-645)")
         meta = lambda z: next(z.read(n).decode() for n in z.namelist() if n.endswith(".dist-info/METADATA"))
         lib_meta, srv_meta = meta(lib), meta(srv)
         for extra, req in (("server", "trailbeam-server"), ("postgres", "trailbeam-server[postgres]"),
