@@ -1,0 +1,439 @@
+{
+ "note": "GET /api/messages/{id} for one SNS message delivered straight to two Lambda functions on one topic (QV-844), made by Trailbeam itself (ui/test/make-fixtures.py): alerts-fn failed its first attempt (failed), audit-fn succeeded (processed).",
+ "timelines": [
+  {
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f",
+   "state": "failed",
+   "source_queue": "alerts-topic",
+   "current_queue": "alerts-topic",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "send_observed": true,
+   "deliveries": 1,
+   "successful_deliveries": 0,
+   "first_seen": "2025-11-14T00:26:42.000000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2025-11-14T00:26:42.500000Z",
+   "concurrent_groups": 1,
+   "groups": [
+    {
+     "group": 0,
+     "concurrent": true,
+     "label": "concurrent, order unknown",
+     "observed_events": 2,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": null,
+     "end": "2025-11-14T00:26:42.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:26:42.500000Z",
+     "end": "2025-11-14T00:26:42.500000Z"
+    }
+   ],
+   "events": [
+    {
+     "id": "e1",
+     "type": "published",
+     "inferred": false,
+     "source": "sns_publish",
+     "time": "2025-11-14T00:26:41.000000Z",
+     "time_unix_nano": "1763080001000000000",
+     "start": "2025-11-14T00:26:40.000000Z",
+     "start_unix_nano": "1763080000000000000",
+     "end": "2025-11-14T00:26:41.000000Z",
+     "end_unix_nano": "1763080001000000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "orders-api",
+      "client_id": "producer",
+      "source": "client",
+      "pid": 4242,
+      "thread_name": "worker-1"
+     },
+     "span": {
+      "trace_id": "73316907613830edc73f35a0b435dfaf",
+      "span_id": "0000000000000024"
+     },
+     "process_order": null,
+     "topic": "alerts-topic",
+     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
+     "sns_message_id": "3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f",
+     "joined_by": [
+      "envelope_message_id",
+      "publish_id"
+     ],
+     "reached": [
+      {
+       "queue": "alerts-topic",
+       "function": "alerts-fn",
+       "message_ids": [
+        "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f"
+       ]
+      },
+      {
+       "queue": "alerts-topic",
+       "function": "audit-fn",
+       "message_ids": [
+        "~aws.sns~5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f"
+       ]
+      }
+     ],
+     "reached_truncated": false,
+     "reason": "Published to topic alerts-topic, which delivered this message straight to a Lambda function: this publish is its send. The function's attempts are joined to it by the SNS message ID and the trailbeam.publish_id attribute in the event.",
+     "sends_this_message": true,
+     "publish_id": "8c3f4e2b-5d66-4f40-8a4b-9e4c6d5f7b43",
+     "after": []
+    },
+    {
+     "id": "e2",
+     "type": "received",
+     "inferred": false,
+     "time": "2025-11-14T00:26:42.000000Z",
+     "time_unix_nano": "1763080002000000000",
+     "start": null,
+     "start_unix_nano": null,
+     "end": "2025-11-14T00:26:42.000000Z",
+     "end_unix_nano": "1763080002000000000",
+     "start_observed": false,
+     "group": 0,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "alerts-fn",
+      "client_id": "2026/11/28/[$LATEST]0a1b2c",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-3c4d-alerts-fn-1"
+     },
+     "span": {
+      "trace_id": "209cd5d23b45eac6bffb8a9edd3e2a68",
+      "span_id": "0000000000000025"
+     },
+     "process_order": {
+      "scope": "22222222-2222-4222-8222-222222222222",
+      "issued": null,
+      "returned": 10
+     },
+     "delivery": 1,
+     "receive_count": null,
+     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
+     "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:21be56ed-a058-49f5-8c98-aedd2564c486",
+     "function": "alerts-fn",
+     "after": []
+    },
+    {
+     "id": "e3",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:26:42.500000Z",
+     "time_unix_nano": "1763080002500000000",
+     "start": "2025-11-14T00:26:42.500000Z",
+     "start_unix_nano": "1763080002500000000",
+     "end": "2025-11-14T00:26:42.500000Z",
+     "end_unix_nano": "1763080002500000000",
+     "start_observed": true,
+     "group": 1,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "alerts-fn",
+      "client_id": "2026/11/28/[$LATEST]0a1b2c",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "alerts-fn",
+      "faas_invocation_id": "req-3c4d-alerts-fn-1"
+     },
+     "span": {
+      "trace_id": "12134a167e0a0b6585c130d27f56d086",
+      "span_id": "0000000000000026"
+     },
+     "process_order": {
+      "scope": "22222222-2222-4222-8222-222222222222",
+      "issued": 11,
+      "returned": 11
+     },
+     "outcome": "failed_exception",
+     "error_type": "RuntimeError",
+     "delivery": 1,
+     "after": [
+      {
+       "event": "e1",
+       "type": "published",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The publish to topic alerts-topic ended (2025-11-14T00:26:41.000000Z) before this started (2025-11-14T00:26:42.500000Z), on the hosts' clocks."
+      },
+      {
+       "event": "e2",
+       "type": "received",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "Attempt 1 ended (2025-11-14T00:26:42.000000Z) before this started (2025-11-14T00:26:42.500000Z), on the hosts' clocks. Same process: attempt 1 returned before this call was issued."
+      }
+     ]
+    }
+   ],
+   "order": {
+    "edges": [
+     {
+      "from": "e1",
+      "to": "e3",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e2",
+      "to": "e3",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     }
+    ],
+    "edges_by_source": {
+     "clock": 2,
+     "process_order": 1,
+     "receive_count": 0,
+     "sqs_timestamps": 0
+    },
+    "conflicts": []
+   },
+   "notices": [
+    {
+     "code": "sns_attempt_failed",
+     "message": "The latest attempt failed (1 seen). By default Lambda retries an asynchronous invocation twice, about 1 and then 2 minutes later. If the function allows fewer retries, or the event's maximum age has passed, Lambda discarded it instead, unless the function has an on-failure destination or a dead-letter queue."
+    }
+   ]
+  },
+  {
+   "message_id": "~aws.sns~5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f",
+   "state": "processed",
+   "source_queue": "alerts-topic",
+   "current_queue": "alerts-topic",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "send_observed": true,
+   "deliveries": 1,
+   "successful_deliveries": 1,
+   "first_seen": "2025-11-14T00:26:43.000000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2025-11-14T00:26:43.500000Z",
+   "concurrent_groups": 1,
+   "groups": [
+    {
+     "group": 0,
+     "concurrent": true,
+     "label": "concurrent, order unknown",
+     "observed_events": 2,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": null,
+     "end": "2025-11-14T00:26:43.000000Z"
+    },
+    {
+     "group": 1,
+     "concurrent": false,
+     "label": null,
+     "observed_events": 1,
+     "inferred_events": 0,
+     "ordered_inside": 0,
+     "start": "2025-11-14T00:26:43.500000Z",
+     "end": "2025-11-14T00:26:43.500000Z"
+    }
+   ],
+   "events": [
+    {
+     "id": "e1",
+     "type": "published",
+     "inferred": false,
+     "source": "sns_publish",
+     "time": "2025-11-14T00:26:41.000000Z",
+     "time_unix_nano": "1763080001000000000",
+     "start": "2025-11-14T00:26:40.000000Z",
+     "start_unix_nano": "1763080000000000000",
+     "end": "2025-11-14T00:26:41.000000Z",
+     "end_unix_nano": "1763080001000000000",
+     "start_observed": true,
+     "group": 0,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "orders-api",
+      "client_id": "producer",
+      "source": "client",
+      "pid": 4242,
+      "thread_name": "worker-1"
+     },
+     "span": {
+      "trace_id": "73316907613830edc73f35a0b435dfaf",
+      "span_id": "0000000000000024"
+     },
+     "process_order": null,
+     "topic": "alerts-topic",
+     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
+     "sns_message_id": "3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f",
+     "joined_by": [
+      "envelope_message_id",
+      "publish_id"
+     ],
+     "reached": [
+      {
+       "queue": "alerts-topic",
+       "function": "alerts-fn",
+       "message_ids": [
+        "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f"
+       ]
+      },
+      {
+       "queue": "alerts-topic",
+       "function": "audit-fn",
+       "message_ids": [
+        "~aws.sns~5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b:3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f"
+       ]
+      }
+     ],
+     "reached_truncated": false,
+     "reason": "Published to topic alerts-topic, which delivered this message straight to a Lambda function: this publish is its send. The function's attempts are joined to it by the SNS message ID and the trailbeam.publish_id attribute in the event.",
+     "sends_this_message": true,
+     "publish_id": "8c3f4e2b-5d66-4f40-8a4b-9e4c6d5f7b43",
+     "after": []
+    },
+    {
+     "id": "e2",
+     "type": "received",
+     "inferred": false,
+     "time": "2025-11-14T00:26:43.000000Z",
+     "time_unix_nano": "1763080003000000000",
+     "start": null,
+     "start_unix_nano": null,
+     "end": "2025-11-14T00:26:43.000000Z",
+     "end_unix_nano": "1763080003000000000",
+     "start_observed": false,
+     "group": 0,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "audit-fn",
+      "client_id": "2026/11/28/[$LATEST]9f8e7d",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "audit-fn",
+      "faas_invocation_id": "req-3c4d-audit-fn-1"
+     },
+     "span": {
+      "trace_id": "557a616ccbb39a0e4d7e40bcfdcb2be1",
+      "span_id": "0000000000000027"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": null,
+      "returned": 10
+     },
+     "delivery": 1,
+     "receive_count": null,
+     "topic_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic",
+     "subscription_arn": "arn:aws:sns:us-east-1:111122223333:alerts-topic:5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b",
+     "function": "audit-fn",
+     "after": []
+    },
+    {
+     "id": "e3",
+     "type": "lambda_outcome",
+     "inferred": false,
+     "time": "2025-11-14T00:26:43.500000Z",
+     "time_unix_nano": "1763080003500000000",
+     "start": "2025-11-14T00:26:43.500000Z",
+     "start_unix_nano": "1763080003500000000",
+     "end": "2025-11-14T00:26:43.500000Z",
+     "end_unix_nano": "1763080003500000000",
+     "start_observed": true,
+     "group": 1,
+     "queue": "alerts-topic",
+     "consumer": {
+      "service_name": "audit-fn",
+      "client_id": "2026/11/28/[$LATEST]9f8e7d",
+      "source": "lambda",
+      "pid": 4242,
+      "thread_name": "MainThread",
+      "faas_name": "audit-fn",
+      "faas_invocation_id": "req-3c4d-audit-fn-1"
+     },
+     "span": {
+      "trace_id": "c3478db4df0e7de50f51e23a19a6b925",
+      "span_id": "0000000000000028"
+     },
+     "process_order": {
+      "scope": "44444444-4444-4444-8444-444444444444",
+      "issued": 11,
+      "returned": 11
+     },
+     "outcome": "success",
+     "delivery": 1,
+     "after": [
+      {
+       "event": "e1",
+       "type": "published",
+       "sources": [
+        "clock"
+       ],
+       "source": "clock",
+       "why": "The publish to topic alerts-topic ended (2025-11-14T00:26:41.000000Z) before this started (2025-11-14T00:26:43.500000Z), on the hosts' clocks."
+      },
+      {
+       "event": "e2",
+       "type": "received",
+       "sources": [
+        "clock",
+        "process_order"
+       ],
+       "source": "clock",
+       "why": "Attempt 1 ended (2025-11-14T00:26:43.000000Z) before this started (2025-11-14T00:26:43.500000Z), on the hosts' clocks. Same process: attempt 1 returned before this call was issued."
+      }
+     ]
+    }
+   ],
+   "order": {
+    "edges": [
+     {
+      "from": "e1",
+      "to": "e3",
+      "sources": [
+       "clock"
+      ]
+     },
+     {
+      "from": "e2",
+      "to": "e3",
+      "sources": [
+       "clock",
+       "process_order"
+      ]
+     }
+    ],
+    "edges_by_source": {
+     "clock": 2,
+     "process_order": 1,
+     "receive_count": 0,
+     "sqs_timestamps": 0
+    },
+    "conflicts": []
+   },
+   "notices": []
+  }
+ ]
+}

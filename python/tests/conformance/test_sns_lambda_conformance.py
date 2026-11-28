@@ -1,5 +1,6 @@
 """SNS delivered straight to a Lambda function (contract revision 3.8, section 29), through the Store interface only:
-every backend keys the deliveries ``~aws.sns~<MessageId>``, joins them to the recorded publish as the message's send,
+every backend keys one subscription's deliveries ``~aws.sns~<subscription ID>:<MessageId>`` (so each function on a topic
+has its own message, QV-844), joins them to the recorded publish as the message's send,
 pairs each attempt with its own outcome, and says when the function failed its last attempt. An SNS publish that also
 reached SQS queues keeps the SQS messages' timelines as they were (section 21)."""
 import sys
@@ -11,14 +12,14 @@ from trailbeam.server import queries
 from trailbeam.server.otlp import decode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
-from spans import SEC, T0, Consumer, to_proto  # noqa: E402
+from spans import SEC, T0, Consumer, sns_delivery_key, to_proto  # noqa: E402
 
 LT = 900
 NOW = T0 + 3600 * SEC
 T0_MS = T0 // 1_000_000
 SNS_ID = "95df01b4-ee98-5cb9-9903-4c221d41eb5e"
 PID = "5f0c1b9e-2a33-4c1d-9d1e-6b1f3c2a4e10"
-KEY = "~aws.sns~" + SNS_ID
+KEY = sns_delivery_key(SNS_ID)
 
 P = Consumer("publisher", service="orders-api", scope="11111111-1111-4111-8111-111111111111")
 F = Consumer("2026/11/28/[$LATEST]0a1b2c", service="orders-fn", scope="22222222-2222-4222-8222-222222222222")
@@ -39,9 +40,9 @@ def codes(t):
     return [n["code"] for n in t["notices"]]
 
 
-def listed(s, now=NOW):
+def listed(s, now=NOW, key=KEY):
     """The message's list item (from its summary), which must say what its timeline says."""
-    [item] = [i for i in queries.recent(s, now, LT, 100) if i["message_id"] == KEY]
+    [item] = [i for i in queries.recent(s, now, LT, 100) if i["message_id"] == key]
     return item
 
 
@@ -63,7 +64,8 @@ def test_publish_delivery_and_outcome_are_one_message(new_store):
     assert types(t) == ["published", "received", "lambda_outcome"]
     pub, rec, out = t["events"]
     assert pub["sends_this_message"] is True and pub["joined_by"] == ["envelope_message_id", "publish_id"]
-    assert pub["reached"] == [{"queue": "orders-topic", "message_ids": [KEY]}]
+    assert pub["reached"] == [{"queue": "orders-topic", "function": "orders-fn", "message_ids": [KEY]}]
+    assert rec["function"] == "orders-fn"
     assert "this publish is its send" in pub["reason"]
     assert (rec["queue"], rec["receive_count"], rec["start_observed"]) == ("orders-topic", None, False)
     assert rec["topic_arn"] == "arn:aws:sns:us-east-1:111122223333:orders-topic"
@@ -169,7 +171,7 @@ def test_an_sns_to_sqs_timeline_is_unchanged_by_a_lambda_subscriber(new_store):
     assert types(a) == ["published", "received", "deleted"] and a["state"] == "deleted"
     assert "sends_this_message" not in a["events"][0] and "sends_this_message" not in b["events"][0]
     assert b["events"][0]["reached"] == [{"queue": "orders", "message_ids": ["sqs-a"]},
-                                         {"queue": "orders-topic", "message_ids": [KEY]}]
+                                         {"queue": "orders-topic", "function": "orders-fn", "message_ids": [KEY]}]
     a["events"][0].pop("reached")
     b["events"][0].pop("reached")
 
@@ -180,6 +182,86 @@ def test_an_sns_to_sqs_timeline_is_unchanged_by_a_lambda_subscriber(new_store):
     assert strip(a) == strip(b)
 
 
+# ---- Several functions on one topic (QV-844): SNS gives every subscriber the same MessageId ---------------------
+SUB_ORDERS, SUB_BILLING, SUB_AUDIT = ("21be56ed-a058-49f5-8c98-aedd2564c486", "7f3c2a10-6b1e-4d2a-9c3f-0e5b8a1d2c34",
+                                      "c0ffee00-1234-4abc-8def-0123456789ab")
+FNS = {"orders-fn": SUB_ORDERS, "billing-fn": SUB_BILLING, "audit-fn": SUB_AUDIT}
+
+
+def fn_attempt(fn, t, inv, outcome, account="111122223333", subscription="by-fn"):
+    """One attempt of function ``fn`` at the one SNS message, with its outcome."""
+    sub = FNS[fn] if subscription == "by-fn" else subscription
+    c = Consumer(f"2026/11/28/[$LATEST]{fn}", service=fn)
+    kw = {"account": account, "function": fn, "subscription": sub}
+    return [c.sns_deliver(t, SNS_ID, inv, sns_ts_ms=T0_MS + 1000, publish_id=PID, **kw),
+            c.sns_outcome(t + SEC // 2, SNS_ID, outcome, inv, error_type=None if outcome == "success" else "E", **kw)]
+
+
+def test_two_functions_on_one_topic_are_two_messages(new_store):
+    """Issue step 1: orders-fn fails, billing-fn succeeds a second later. Each is its own message, with its own
+    state; orders-fn's failure is not hidden by billing-fn's success."""
+    s = new_store()
+    put(s, P.publish(T0 + SEC, SNS_ID, publish_id=PID, start=T0),
+        *fn_attempt("orders-fn", T0 + 2 * SEC, "req-o1", "failed_exception"),
+        *fn_attempt("billing-fn", T0 + 3 * SEC, "req-b1", "success"))
+    orders, billing = sns_delivery_key(SNS_ID, SUB_ORDERS), sns_delivery_key(SNS_ID, SUB_BILLING)
+    o, b = queries.message(s, orders, NOW, LT), queries.message(s, billing, NOW, LT)
+    assert (o["state"], o["deliveries"], b["state"], b["deliveries"]) == ("failed", 1, "processed", 1)
+    assert "sns_attempt_failed" in codes(o) and codes(b) == []
+    assert [e["function"] for e in o["events"] if e["type"] == "received"] == ["orders-fn"]
+    assert [e["function"] for e in b["events"] if e["type"] == "received"] == ["billing-fn"]
+    assert (listed(s, key=orders)["state"], listed(s, key=billing)["state"]) == ("failed", "processed")
+    # The publish is each one's send, and lists one delivery per function
+    reached = [{"queue": "orders-topic", "function": "billing-fn", "message_ids": [billing]},
+               {"queue": "orders-topic", "function": "orders-fn", "message_ids": [orders]}]
+    for t in (o, b):
+        assert t["events"][0]["type"] == "published" and t["events"][0]["sends_this_message"] is True
+        assert t["events"][0]["reached"] == reached
+    assert queries.message(s, "~aws.sns~" + SNS_ID, NOW, LT) is None  # the MessageId alone names no message
+
+
+def test_a_first_failure_of_three_functions_is_not_probably_dropped(new_store):
+    """Issue step 2: three functions each fail their first attempt. None was retried, so none is probably dropped."""
+    s = new_store()
+    put(s, *[sp for n, fn in enumerate(FNS) for sp in fn_attempt(fn, T0 + (2 + n) * SEC, f"req-{n}", "failed_exception")])
+    for sub in FNS.values():
+        t = queries.message(s, sns_delivery_key(SNS_ID, sub), NOW, LT)
+        assert (t["state"], t["deliveries"]) == ("failed", 1)
+        assert "sns_probably_dropped" not in codes(t)
+        assert [e["delivery"] for e in t["events"] if e["type"] == "received"] == [1]
+
+
+def test_without_a_subscription_arn_each_function_is_its_own_message(new_store):
+    """QV-845 and QV-865: a wrapper drops a malformed EventSubscriptionArn. The key is then the topic ARN (with its
+    account ID) and the function, so the functions still do not merge."""
+    s = new_store()
+    put(s, *fn_attempt("orders-fn", T0 + 2 * SEC, "req-o1", "failed_exception", subscription=None),
+        *fn_attempt("billing-fn", T0 + 3 * SEC, "req-b1", "success", subscription=None))
+    arn = "arn:aws:sns:us-east-1:111122223333:orders-topic"
+    o = queries.message(s, f"~aws.sns~{arn}:orders-fn:{SNS_ID}", NOW, LT)
+    b = queries.message(s, f"~aws.sns~{arn}:billing-fn:{SNS_ID}", NOW, LT)
+    assert (o["state"], b["state"]) == ("failed", "processed")
+    assert "subscription_arn" not in o["events"][1]
+
+
+@pytest.mark.parametrize("subscription", ["by-fn", None])
+def test_another_account_with_the_same_topic_name_is_another_message(new_store, subscription):
+    """Issue step 3: the same topic name and MessageId in account 999988887777 is not on account 111122223333's
+    timeline, with or without a subscription ARN."""
+    s = new_store()
+    other_sub = "9e9e9e9e-0000-4000-8000-000000000001" if subscription else None
+    put(s, *fn_attempt("orders-fn", T0 + 2 * SEC, "req-a", "success", subscription=subscription),
+        *fn_attempt("orders-fn", T0 + 5 * SEC, "req-b", "failed_exception", account="999988887777",
+                    subscription=other_sub if subscription else None))
+    if subscription:
+        mine, theirs = sns_delivery_key(SNS_ID, SUB_ORDERS), sns_delivery_key(SNS_ID, other_sub)
+    else:
+        mine, theirs = (f"~aws.sns~arn:aws:sns:us-east-1:{a}:orders-topic:orders-fn:{SNS_ID}"
+                        for a in ("111122223333", "999988887777"))
+    a, b = queries.message(s, mine, NOW, LT), queries.message(s, theirs, NOW, LT)
+    assert (a["state"], a["deliveries"], b["state"], b["deliveries"]) == ("processed", 1, "failed", 1)
+
+
 @pytest.mark.parametrize("change, reason", [
     ({"faas.invocation_id": None}, "without faas_invocation_id"),
     ({"messaging.system.name": "aws.sqs"}, "needs 'aws.sns'"),
@@ -187,6 +269,10 @@ def test_an_sns_to_sqs_timeline_is_unchanged_by_a_lambda_subscriber(new_store):
     ({"aws.sns.topic.arn": None}, "valid aws.sns.topic.arn"),
     ({"messaging.message.id": None}, "without message_id"),
     ({"messaging.operation.name": "ReceiveMessage"}, "unknown trailbeam.kind"),
+    ({"messaging.message.id": "not:an:sns:id"}, "without a valid messaging.message.id"),
+    ({"trailbeam.sns.subscription_arn": None, "faas.name": None}, "nor a valid faas.name"),
+    ({"trailbeam.sns.subscription_arn": "arn:aws:sns:us-east-1:111122223333:orders-topic:x/y", "faas.name": "a:b"},
+     "nor a valid faas.name"),
 ])
 def test_a_delivery_span_without_its_keys_is_rejected(change, reason):
     sp = F.sns_deliver(T0, SNS_ID, "req-1")

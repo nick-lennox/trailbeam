@@ -191,16 +191,49 @@ def as_row(p: Mapping) -> dict:
 
 
 # ---- SNS delivered straight to a Lambda function (contract revision 3.8, section 29) ----------------------------
-# Such a message is keyed ``~aws.sns~<MessageId>`` (systems.py): its receives are the wrapper's ``sns.deliver`` spans,
-# one per attempt, and its outcomes the ``sns.outcome`` spans. SNS invokes the function asynchronously, so Lambda
-# retries a failed attempt (2 more times by default, MaximumRetryAttempts 0 to 2) and then discards the event unless
-# the function has an on-failure destination or a dead-letter queue. Trailbeam does not read those settings.
+# Such a message is one subscription's delivery of one SNS message, keyed by delivery_key (systems.py): its receives
+# are the wrapper's ``sns.deliver`` spans, one per attempt, and its outcomes the ``sns.outcome`` spans. SNS invokes the
+# function asynchronously, so Lambda retries a failed attempt (2 more times by default, MaximumRetryAttempts 0 to 2)
+# and then discards the event unless the function has an on-failure destination or a dead-letter queue. Trailbeam
+# does not read those settings.
 
 PROCESSED = "processed"                 # the latest attempt's handler returned
 FAILED = "failed"                       # the latest attempt failed, and fewer than DEFAULT_ATTEMPTS were seen
 PROBABLY_DROPPED = "probably_dropped"   # DEFAULT_ATTEMPTS or more attempts seen, the latest failed
 STATES = (PROCESSED, FAILED, PROBABLY_DROPPED)
 DEFAULT_ATTEMPTS = 3  # the first attempt and Lambda's default 2 retries of an asynchronous invocation
+
+
+SUBSCRIPTION_ARN = "trailbeam.sns.subscription_arn"  # on both spans of a delivery (29.1, 29.2), when valid
+_SUBSCRIPTION_ID_RE = re.compile(r"[A-Za-z0-9-]{1,100}")
+_FUNCTION_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
+
+
+def subscription_id(topic_arn: str, subscription_arn) -> Optional[str]:
+    """The subscription's ID, the last ``:`` field of a subscription ARN that is ``<topic ARN>:<ID>``; else None."""
+    if not isinstance(subscription_arn, str) or not subscription_arn.startswith(topic_arn + ":"):
+        return None
+    sid = subscription_arn[len(topic_arn) + 1:]
+    return sid if _SUBSCRIPTION_ID_RE.fullmatch(sid) else None
+
+
+def delivery_key(message_id, topic_arn: str, subscription_arn, function_name) -> Optional[str]:
+    """The key of one subscription's delivery of an SNS message to a Lambda function (section 29.3), or None when the
+    span names neither a valid subscription nor a valid function. SNS gives every subscriber of a topic the same
+    MessageId, so the MessageId alone would merge the deliveries to every function on the topic (QV-844):
+
+    - ``~aws.sns~<subscription ID>:<MessageId>`` with a valid ``trailbeam.sns.subscription_arn``;
+    - else ``~aws.sns~<topic ARN>:<faas.name>:<MessageId>``: the function on that topic, the account ID included.
+
+    ``topic_arn`` is a valid topic ARN. The MessageId is last and has no ``:``, so it is what follows the last ``:``."""
+    if not isinstance(message_id, str) or _MESSAGE_ID_RE.fullmatch(message_id) is None:
+        return None
+    sid = subscription_id(topic_arn, subscription_arn)
+    if sid is not None:
+        return systems.message_key(systems.SNS, f"{sid}:{message_id}")
+    if isinstance(function_name, str) and _FUNCTION_NAME_RE.fullmatch(function_name):
+        return systems.message_key(systems.SNS, f"{topic_arn}:{function_name}:{message_id}")
+    return None
 
 
 def is_delivery(mid: Optional[str]) -> bool:

@@ -72,7 +72,9 @@ function amqpAnswer(t: Timeline): string {
   no queue, so nothing is received, deleted or left in a queue; the function's attempts succeed or fail.
 */
 function snsAnswer(t: Timeline): string {
-  const consumers = consumersOf(t);
+  // One subscription's delivery (QV-844): the function its attempts were made to, else the consumers' service names
+  const fns = [...new Set(t.events.flatMap((e) => (e.type === "received" && e.function ? [e.function] : [])))];
+  const consumers = fns.length ? fns : consumersOf(t);
   const fn = consumers.length ? names(consumers) : "the function";
   const published = t.events.some((e) => e.type === "published");
   const from = published ? `Published to topic ${t.current_queue} and delivered` : `Delivered by SNS topic ${t.current_queue}`;

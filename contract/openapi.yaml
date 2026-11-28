@@ -4481,8 +4481,8 @@ components:
         timeout. `purged`: a recorded `PurgeQueue` call that SQS accepted on the message's queue started
         after the message's newest step ended, so SQS removed it (contract section 18); `purge` says which
         call. `not_deleted`: none of these.
-        An SNS message delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29, added in
-        3.8) is on no queue and has states of its own, from its latest attempt: `processed` (the handler returned),
+        An SNS message delivered straight to a Lambda function (`~aws.sns~<subscription ID>:<MessageId>`, contract
+        section 29, added in 3.8; one message per subscription, so per function) is on no queue and has states of its own, from its latest attempt: `processed` (the handler returned),
         `processing`, `failed` (it threw or ended without an outcome, and fewer than 3 attempts were seen: Lambda may
         retry it) and `probably_dropped` (3 or more attempts seen, the latest failed: Lambda discards the event after
         its default 2 retries unless the function has an on-failure destination or a dead-letter queue; Trailbeam
@@ -5164,6 +5164,7 @@ components:
         x_acquired_count: {type: integer, description: 'RabbitMQ: the `x-acquired-count` header: every earlier delivery.'}
         topic_arn: {type: [string, 'null'], description: 'An SNS delivery straight to a Lambda function (contract section 29): the topic. Its `receive_count` is null: SNS gives none.'}
         subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`.'}
+        function: {type: string, description: 'An SNS delivery to a Lambda function: the function (`faas.name`) this message''s attempts are of (contract section 29.3).'}
         stream_arn: {type: string, description: 'Kinesis (span-contract-kinesis.md K4): the record''s `eventSourceARN`. Its `receive_count` is null: Kinesis gives none.'}
         shard_id: {type: string, description: 'Kinesis: the shard, from the record''s `eventID`.'}
         sequence_number: {type: string, description: 'Kinesis: the record''s sequence number.'}
@@ -5283,7 +5284,8 @@ components:
           type: boolean
           const: true
           description: |
-            Only on a message SNS delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29):
+            Only on a message SNS delivered straight to a Lambda function (`~aws.sns~<subscription ID>:<MessageId>`,
+            contract section 29):
             this publish is that message's send, and `send_observed` is true. Absent on an SQS subscriber's message,
             for which the publish stays the topic's step.
         topic: {type: string, description: The topic's name.}
@@ -5303,13 +5305,17 @@ components:
           minItems: 1
         reached:
           type: array
-          description: The SQS messages whose receives join this publish, by queue (this message among them).
+          description: |
+            The SQS messages whose receives join this publish, by queue (this message among them). A delivery straight
+            to a Lambda function (contract section 29) is listed under its topic's name and its `function`, one entry
+            per function: every subscriber of a topic gets the same SNS MessageId.
           items:
             type: object
             additionalProperties: false
             required: [queue, message_ids]
             properties:
               queue: {type: string}
+              function: {type: string, description: 'Only for deliveries straight to a Lambda function: the function (`faas.name`).'}
               message_ids: {type: array, items: {type: string}}
         reached_truncated: {type: boolean, description: True when there were more receives than `reached` lists (100).}
         sns_delivery_ms:

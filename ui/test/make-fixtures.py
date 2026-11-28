@@ -56,7 +56,7 @@ write("contract-3.2-timelines.json",
       "(ui/test/make-fixtures.py), one hour after the last span, with the default Lambda timeout of 900 s.",
       timelines([(base64.b64decode(e["base64"]), e["contentType"]) for e in spans["exports"]]))
 sys.path.insert(0, str(ROOT / "python" / "tests" / "server"))
-from spans import SEC, T0, Consumer, to_proto  # noqa: E402
+from spans import SEC, SNS_SUBSCRIPTION, T0, Consumer, to_proto  # noqa: E402
 
 P, C = Consumer("producer", service="orders-api"), Consumer("orders-worker")
 write("purge-timelines.json",
@@ -127,23 +127,25 @@ write("put-event-timelines.json",
                                          time_ms=T0_MS + 6000, sent_ms=T0_MS + 6300, start=T0 + 7 * SEC)]).SerializeToString(),
                   "application/x-protobuf")]))
 
-# Contract 3.8 (section 29): SNS delivered straight to a Lambda function, keyed ~aws.sns~<MessageId>. Attempts are a
+# Contract 3.8 (section 29): SNS delivered straight to a Lambda function, keyed ~aws.sns~<subscription ID>:<MessageId>
+# (one message per function on the topic, QV-844). Attempts are a
 # minute apart, as Lambda retries an asynchronous invocation; each attempt has its own request ID.
 F = Consumer("2026/11/28/[$LATEST]0a1b2c", service="alerts-fn", scope="22222222-2222-4222-8222-222222222222")
 SNS_OK, SNS_FAILED, SNS_DROPPED = ("0f1e2d3c-4b5a-5968-8776-a5b4c3d2e1f0", "1a2b3c4d-5e6f-5a7b-8c9d-0e1f2a3b4c5d",
                                    "95df01b4-ee98-5cb9-9903-4c221d41eb5e")
 
 
-def attempts(sns_id, outcomes, t0, pub):
-    out = [P.publish(t0 + SEC, sns_id, topic="alerts-topic", publish_id=pub, start=t0)]
+def attempts(sns_id, outcomes, t0, pub, fn=F, function="alerts-fn", subscription=SNS_SUBSCRIPTION, publish=True):
+    out = [P.publish(t0 + SEC, sns_id, topic="alerts-topic", publish_id=pub, start=t0)] if publish else []
+    kw = {"topic": "alerts-topic", "function": function, "subscription": subscription}
     for n, outcome in enumerate(outcomes, 1):
         t = t0 + (2 + 60 * (n - 1)) * SEC
-        inv = f"req-{sns_id[:4]}-{n}"
-        out.append(F.sns_deliver(t, sns_id, inv, topic="alerts-topic", publish_id=pub, sns_ts_ms=(t0 + SEC) // 10**6,
-                                 order=(None, 10 * n)))
-        out.append(F.sns_outcome(t + SEC // 2, sns_id, outcome, inv, topic="alerts-topic",
-                                 error_type=None if outcome == "success" else "RuntimeError",
-                                 order=(10 * n + 1, 10 * n + 1)))
+        inv = f"req-{sns_id[:4]}-{function}-{n}"
+        out.append(fn.sns_deliver(t, sns_id, inv, publish_id=pub, sns_ts_ms=(t0 + SEC) // 10**6, order=(None, 10 * n),
+                                  **kw))
+        out.append(fn.sns_outcome(t + SEC // 2, sns_id, outcome, inv,
+                                  error_type=None if outcome == "success" else "RuntimeError",
+                                  order=(10 * n + 1, 10 * n + 1), **kw))
     return out
 
 
@@ -157,3 +159,17 @@ write("sns-lambda-timelines.json",
                            + attempts(SNS_DROPPED, ["failed_exception"] * 3, T0 + 20 * SEC,
                                       "7b2e3d1a-4c55-4e3f-9f3a-8d3b5c4e6a32")).SerializeToString(),
                   "application/x-protobuf")]))
+
+# QV-844: one publish to alerts-topic, delivered to two functions with the same MessageId. alerts-fn fails its first
+# attempt, audit-fn succeeds: two messages, each with its own state, and the publish lists one delivery per function.
+AUDIT = Consumer("2026/11/28/[$LATEST]9f8e7d", service="audit-fn", scope="44444444-4444-4444-8444-444444444444")
+SNS_FANOUT = "3c4d5e6f-7a8b-5c9d-8e0f-1a2b3c4d5e6f"
+write("sns-lambda-fanout-timelines.json",
+      "GET /api/messages/{id} for one SNS message delivered straight to two Lambda functions on one topic (QV-844), "
+      "made by Trailbeam itself (ui/test/make-fixtures.py): alerts-fn failed its first attempt (failed), audit-fn "
+      "succeeded (processed).",
+      timelines([(to_proto(attempts(SNS_FANOUT, ["failed_exception"], T0, "8c3f4e2b-5d66-4f40-8a4b-9e4c6d5f7b43")
+                           + attempts(SNS_FANOUT, ["success"], T0 + SEC, "8c3f4e2b-5d66-4f40-8a4b-9e4c6d5f7b43",
+                                      fn=AUDIT, function="audit-fn",
+                                      subscription="5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", publish=False)
+                           ).SerializeToString(), "application/x-protobuf")]))

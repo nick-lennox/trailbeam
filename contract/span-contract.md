@@ -1672,14 +1672,38 @@ as for SQS.
 
 ### 29.3 How Trailbeam reads it
 
-- Trailbeam reads `sns.deliver` as a receive and `sns.outcome` as an outcome of the message **`~aws.sns~<MessageId>`**
-  (`aws.sns` is a system with named keys, `server/src/trailbeam/server/systems.py`), so it is never the SQS message of
-  a queue subscriber, whose ID differs, nor an SQS message whose application chose the same text. It rejects one, in
-  `partial_success`, whose `messaging.operation.name` is not `LambdaEvent` (as an unknown kind), whose
-  `messaging.system.name` is not `aws.sns`, that lacks `messaging.destination.name`, `messaging.message.id` or
-  `faas.invocation_id`, whose `aws.sns.topic.arn` is not a valid topic ARN naming that topic, or (outcome) whose
-  `trailbeam.outcome` is not `success` or `failed_exception`. SQS's fields on such a span (queue URL, receipt hash,
-  receive count) are not read.
+- **One message per subscription.** SNS gives every subscriber of a topic the **same** `MessageId`, so the MessageId
+  alone does not name a delivery: when two functions subscribe to one topic (fan-out), keying by it would merge their
+  attempts and work out one state across both (QV-844). Trailbeam reads `sns.deliver` as a receive and `sns.outcome`
+  as an outcome of the message
+  - **`~aws.sns~<subscription ID>:<MessageId>`** when `trailbeam.sns.subscription_arn` is `<aws.sns.topic.arn>:<ID>`
+    with an ID of 1 to 100 letters, digits and `-` (SNS's are UUIDs);
+  - else **`~aws.sns~<topic ARN>:<faas.name>:<MessageId>`**, with a `faas.name` of 1 to 64 letters, digits, `-` and
+    `_` (Lambda's function names). A wrapper leaves out a subscription ARN that does not start with the topic ARN, so
+    this key is needed in every language, not only for hand-made spans.
+
+  `aws.sns` is a system with named keys (`server/src/trailbeam/server/systems.py`), so neither key is ever the SQS
+  message of a queue subscriber, whose ID differs, nor an SQS message whose application chose the same text. The
+  MessageId is the key's part after its last `:`; a page shows that part. Both spans of one delivery carry the same
+  subscription ARN and function (29.2), so an attempt and its outcome get the same key. What each key keeps apart:
+  - **Functions on one topic**: each function's subscription has its own ID, and without one, its own `faas.name`. Each
+    is its own message, with its own attempts (numbered 1, 2, 3 per function) and its own state, so one function's
+    success never hides another's failure, and three functions failing once each is three `failed` messages, never
+    one `probably_dropped`.
+  - **Another account**: a topic of the same name in another account has another ARN (the account ID is in it), and
+    its subscriptions other IDs.
+  - **A hand-made event** (anyone allowed `lambda:InvokeFunction` can invoke the function with an event of SNS's
+    shape): with a copied `MessageId` but another or no subscription ARN, its attempts are a message of their own. One
+    that copies the whole record, subscription ARN included, cannot be told from SNS's delivery, and is shown as an
+    attempt at it. The publish join of section 21.5 is unchanged: it keys by the topic ARN too.
+
+  It rejects a delivery span, in `partial_success`, whose `messaging.operation.name` is not `LambdaEvent` (as an
+  unknown kind), whose `messaging.system.name` is not `aws.sns`, that lacks `messaging.destination.name`,
+  `messaging.message.id` or `faas.invocation_id`, whose `messaging.message.id` is not 1 to 100 letters, digits and `-`
+  (section 21.3's check, which the wrappers apply), whose `aws.sns.topic.arn` is not a valid topic ARN naming that
+  topic, that has neither a valid subscription ARN nor a valid `faas.name`, or (outcome) whose `trailbeam.outcome` is
+  not `success` or `failed_exception`. SQS's fields on such a span (queue URL, receipt hash, receive count) are not
+  read.
 - **Attempts.** Each `sns.deliver` is one attempt, numbered in time order. An outcome belongs to the latest attempt
   with its `faas.invocation_id` that is not after it, so the pairing holds whether or not Lambda reuses the request
   ID on a retry (29.4).
@@ -1687,7 +1711,9 @@ as for SQS.
   joins receives (by `trailbeam.sns.message_id` and topic ARN, or by publish ID), and is shown as the observed
   `published` step with `sends_this_message: true`; `send_observed` is true. For an SQS subscriber of the same topic
   the publish stays the topic's step of section 21.5, unchanged, and lists the function's delivery among the messages
-  it reached, under the topic's name. Without a recorded publish, the message shows section 21.5's "Arrived via SNS".
+  it reached, under the topic's name. The publish lists each function's delivery as an entry of its own, with the
+  topic's name and the `function` (`faas.name`), so a publish that reached two functions links to two messages.
+  Without a recorded publish, the message shows section 21.5's "Arrived via SNS".
 - **Order** is section 9a's. The delivery's start is not observed, so nothing orders the publish before it (they show
   as one "concurrent, order unknown" group); the clocks and the function's ticks order both before the outcome.
 - **State**, worked out from the latest attempt, with no queue and no delete: `processed` when its handler returned;
@@ -1703,7 +1729,10 @@ as for SQS.
 
 In the API (`GET /api/messages/{message_id}`, [`openapi.yaml`](openapi.yaml)) the deliveries are `received` steps with
 `topic_arn` and `subscription_arn` and a `receive_count` of null, the outcomes `lambda_outcome` steps, and the states
-above are values of `State`. Each store keeps the spans as message rows (no schema change).
+above are values of `State`. A delivery's `received` steps carry the `function`, and a publish's `reached` entries for
+deliveries carry it too. Each store keeps the spans as message rows (no schema change). A store written by a build
+before QV-844 (none released) keeps those deliveries under `~aws.sns~<MessageId>`, where they still open; spans
+stored after the upgrade go to the new key, so a delivery whose attempts straddle the upgrade shows as two.
 
 ### 29.4 Verified and not verified
 
@@ -1731,7 +1760,7 @@ Not verified (they need a run on AWS):
 | 3.7 | 3.8 |
 |---|---|
 | an SNS message delivered straight to a Lambda function had no span, and its publish joined nothing | the Python, Node.js and Java wrappers emit `sns.deliver` before the handler and `sns.outcome` after it, per `aws:sns` record (29.1, 29.2) |
-| | Trailbeam keys these deliveries `~aws.sns~<MessageId>`, joins the publish as the message's send, and shows `processed`, `failed` or `probably_dropped` from the latest attempt (29.3) |
+| | Trailbeam keys these deliveries by subscription, `~aws.sns~<subscription ID>:<MessageId>` (else by topic ARN and function), so each function on a topic is its own message; joins the publish as the message's send, and shows `processed`, `failed` or `probably_dropped` from the latest attempt (29.3) |
 
 `trailbeam.schema_version` stays `3`: the two kinds are optional, and nothing else changes. A Trailbeam built before
 3.8 rejects both as unknown kinds, in `partial_success`, and stores the rest of the export.
