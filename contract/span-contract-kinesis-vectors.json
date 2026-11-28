@@ -1,0 +1,619 @@
+{
+ "_about": "Shared vectors for contract/span-contract-kinesis.md (schema version 4). put_record: the trailbeam put_record spans of one PutRecord or PutRecords call (K3), body capture off unless the case says so; Data is given as UTF-8 text unless data_b64 is set. outcomes: Lambda's checkpoint rule for one batch (K5): sequence numbers in batch order, what the handler returned (or threw), and per record [trailbeam.outcome, trailbeam.kinesis.retry]. lambda_records: aws:kinesis records that get spans (K4) or none. Sources: https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html, https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html, https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-batchfailurereporting.html (retrieved 2026-11-28).",
+ "put_record": {
+  "present": [
+   "trailbeam.schema_version",
+   "trailbeam.kind",
+   "trailbeam.source",
+   "messaging.system.name",
+   "messaging.operation.type",
+   "messaging.operation.name",
+   "messaging.destination.name",
+   "messaging.client.id",
+   "process.pid",
+   "trailbeam.order.scope",
+   "trailbeam.order.issued",
+   "trailbeam.order.returned",
+   "trailbeam.result"
+  ],
+  "absent": [
+   "aws.sqs.queue.url",
+   "trailbeam.receipt_handle.hmac",
+   "trailbeam.start_observed",
+   "trailbeam.body",
+   "trailbeam.kinesis.partition_key"
+  ],
+  "cases": [
+   {
+    "name": "put_record_by_name",
+    "operation": "PutRecord",
+    "request": {
+     "StreamName": "lambda-stream",
+     "Data": "{\"order\": 1}",
+     "PartitionKey": "customer-7"
+    },
+    "response": {
+     "ShardId": "shardId-000000000006",
+     "SequenceNumber": "49590338271490256608559692538361571095921575989136588898"
+    },
+    "spans": [
+     {
+      "trailbeam.schema_version": 4,
+      "trailbeam.kind": "kinesis.put_record",
+      "messaging.system.name": "aws.kinesis",
+      "messaging.operation.type": "send",
+      "messaging.operation.name": "PutRecord",
+      "messaging.destination.name": "lambda-stream",
+      "trailbeam.result": "ok",
+      "messaging.message.id": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898",
+      "trailbeam.kinesis.shard_id": "shardId-000000000006",
+      "trailbeam.kinesis.sequence_number": "49590338271490256608559692538361571095921575989136588898",
+      "messaging.message.body.size": 12,
+      "trailbeam.body.capture_status": "off"
+     }
+    ]
+   },
+   {
+    "name": "put_record_by_arn",
+    "operation": "PutRecord",
+    "request": {
+     "StreamARN": "arn:aws:kinesis:us-east-2:123456789012:stream/lambda-stream",
+     "Data": "x",
+     "PartitionKey": "k"
+    },
+    "response": {
+     "ShardId": "shardId-000000000006",
+     "SequenceNumber": "49590338271490256608559692538361571095921575989136588898"
+    },
+    "spans": [
+     {
+      "messaging.destination.name": "lambda-stream",
+      "trailbeam.kinesis.stream_arn": "arn:aws:kinesis:us-east-2:123456789012:stream/lambda-stream",
+      "trailbeam.result": "ok",
+      "messaging.message.body.size": 1
+     }
+    ]
+   },
+   {
+    "name": "put_records_partial_failure",
+    "operation": "PutRecords",
+    "request": {
+     "StreamName": "lambda-stream",
+     "Records": [
+      {
+       "Data": "a",
+       "PartitionKey": "1"
+      },
+      {
+       "Data": "bb",
+       "PartitionKey": "2"
+      },
+      {
+       "Data": "ccc",
+       "PartitionKey": "3"
+      }
+     ]
+    },
+    "response": {
+     "FailedRecordCount": 2,
+     "Records": [
+      {
+       "SequenceNumber": "49590338271490256608559692538361571095921575989136588898",
+       "ShardId": "shardId-000000000000"
+      },
+      {
+       "ErrorCode": "ProvisionedThroughputExceededException",
+       "ErrorMessage": "Rate exceeded for shard shardId-000000000001 in stream lambda-stream under account 111111111111."
+      },
+      {
+       "ErrorCode": "InternalFailure",
+       "ErrorMessage": "Internal service failure."
+      }
+     ]
+    },
+    "spans": [
+     {
+      "messaging.operation.name": "PutRecords",
+      "trailbeam.kinesis.entry_index": 0,
+      "trailbeam.result": "ok",
+      "messaging.message.id": "shardId-000000000000:49590338271490256608559692538361571095921575989136588898",
+      "messaging.message.body.size": 1
+     },
+     {
+      "trailbeam.kinesis.entry_index": 1,
+      "trailbeam.result": "failed",
+      "trailbeam.error_code": "ProvisionedThroughputExceededException",
+      "messaging.message.id": null,
+      "trailbeam.kinesis.shard_id": null,
+      "messaging.message.body.size": 2
+     },
+     {
+      "trailbeam.kinesis.entry_index": 2,
+      "trailbeam.result": "failed",
+      "trailbeam.error_code": "InternalFailure",
+      "messaging.message.id": null,
+      "messaging.message.body.size": 3
+     }
+    ]
+   },
+   {
+    "name": "whole_call_failed",
+    "operation": "PutRecords",
+    "error": "ResourceNotFoundException",
+    "request": {
+     "StreamName": "lambda-stream",
+     "Records": [
+      {
+       "Data": "a",
+       "PartitionKey": "1"
+      },
+      {
+       "Data": "b",
+       "PartitionKey": "2"
+      }
+     ]
+    },
+    "spans": [
+     {
+      "trailbeam.result": "failed",
+      "trailbeam.error_code": "ResourceNotFoundException",
+      "trailbeam.kinesis.entry_index": 0,
+      "messaging.message.id": null
+     },
+     {
+      "trailbeam.result": "failed",
+      "trailbeam.error_code": "ResourceNotFoundException",
+      "trailbeam.kinesis.entry_index": 1,
+      "messaging.message.id": null
+     }
+    ]
+   },
+   {
+    "name": "capture_on",
+    "operation": "PutRecord",
+    "capture": {
+     "body_queues": [
+      "lambda-stream"
+     ]
+    },
+    "request": {
+     "StreamName": "lambda-stream",
+     "Data": "{\"order\": 1, \"password\": \"hunter2\"}",
+     "PartitionKey": "customer-7"
+    },
+    "response": {
+     "ShardId": "shardId-000000000006",
+     "SequenceNumber": "49590338271490256608559692538361571095921575989136588898"
+    },
+    "absent_too": [],
+    "spans": [
+     {
+      "trailbeam.body.capture_status": "captured",
+      "trailbeam.body": "{\"order\": 1, \"password\": \"[REDACTED]\"}",
+      "trailbeam.body.format": "json",
+      "trailbeam.body.redacted_count": 1,
+      "trailbeam.kinesis.partition_key": "customer-7"
+     }
+    ]
+   },
+   {
+    "name": "capture_on_binary_data",
+    "operation": "PutRecord",
+    "capture": {
+     "body_queues": [
+      "lambda-stream"
+     ]
+    },
+    "request": {
+     "StreamName": "lambda-stream",
+     "data_b64": "//79AA==",
+     "PartitionKey": "k"
+    },
+    "response": {
+     "ShardId": "shardId-000000000006",
+     "SequenceNumber": "49590338271490256608559692538361571095921575989136588898"
+    },
+    "spans": [
+     {
+      "trailbeam.body.capture_status": "not_text",
+      "messaging.message.body.size": 4,
+      "trailbeam.body": null
+     }
+    ]
+   },
+   {
+    "name": "no_stream_no_span",
+    "operation": "PutRecord",
+    "request": {
+     "Data": "x",
+     "PartitionKey": "k"
+    },
+    "response": {
+     "ShardId": "shardId-000000000006",
+     "SequenceNumber": "49590338271490256608559692538361571095921575989136588898"
+    },
+    "spans": []
+   },
+   {
+    "name": "response_without_sequence_number",
+    "operation": "PutRecord",
+    "request": {
+     "StreamName": "lambda-stream",
+     "Data": "x",
+     "PartitionKey": "k"
+    },
+    "response": {
+     "ShardId": "shardId-000000000006"
+    },
+    "spans": [
+     {
+      "trailbeam.result": "failed",
+      "trailbeam.error_code": "NoSequenceNumber",
+      "messaging.message.id": null
+     }
+    ]
+   }
+  ]
+ },
+ "outcomes": [
+  {
+   "name": "returned_nothing",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618",
+    "49590338271490256608559692540925702759324208523137515619"
+   ],
+   "result": null,
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "success",
+     "none"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "success",
+     "none"
+    ],
+    "49590338271490256608559692540925702759324208523137515619": [
+     "success",
+     "none"
+    ]
+   }
+  },
+  {
+   "name": "empty_list",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "result": {
+    "batchItemFailures": []
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "success",
+     "none"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "success",
+     "none"
+    ]
+   }
+  },
+  {
+   "name": "null_list",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "result": {
+    "batchItemFailures": null
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "success",
+     "none"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "success",
+     "none"
+    ]
+   }
+  },
+  {
+   "name": "middle_record_failed",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618",
+    "49590338271490256608559692540925702759324208523137515619"
+   ],
+   "result": {
+    "batchItemFailures": [
+     {
+      "itemIdentifier": "49590338271490256608559692540925702759324208523137515618"
+     }
+    ]
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "success",
+     "none"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "failed_reported",
+     "from_this_record"
+    ],
+    "49590338271490256608559692540925702759324208523137515619": [
+     "success",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "lowest_listed_is_the_checkpoint",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618",
+    "49590338271490256608559692540925702759324208523137515619"
+   ],
+   "result": {
+    "batchItemFailures": [
+     {
+      "itemIdentifier": "49590338271490256608559692540925702759324208523137515619"
+     },
+     {
+      "itemIdentifier": "49590338271490256608559692540925702759324208523137515618"
+     }
+    ]
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "success",
+     "none"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "failed_reported",
+     "from_this_record"
+    ],
+    "49590338271490256608559692540925702759324208523137515619": [
+     "failed_reported",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "compared_as_numbers",
+   "batch": [
+    "9",
+    "10",
+    "11"
+   ],
+   "result": {
+    "batchItemFailures": [
+     {
+      "itemIdentifier": "10"
+     }
+    ]
+   },
+   "want": {
+    "9": [
+     "success",
+     "none"
+    ],
+    "10": [
+     "failed_reported",
+     "from_this_record"
+    ],
+    "11": [
+     "success",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "thrown",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "thrown": true,
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "failed_exception",
+     "from_this_record"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "failed_exception",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "empty_identifier",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "result": {
+    "batchItemFailures": [
+     {
+      "itemIdentifier": ""
+     }
+    ]
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "failed_invalid_response",
+     "from_this_record"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "failed_invalid_response",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "null_identifier",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "result": {
+    "batchItemFailures": [
+     {
+      "itemIdentifier": null
+     }
+    ]
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "failed_invalid_response",
+     "from_this_record"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "failed_invalid_response",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "bad_key_name",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "result": {
+    "batchItemFailures": [
+     {
+      "ItemIdentifier": "49590338271490256608559692540925702759324208523137515618"
+     }
+    ]
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "failed_invalid_response",
+     "from_this_record"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "failed_invalid_response",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "identifier_not_in_batch",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "result": {
+    "batchItemFailures": [
+     {
+      "itemIdentifier": "49590338271490256608559692540925702759324208523137515619"
+     }
+    ]
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "failed_invalid_response",
+     "from_this_record"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "failed_invalid_response",
+     "after_earlier_failure"
+    ]
+   }
+  },
+  {
+   "name": "reporting_off_ignores_the_response",
+   "batch": [
+    "49590338271490256608559692538361571095921575989136588898",
+    "49590338271490256608559692540925702759324208523137515618"
+   ],
+   "report_batch_item_failures": false,
+   "result": {
+    "batchItemFailures": [
+     {
+      "itemIdentifier": "49590338271490256608559692538361571095921575989136588898"
+     }
+    ]
+   },
+   "want": {
+    "49590338271490256608559692538361571095921575989136588898": [
+     "success",
+     "none"
+    ],
+    "49590338271490256608559692540925702759324208523137515618": [
+     "success",
+     "none"
+    ]
+   }
+  }
+ ],
+ "lambda_records": [
+  {
+   "name": "documented_record",
+   "record": {
+    "kinesis": {
+     "kinesisSchemaVersion": "1.0",
+     "partitionKey": "1",
+     "sequenceNumber": "49590338271490256608559692538361571095921575989136588898",
+     "data": "SGVsbG8sIHRoaXMgaXMgYSB0ZXN0Lg==",
+     "approximateArrivalTimestamp": 1545084650.987
+    },
+    "eventSource": "aws:kinesis",
+    "eventVersion": "1.0",
+    "eventID": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898",
+    "eventName": "aws:kinesis:record",
+    "invokeIdentityArn": "arn:aws:iam::123456789012:role/lambda-role",
+    "awsRegion": "us-east-2",
+    "eventSourceARN": "arn:aws:kinesis:us-east-2:123456789012:stream/lambda-stream"
+   },
+   "want": {
+    "messaging.destination.name": "lambda-stream",
+    "messaging.message.id": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898",
+    "trailbeam.kinesis.shard_id": "shardId-000000000006",
+    "trailbeam.kinesis.sequence_number": "49590338271490256608559692538361571095921575989136588898",
+    "trailbeam.kinesis.stream_arn": "arn:aws:kinesis:us-east-2:123456789012:stream/lambda-stream",
+    "trailbeam.kinesis.arrival_timestamp_ms": 1545084650987,
+    "messaging.message.body.size": 22,
+    "trailbeam.body.capture_status": "off"
+   }
+  },
+  {
+   "name": "event_id_names_another_sequence_number",
+   "record": {
+    "kinesis": {
+     "sequenceNumber": "49590338271490256608559692538361571095921575989136588898",
+     "data": ""
+    },
+    "eventSource": "aws:kinesis",
+    "eventID": "shardId-000000000006:49590338271490256608559692540925702759324208523137515618",
+    "eventSourceARN": "arn:aws:kinesis:us-east-2:123456789012:stream/lambda-stream"
+   },
+   "want": null
+  },
+  {
+   "name": "no_stream_arn",
+   "record": {
+    "kinesis": {
+     "sequenceNumber": "49590338271490256608559692538361571095921575989136588898",
+     "data": ""
+    },
+    "eventSource": "aws:kinesis",
+    "eventID": "shardId-000000000006:49590338271490256608559692538361571095921575989136588898"
+   },
+   "want": null
+  },
+  {
+   "name": "dynamodb_stream_record",
+   "record": {
+    "eventSource": "aws:dynamodb",
+    "eventID": "1",
+    "dynamodb": {
+     "SequenceNumber": "111"
+    }
+   },
+   "want": null
+  }
+ ]
+}

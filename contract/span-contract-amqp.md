@@ -50,6 +50,7 @@ broker would use `amqp.*` with its own system name) [estimate: no second AMQP br
 | `sqs` | `aws.sqs` | `sqs.send`, `sqs.receive`, `sqs.settle`, `sqs.outcome`, `sqs.purge` | `span-contract.md` |
 | `sns` | `aws.sns` | `sns.publish` | `span-contract.md` section 20 (3.4) |
 | `amqp` | `rabbitmq` | `amqp.publish`, `amqp.return`, `amqp.deliver`, `amqp.ack`, `amqp.nack`, `amqp.reject`, `amqp.cancel`, `amqp.channel_closed` | this file |
+| `kinesis` | `aws.kinesis` | `kinesis.put_record`, `kinesis.receive`, `kinesis.outcome` | [`span-contract-kinesis.md`](span-contract-kinesis.md) (revision 4.2) |
 
 Each kind maps to one **step** of a message's life. The step is what Trailbeam's store and timeline work
 with; the kind says which broker operation reported it. This table is the contract between the kinds

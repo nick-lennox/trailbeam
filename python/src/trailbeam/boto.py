@@ -1,6 +1,7 @@
 """Trailbeam hooks for boto3 / botocore SQS clients (contract sections 4.1 to 4.3, and 18 for PurgeQueue),
-for SNS Publish / PublishBatch (section 21), for EventBridge PutEvents (section 25), and for the S3 uploads that raise
-an ObjectCreated notification (section 27, _s3.py).
+for SNS Publish / PublishBatch (section 21), for EventBridge PutEvents (section 25), for the S3 uploads that raise
+an ObjectCreated notification (section 27, _s3.py), and for Kinesis Data Streams PutRecord / PutRecords
+(span-contract-kinesis.md, _kinesis.py).
 
 The hooks ride on ``opentelemetry-instrumentation-botocore``: each Trailbeam span is a child of the stock
 span for the same API call. Usage::
@@ -31,6 +32,7 @@ from ._contract import (
     SPAN_PUBLISH,
     SPAN_PUT_EVENT,
     SPAN_PURGE,
+    SPAN_PUT_RECORD,
     SPAN_RECEIVE,
     SPAN_S3_UPLOAD,
     SPAN_SEND,
@@ -39,7 +41,7 @@ from ._contract import (
     queue_name_from_url,
     resolve_hasher,
 )
-from . import _capture, _order, _s3
+from . import _capture, _kinesis, _order, _s3
 from ._emitter import Emitter, make_provider
 from ._handles import HandleMap
 
@@ -116,6 +118,7 @@ _TRACKED_OPS = {
     "sns": frozenset({"Publish", "PublishBatch"}),  # 3.4, section 21
     "events": frozenset({"PutEvents"}),  # 3.6, section 25
     _s3.SERVICE: _s3.UPLOAD_OPS,  # 3.7, section 27
+    "kinesis": frozenset(_kinesis.PUT_OPERATIONS),  # span-contract-kinesis.md K3
 }
 
 
@@ -182,6 +185,8 @@ class SqsHooks:
                 self._on_put_events(span, params, result, sys.exc_info()[1], t)
             elif service == _s3.SERVICE:
                 self._on_s3_upload(span, operation, params, result, sys.exc_info()[1], t)
+            elif service == "kinesis":
+                self._on_put_records(span, operation, params, result, sys.exc_info()[1], t)
             elif operation in ("SendMessage", "SendMessageBatch"):
                 self._on_send(span, operation, params, result, t)
             else:
@@ -330,6 +335,16 @@ class SqsHooks:
         attrs = _s3.upload_attrs(self.capture, operation, params, result, _plain_code(error) if error else None)
         if attrs is not None:
             self.emitter.emit(SPAN_S3_UPLOAD, operation, attrs.pop("messaging.destination.name"), "", attrs,
+                              parent=span, start_ns=t[0], end_ns=t[1], order=t[2])
+
+    # -- Kinesis Data Streams (span-contract-kinesis.md) -------------------------------------
+
+    def _on_put_records(self, span, operation: str, params: dict, result: Optional[dict], exc, t: tuple) -> None:
+        """K3: one trailbeam put_record per entry of a PutRecord or PutRecords call, accepted or failed."""
+        error = _call_error(result, exc)
+        for attrs in _kinesis.put_record_attrs(self.capture, operation, params, result,
+                                               _plain_code(error) if error else None):
+            self.emitter.emit(SPAN_PUT_RECORD, operation, attrs.pop("messaging.destination.name"), "", attrs,
                               parent=span, start_ns=t[0], end_ns=t[1], order=t[2])
 
     def _sent(self, queue_name: str, request: dict, response: dict) -> dict:

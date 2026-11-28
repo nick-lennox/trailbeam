@@ -8,7 +8,9 @@ as one text by ``message_key``, and read back by ``split``:
 - **SQS** (and every span before 4.0): the message ID as SQS gave it, unchanged. A store's existing rows are
   keyed this way already, so no row, summary or URL of an SQS message changes, and no migration rewrites them.
 - **Any other system**: ``~<system>~<message ID>``, such as ``~rabbitmq~order-17``, or (contract revision 3.8,
-  section 29) ``~aws.sns~<MessageId>`` for an SNS message delivered straight to a Lambda function.
+  section 29) ``~aws.sns~<MessageId>`` for an SNS message delivered straight to a Lambda function, or
+  ``~aws.kinesis~<stream>:<shardId>:<sequenceNumber>`` for a Kinesis Data Streams record
+  (contract/span-contract-kinesis.md K7).
 
 The two can't meet: an SQS key never starts with ``~``. SQS's message IDs are UUIDs and never do; if a span
 names one that does anyway (an emulator, a hand-made span), its key is ``~aws.sqs~<ID>``, which ``split`` reads
@@ -26,12 +28,13 @@ from typing import Optional
 
 SQS = "aws.sqs"
 SNS = "aws.sns"
+KINESIS = "aws.kinesis"
 RABBITMQ = "rabbitmq"
 
 MARK = "~"
 # The systems whose keys are written with their name. Only the name of a system Trailbeam reads goes in a key, so
 # ``split`` knows every one.
-NAMED = (RABBITMQ, SQS, SNS)
+NAMED = (RABBITMQ, SQS, SNS, KINESIS)
 
 
 def message_key(system: str, message_id: Optional[str]) -> Optional[str]:

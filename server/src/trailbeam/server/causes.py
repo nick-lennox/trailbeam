@@ -36,7 +36,7 @@ from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional
 from urllib.parse import unquote, urlsplit
 
-from . import purge, queues, sns, summary, timeline
+from . import kinesis, purge, queues, sns, summary, timeline
 from .systems import RABBITMQ
 
 KEY_VERSION = "v1"
@@ -570,7 +570,7 @@ def read_unfinished(db, now_ns: int, lambda_timeout_s: int, mrc: Optional[dict],
         if not rows or r.message_id not in sums:
             continue
         t = timeline.build(rows, now_ns, lambda_timeout_s, mrc, purges)
-        if t["state"] in ("purged", "deleted", "deleted_inferred", *sns.STATES):
+        if t["state"] in ("purged", "deleted", "deleted_inferred", *sns.STATES, *kinesis.STATES):
             continue  # the stuck query leaves these out already; a span stored since can add one
         url = next((x["queue_url"] for x in rows if x["queue"] == t["source_queue"] and x["queue_url"]), None)
         x = cause_of(t, now_ms, queue_url=url, tenant=summary.message_tenant(rows), seq_of=span_seqs(rows).get)

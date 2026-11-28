@@ -27,6 +27,7 @@ SPAN_PURGE = "trailbeam purge"  # revision 3.3, section 18
 SPAN_PUBLISH = "trailbeam publish"  # revision 3.4, section 21: an SNS Publish
 SPAN_PUT_EVENT = "trailbeam put_event"  # revision 3.6, section 25: one entry of an EventBridge PutEvents
 SPAN_S3_UPLOAD = "trailbeam s3_upload"  # revision 3.7, section 27: an S3 PutObject, CompleteMultipartUpload or CopyObject
+SPAN_PUT_RECORD = "trailbeam put_record"  # span-contract-kinesis.md K3: one entry of a Kinesis PutRecord(s)
 
 # (trailbeam.kind, messaging.operation.type) per span name.
 KINDS = {
@@ -39,6 +40,7 @@ KINDS = {
     SPAN_PUBLISH: ("sns.publish", "send"),
     SPAN_PUT_EVENT: ("eventbridge.put_event", "send"),
     SPAN_S3_UPLOAD: ("s3.upload", "send"),
+    SPAN_PUT_RECORD: ("kinesis.put_record", "send"),
 }
 
 # Revision 3.8, section 29: an SNS delivery to a Lambda function. Its spans are a trailbeam receive and a trailbeam
@@ -47,8 +49,16 @@ KIND_SNS_DELIVER = "sns.deliver"
 KIND_SNS_OUTCOME = "sns.outcome"
 SYSTEM_SNS = "aws.sns"
 
+# contract/span-contract-kinesis.md: Kinesis Data Streams, schema version 4. A record's delivery to a Lambda function
+# is a trailbeam receive and a trailbeam outcome with these kinds.
+SYSTEM_KINESIS = "aws.kinesis"
+KINESIS_SCHEMA_VERSION = 4
+KIND_KINESIS_RECEIVE = "kinesis.receive"
+KIND_KINESIS_OUTCOME = "kinesis.outcome"
+
 # messaging.system.name per span name; aws.sqs for every span not listed.
-SYSTEMS = {SPAN_PUBLISH: "aws.sns", SPAN_PUT_EVENT: "aws.eventbridge", SPAN_S3_UPLOAD: "aws.s3"}
+SYSTEMS = {SPAN_PUBLISH: "aws.sns", SPAN_PUT_EVENT: "aws.eventbridge", SPAN_S3_UPLOAD: "aws.s3",
+           SPAN_PUT_RECORD: SYSTEM_KINESIS}
 
 OUTCOME_SUCCESS = "success"
 OUTCOME_FAILED_REPORTED = "failed_reported"

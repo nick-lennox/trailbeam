@@ -15,7 +15,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import NamedTuple, Optional
 
-from . import bodies, eventbridge, purge, queues, rabbitmq, rollup, s3, sns, summary, timeline
+from . import bodies, eventbridge, kinesis, purge, queues, rabbitmq, rollup, s3, sns, summary, timeline
 from .store import Store
 from .summary import message_tenant, span_tenant  # noqa: F401  (part of this module's interface)
 
@@ -33,6 +33,8 @@ def message(db: Store, message_id: str, now_ns: int, lambda_timeout_s: int,
         times = [r["time_ns"] for r in rows]
         cancels = db.consumer_cancels({r["queue"] for r in rows if r["kind"] == "receive"}, min(times), max(times))
         return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, cancels=cancels)
+    if kinesis.is_record(rows[0]["mid"]):  # span-contract-kinesis.md K7: on no queue, so no purge applies
+        return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, ())
     if sns.is_delivery(rows[0]["mid"]):  # contract section 29: on no queue, so no purge applies; its publish
         return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, (), sns_publishes(db, rows))
     purges = purge.read(db, {r["queue"] for r in rows},

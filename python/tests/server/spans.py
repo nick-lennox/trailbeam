@@ -283,6 +283,60 @@ class Consumer:
         return self._s("trailbeam outcome", t, a, order=order)
 
 
+KINESIS_STREAM = "orders-stream"
+KINESIS_SHARD = "shardId-000000000000"
+
+
+def kinesis_arn(stream=KINESIS_STREAM, account="111122223333"):
+    return f"arn:aws:kinesis:us-east-1:{account}:stream/{stream}"
+
+
+def _kinesis(c: "Consumer", kind, op_type, op, seq, shard, stream) -> dict:
+    """The attributes every kinesis.* span carries (contract/span-contract-kinesis.md K2)."""
+    return {"trailbeam.schema_version": 4, "trailbeam.kind": kind, "trailbeam.source": c.source,
+            "messaging.system.name": "aws.kinesis", "messaging.operation.type": op_type,
+            "messaging.operation.name": op, "messaging.destination.name": stream,
+            "messaging.client.id": c.client_id, "process.pid": 4242, "thread.name": "MainThread",
+            **({} if seq is None else {"messaging.message.id": f"{shard}:{seq}", "trailbeam.kinesis.shard_id": shard,
+                                       "trailbeam.kinesis.sequence_number": seq})}
+
+
+def kinesis_put(c: "Consumer", t, seq, shard=KINESIS_SHARD, stream=KINESIS_STREAM, error=None, start=None,
+                order=None, index=None) -> S:
+    """A trailbeam put_record (K3): ok with the shard and sequence number, or failed with ``error`` and no key."""
+    a = _kinesis(c, "kinesis.put_record", "send", "PutRecord" if index is None else "PutRecords",
+                 None if error else seq, shard, stream)
+    a["trailbeam.result"] = "failed" if error else "ok"
+    if error:
+        a["trailbeam.error_code"] = error
+    if index is not None:
+        a["trailbeam.kinesis.entry_index"] = index
+    return c._s("trailbeam put_record", t, a, start=start, order=order)
+
+
+def kinesis_receive(c: "Consumer", t, seq, invocation, shard=KINESIS_SHARD, stream=KINESIS_STREAM,
+                    arrival_ms=None, order=None) -> S:
+    """A kinesis.receive (K4) from the Lambda wrapper."""
+    a = _kinesis(c, "kinesis.receive", "receive", "LambdaEvent", seq, shard, stream)
+    a.update({"trailbeam.source": "lambda", "trailbeam.start_observed": False, "faas.name": "orders-fn",
+              "faas.invocation_id": invocation, "trailbeam.kinesis.stream_arn": kinesis_arn(stream)})
+    if arrival_ms is not None:
+        a["trailbeam.kinesis.arrival_timestamp_ms"] = arrival_ms
+    return c._s("trailbeam receive", t, a, order=order)
+
+
+def kinesis_outcome(c: "Consumer", t, seq, outcome, retry, invocation, shard=KINESIS_SHARD, stream=KINESIS_STREAM,
+                    error_type=None, order=None) -> S:
+    """A kinesis.outcome (K5)."""
+    a = _kinesis(c, "kinesis.outcome", "process", "LambdaEvent", seq, shard, stream)
+    a.update({"trailbeam.source": "lambda", "faas.name": "orders-fn", "faas.invocation_id": invocation,
+              "trailbeam.kinesis.stream_arn": kinesis_arn(stream), "trailbeam.outcome": outcome,
+              "trailbeam.kinesis.retry": retry})
+    if error_type:
+        a["trailbeam.error_type"] = error_type
+    return c._s("trailbeam outcome", t, a, order=order)
+
+
 def _value(v) -> AnyValue:
     if isinstance(v, bool):
         return AnyValue(bool_value=v)
