@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { dashboardMeasures, makeStarter, type Dashboard, type DashboardDef, type EventData } from "../src/dashboards/index.ts";
 import { DashboardsEnvProvider, DashboardsPage, DashboardView, type DashboardActions, type DashboardsEnv, type Refused, type ServerAlerts } from "../src/dashboards/views.ts";
 import { DAY, preset, queryLanguage, rangeFromParams, type TimeRange } from "../src/model/index.ts";
-import { ApiError, getHealth, getJSON, messageHref, sendJSON } from "./chrome.tsx";
+import { ApiError, getHealth, getJSON, getMe, messageHref, sendJSON, type Me } from "./chrome.tsx";
 import { ShellFrame, shellQueueHref } from "./frame.tsx";
 import { qs } from "./lists.tsx";
 
@@ -109,6 +109,15 @@ const GONE = "This dashboard no longer exists.";
 export const problem = (e: unknown) =>
   e instanceof ApiError && e.status === 404 ? (e.message.includes(GONE) ? GONE : OFF) : e instanceof Error ? e.message : String(e);
 
+/**
+  A read of /api/dashboards, made only once /api/me does not say dashboards are off: while they are, the routes would
+  only answer a 404, a console error in the browser (QV-801, as QV-766 for the sidebar). Off, it fails as that 404
+  would, so problem() says the same sentence; a server that doesn't say (before 0.5, or /api/me unread) is asked.
+*/
+export function whenOn<T>(read: () => Promise<T>, me: Promise<Me | null> = getMe()): Promise<T> {
+  return me.then((m) => (m?.features && !m.features.dashboards ? Promise.reject(new ApiError(404, OFF)) : read()));
+}
+
 const EMPTY: EventData = { live: true, events: [], now: Date.now(), queues: [], capped: false };
 
 type State<T> = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ok"; value: T };
@@ -141,7 +150,7 @@ function ListPage() {
     // whether this server reads AWS decides which starters it offers; unknown, they are the hosted app's
     getHealth(5000).then((h) => setAws(!!h.config?.aws?.on), () => setAws(undefined));
     const now = Date.now();
-    getJSON<{ dashboards: ApiDashboard[] }>("/api/dashboards")
+    whenOn(() => getJSON<{ dashboards: ApiDashboard[] }>("/api/dashboards"))
       .then(async ({ dashboards }) => {
         // each dashboard's alerts over its own time; one that can't be read has none to show
         const answers = await Promise.all(dashboards.map((d) =>
@@ -179,7 +188,7 @@ function OnePage({ id }: { id: string }) {
   }, []);
 
   useEffect(() => {
-    getJSON<{ dashboard: ApiDashboard }>(D(id))
+    whenOn(() => getJSON<{ dashboard: ApiDashboard }>(D(id)))
       .then(({ dashboard }) => { document.title = `${dashboard.name}, Trailbeam`; setState({ kind: "ok", value: dashboard }); load(dashboard); })
       .catch((e) => setState({ kind: "error", message: problem(e) }));
   }, [id, load]);
