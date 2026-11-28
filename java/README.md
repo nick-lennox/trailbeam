@@ -39,8 +39,15 @@ Requires Java 11 or later and AWS SDK for Java v2 2.17 or later. CI runs the kit
 | `DeleteMessage`, `DeleteMessageBatch` | one `trailbeam delete` per receipt handle, with its result and error code |
 | `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch` | one `trailbeam change_visibility` per receipt handle |
 | `PurgeQueue` | one `trailbeam purge` |
+| Kinesis `PutRecord`, `PutRecords` | one `trailbeam put_record` per entry ([`span-contract-kinesis.md`](../contract/span-contract-kinesis.md) K3): an accepted entry with its shard ID and sequence number, a failed one with Kinesis's error code and no key |
 
-The jar hooks only SQS clients: SNS publishes, EventBridge `PutEvents` and S3 uploads are not recorded. Its
+The Kinesis hook is a second interceptor, `TrailbeamKinesisExecutionInterceptor`, loaded from the same classpath file.
+It reads requests through the SDK's generic fields, so it needs no `kinesis` module on the classpath and acts only on
+Kinesis clients. The record's data size is always recorded; the data itself and the partition key only for streams
+named in `TRAILBEAM_CAPTURE_BODY_QUEUES`, redacted as bodies are, and data that is not UTF-8 text gets
+`trailbeam.body.capture_status: not_text`. The request is never changed.
+
+Besides SQS and Kinesis, the jar hooks nothing: SNS publishes, EventBridge `PutEvents` and S3 uploads are not recorded. Its
 receives read no SNS, EventBridge or S3 fields from the body, so the timeline of a message that came through one of
 them starts at its first receive, with no step for where it came from (contract sections 21, 23, 25 and 27; the
 Python and Node.js packages do). With body capture on, a captured SNS or EventBridge body is only labelled
@@ -157,6 +164,20 @@ them to a recorded publish, so publish, each attempt and its outcome are one mes
 failed the attempts Lambda makes by default. Error text is turned on by the topic's name in
 `TRAILBEAM_CAPTURE_ERROR_QUEUES`. The message body is not read. The jar records no publish itself: the interceptor
 covers SQS calls only, so the publish is on the timeline when the publisher runs the Python or Node.js package.
+
+**A function reading a Kinesis data stream** ([`span-contract-kinesis.md`](../contract/span-contract-kinesis.md) K4,
+K5) has its own wrapper too. Set the function's handler to
+`app.trailbeam.sqs.TrailbeamKinesisLambdaWrapper::handleRequest` and `TRAILBEAM_LAMBDA_HANDLER` to your
+`RequestHandler<KinesisEvent, ...>` (or a public method taking `(KinesisEvent, Context)` or `(KinesisEvent)`), or
+extend `TrailbeamKinesisHandler` and put your code in `handleKinesisEvent(KinesisEvent, Context)`. For each
+`aws:kinesis` record it emits a `kinesis.receive` before your handler, with the stream, shard and sequence number, and
+a `kinesis.outcome` after it. The outcome also says whether Lambda delivers the record again
+(`trailbeam.kinesis.retry`): Lambda resumes the shard at the lowest sequence number in `batchItemFailures`, or at the
+batch's first record when the handler throws. Return a `StreamsEventResponse` (or a `Map` of that shape, or nothing);
+set `TRAILBEAM_LAMBDA_REPORT_BATCH_ITEM_FAILURES=false` (or override `reportBatchItemFailures()` in the base class)
+when the mapping does not report batch item failures. Trailbeam flags a record that keeps failing there as
+`blocking_shard`, since Lambda holds back the rest of its shard behind it. The data is captured only for streams in
+`TRAILBEAM_CAPTURE_BODY_QUEUES`; error text is turned on by the stream's name in `TRAILBEAM_CAPTURE_ERROR_QUEUES`.
 
 **SnapStart.** One snapshot becomes many execution environments, so after a restore the jar starts a new
 call-order scope and a new `service.instance.id`, and before the snapshot it flushes. It does this through the

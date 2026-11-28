@@ -469,3 +469,77 @@ def test_call_order_is_checked_per_execution_environment():
     text = broken(run, m)
     assert "2 different trailbeam.order.scope values in one execution environment" in text
     assert "call order: invocation 6 ended at tick" in text
+
+
+JAVA_KINESIS_FIXTURE = "java-lambda-kinesis-alone"  # Java: step 7 on a third function (--kinesis-handler)
+
+
+def test_the_recorded_java_kinesis_run_passes():
+    settings, header, calls, spans = load(JAVA_KINESIS_FIXTURE)
+    report = run_check(settings, header, calls, spans)
+    assert report.ok, checker.render(report)
+    assert report.expected == report.matched == report.spans == 28
+    kin = [c for c in calls if c["op"] == checker.KINESIS_OP]
+    assert [c["case"] for c in kin] == ["kinesis-report", "kinesis-throw"]
+    assert len({c["handler"]["log_stream"] for c in calls}) == 3  # SQS, SNS and Kinesis: three functions
+
+
+def test_kinesis_checkpoint_is_worked_out_from_the_response():
+    """span-contract-kinesis.md K5, as the checker reads it from the truth alone."""
+    c = {"records": [{"sequence_number": s} for s in ("9", "10", "11")],
+         "response": {"batchItemFailures": [{"itemIdentifier": "11"}, {"itemIdentifier": "10"}]}}
+    assert checker.kinesis_checkpoint(c) == {"9": ("success", "none"), "10": ("failed_reported", "from_this_record"),
+                                             "11": ("failed_reported", "after_earlier_failure")}
+    assert checker.kinesis_checkpoint({**c, "response": None, "function_error": {"type": "E"}})["9"] == (
+        "failed_exception", "from_this_record")
+    assert checker.kinesis_checkpoint({**c, "response": {"batchItemFailures": [{"itemIdentifier": "12"}]}})["10"] == (
+        "failed_invalid_response", "after_earlier_failure")
+    assert set(checker.kinesis_checkpoint({**c, "response": {"batchItemFailures": []}}).values()) == {("success", "none")}
+
+
+def kinesis_spans(spans, calls, op):
+    ids = {c["request_id"] for c in calls if c["op"] == checker.KINESIS_OP}
+    return [s for s in ours(spans, op) if s.get("faas.invocation_id") in ids]
+
+
+def test_a_wrong_retry_on_a_kinesis_outcome_fails():
+    run = load(JAVA_KINESIS_FIXTURE)
+
+    def m(spans, calls):
+        o = next(s for s in kinesis_spans(spans, calls, "outcome") if s.get("trailbeam.kinesis.retry") == "after_earlier_failure")
+        put(o, "trailbeam.kinesis.retry", "string", "none")
+
+    text = broken(run, m)
+    assert "trailbeam.kinesis.retry: expected after_earlier_failure, got none  [contract K5]" in text
+    assert "stream kit-fixture-java-lambda-kinesis-alone-stream" in text
+
+
+def test_a_kinesis_receive_must_carry_its_key_and_schema_version_4():
+    run = load(JAVA_KINESIS_FIXTURE)
+
+    def m(spans, calls):
+        r = kinesis_spans(spans, calls, "receive")[0]
+        put(r, "trailbeam.schema_version", "int", 3)
+        del r.attributes["trailbeam.kinesis.shard_id"]
+
+    text = broken(run, m)
+    assert "trailbeam.schema_version: expected 4, got 3" in text
+    assert "trailbeam.kinesis.shard_id: missing" in text
+
+
+def test_kinesis_data_must_not_leave_the_process_without_capture():
+    run = load(JAVA_KINESIS_FIXTURE)
+
+    def m(spans, calls):
+        put(kinesis_spans(spans, calls, "receive")[0], "trailbeam.kinesis.partition_key", "string", "pk-0")
+
+    assert "trailbeam.kinesis.partition_key: must not be set here" in broken(run, m)
+
+
+def test_a_kinesis_run_needs_both_kinesis_cases():
+    run = load(JAVA_KINESIS_FIXTURE)
+
+    def m(spans, calls):
+        calls[:] = [c for c in calls if c.get("case") != "kinesis-throw"]
+
+    assert "a Kinesis batch whose handler threw" in broken(run, m)

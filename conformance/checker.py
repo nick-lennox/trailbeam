@@ -43,6 +43,8 @@ OPERATIONS = {
 }
 LAMBDA_OP = "LambdaInvoke"  # one invocation of a Lambda function by the kit's event source mapping
 SNS_OP = "SnsInvoke"  # contract 3.8: SNS invoking the function with one aws:sns record (SCENARIO-LAMBDA.md, step 6)
+KINESIS_OP = "KinesisInvoke"  # span-contract-kinesis.md: a Kinesis event source mapping's batch (SCENARIO-LAMBDA.md, step 7)
+KINESIS_SCHEMA_VERSION = 4  # span-contract-kinesis.md K1
 SETTLE_OPS = {"DeleteMessage", "DeleteMessageBatch", "ChangeMessageVisibility", "ChangeMessageVisibilityBatch"}
 
 # Every trailbeam.* attribute the contract defines. Anything else in the namespace is reported, so a
@@ -63,6 +65,10 @@ KNOWN_TRAILBEAM_ATTRIBUTES = {
     # 3.4 (section 21.3) and 3.8 (section 29.1): the SNS attributes of a receive and of an SNS delivery
     "trailbeam.sns.message_id", "trailbeam.sns.topic_arn", "trailbeam.sns.timestamp_ms", "trailbeam.sns.publish_id",
     "trailbeam.sns.subscription_arn",
+    # span-contract-kinesis.md K2 to K6
+    "trailbeam.kinesis.stream_arn", "trailbeam.kinesis.shard_id", "trailbeam.kinesis.sequence_number",
+    "trailbeam.kinesis.arrival_timestamp_ms", "trailbeam.kinesis.retry", "trailbeam.kinesis.partition_key",
+    "trailbeam.kinesis.entry_index",
 }
 
 # Section 4.2: system attributes the client hooks must ask for. ElasticMQ returns these three on every
@@ -167,7 +173,7 @@ def read_truth(lines: Iterable[str]) -> tuple[dict, list[dict]]:
     header, calls = rows[0], rows[1:]
     for i, c in enumerate(calls, 1):
         c.setdefault("call", i)
-        if c.get("op") not in OPERATIONS and c.get("op") not in (LAMBDA_OP, SNS_OP):
+        if c.get("op") not in OPERATIONS and c.get("op") not in (LAMBDA_OP, SNS_OP, KINESIS_OP):
             raise ValueError(f"ground truth call {i}: unknown op {c.get('op')!r}")
     return header, calls
 
@@ -804,12 +810,98 @@ def sns_expected(c: dict, header: dict, capture: bool) -> list[Expected]:
                      what=f"SNS message {mid}, {outcome}")]
 
 
+def kinesis_checkpoint(c: dict) -> dict[str, tuple[str, str]]:
+    """span-contract-kinesis.md K5, from the response alone: ``sequence number -> (trailbeam.outcome,
+    trailbeam.kinesis.retry)``. A throw fails the batch from its first record; a valid ``batchItemFailures`` makes
+    Lambda checkpoint at the lowest sequence number listed and retry every record from there; an invalid one fails
+    the batch as a throw does; none or an empty list is a success."""
+    seqs = sorted((r["sequence_number"] for r in c.get("records", [])), key=int)
+    first = seqs[0] if seqs else None
+
+    def whole(outcome):
+        return {s: (outcome, "from_this_record" if s == first else "after_earlier_failure") for s in seqs}
+
+    if c.get("function_error"):
+        return whole("failed_exception")
+    resp = c.get("response")
+    items = resp.get("batchItemFailures") if isinstance(resp, dict) else None
+    if not items:
+        return {s: ("success", "none") for s in seqs}
+    listed = set()
+    for it in items if isinstance(items, list) else [None]:
+        ident = it.get("itemIdentifier") if isinstance(it, dict) else None
+        if not isinstance(ident, str) or ident not in seqs:
+            return whole("failed_invalid_response")
+        listed.add(ident)
+    low = min(listed, key=int)
+    return {s: ("failed_reported" if s in listed else "success",
+                "none" if int(s) < int(low) else "from_this_record" if s == low else "after_earlier_failure")
+            for s in seqs}
+
+
+def kinesis_expected(c: dict, header: dict, capture: bool) -> list[Expected]:
+    """span-contract-kinesis.md K4, K5: each record of a Kinesis batch gets a ``kinesis.receive`` and a
+    ``kinesis.outcome``, keyed by its shard and sequence number, with Lambda's checkpoint on the outcome, and none of
+    SQS's attributes."""
+    arn = c["stream_arn"]
+    shard = c["shard_id"]
+    decided = kinesis_checkpoint(c)
+    err = c.get("function_error")
+    records = c.get("records", [])
+    sqs_only = {"aws.sqs.queue.url", "trailbeam.receive_count", "trailbeam.receipt_handle.hmac",
+                "trailbeam.receipt_handle.key_id", "trailbeam.queue.arn", "trailbeam.batch.reported_failure_count",
+                "trailbeam.receipt_handle"}
+    out = []
+    for index, r in enumerate(records):
+        seq, mid = r["sequence_number"], r["message_id"]
+        common = {"messaging.operation.name": LAMBDA_OPERATION, "trailbeam.source": "lambda",
+                  "messaging.system.name": "aws.kinesis", "messaging.destination.name": arn.rsplit("/", 1)[-1],
+                  "trailbeam.schema_version": KINESIS_SCHEMA_VERSION, "messaging.message.id": mid,
+                  "trailbeam.kinesis.stream_arn": arn, "trailbeam.kinesis.shard_id": shard,
+                  "trailbeam.kinesis.sequence_number": seq,
+                  "faas.name": (c.get("handler") or {}).get("function_name") or header.get("function_name"),
+                  "faas.invocation_id": c["request_id"]}
+        should = {"trailbeam.batch.size": len(records), "trailbeam.batch.index": index}
+        rcv = {**common, "trailbeam.kind": "kinesis.receive", "messaging.operation.type": "receive",
+               "trailbeam.start_observed": False, "trailbeam.kinesis.arrival_timestamp_ms": r["arrival_ms"],
+               "trailbeam.body.capture_status": "captured" if capture else "off"}
+        rcv_should = {**should, "messaging.message.body.size": len(r["data"].encode("utf-8"))}
+        rcv_absent = sqs_only | {"trailbeam.order.issued", "trailbeam.outcome", "trailbeam.kinesis.retry"}
+        if capture:
+            rcv["trailbeam.body"] = r["data"]
+            rcv["trailbeam.kinesis.partition_key"] = r["partition_key"]
+        else:  # K6: the data and the partition key stay in the process
+            rcv_absent |= {"trailbeam.body", "trailbeam.kinesis.partition_key"}
+        outcome, retry = decided[seq]
+        o = {**common, "trailbeam.kind": "kinesis.outcome", "messaging.operation.type": "process",
+             "trailbeam.outcome": outcome, "trailbeam.kinesis.retry": retry}
+        absent = sqs_only | {"trailbeam.start_observed", "trailbeam.kinesis.arrival_timestamp_ms", "trailbeam.body",
+                             "trailbeam.body.capture_status", "trailbeam.kinesis.partition_key"}
+        if err:
+            o["trailbeam.error_type"] = err.get("type") or True
+            if capture and err.get("message"):
+                o["trailbeam.error_message"] = err["message"]
+            elif not capture:
+                absent.add("trailbeam.error_message")
+        else:
+            absent |= {"trailbeam.error_type", "trailbeam.error_message"}
+        out.append(Expected(c, "receive", ("trailbeam receive", c["request_id"], mid), rcv, absent=rcv_absent,
+                            should=rcv_should, what=f"record {index}, Kinesis record {mid}"))
+        out.append(Expected(c, "outcome", ("trailbeam outcome", c["request_id"], mid), o, absent=absent, should=should,
+                            what=f"record {index}, Kinesis record {mid}, {outcome}, retry {retry}"))
+    # receives first, then outcomes, as the wrapper emits them
+    return [e for e in out if e.op == "receive"] + [e for e in out if e.op == "outcome"]
+
+
 def lambda_expected(calls: list[dict], key: str, header: dict, capture: bool = False) -> list[Expected]:
     kid = key_id(key)
     out = []
     for c in calls:
         if c["op"] == SNS_OP:
             out += sns_expected(c, header, capture)
+            continue
+        if c["op"] == KINESIS_OP:
+            out += kinesis_expected(c, header, capture)
             continue
         if c["op"] != LAMBDA_OP:
             continue
@@ -870,7 +962,8 @@ def lambda_expected(calls: list[dict], key: str, header: dict, capture: bool = F
 
 def _lambda_where(e: Expected) -> str:
     c = e.call
-    q = _queue_name(c.get("queue_url", "")) if c["op"] != SNS_OP else "topic " + c["topic_arn"].rsplit(":", 1)[-1]
+    q = ("topic " + c["topic_arn"].rsplit(":", 1)[-1] if c["op"] == SNS_OP
+         else "stream " + c["stream_arn"].rsplit("/", 1)[-1] if c["op"] == KINESIS_OP else _queue_name(c.get("queue_url", "")))
     return f"call {c['call']} invocation ({c.get('case', '?')}) on {q}, {e.op} of {e.what}"
 
 
@@ -912,7 +1005,10 @@ LAMBDA_RULES = {"trailbeam.source": "3", "messaging.operation.name": "3", "trail
                 "trailbeam.batch.index": "15.2", "trailbeam.batch.reported_failure_count": "15.2",
                 "trailbeam.body": "15", "trailbeam.body.capture_status": "15", "messaging.message.body.size": "15",
                 "aws.sns.topic.arn": "29.1", "trailbeam.sns.message_id": "29.1", "trailbeam.sns.topic_arn": "29.1",
-                "trailbeam.sns.timestamp_ms": "29.1", "trailbeam.sns.subscription_arn": "29.1"}
+                "trailbeam.sns.timestamp_ms": "29.1", "trailbeam.sns.subscription_arn": "29.1",
+                "trailbeam.kinesis.stream_arn": "K4", "trailbeam.kinesis.shard_id": "K4",
+                "trailbeam.kinesis.sequence_number": "K4", "trailbeam.kinesis.arrival_timestamp_ms": "K4",
+                "trailbeam.kinesis.retry": "K5", "trailbeam.kinesis.partition_key": "K6"}
 
 
 def check_lambda_span(e: Expected, s: Span, header: dict, problems: list) -> None:
@@ -1036,6 +1132,15 @@ def lambda_coverage(calls: list[dict]) -> list[Problem]:
         for c in sns:
             have["an SNS delivery that failed" if c.get("function_error") else "an SNS delivery that succeeded"] += 1
         need += ["an SNS delivery that succeeded", "an SNS delivery that failed"]
+    streams = [c for c in calls if c["op"] == KINESIS_OP]
+    if streams:  # step 7 is played only with --kinesis; when it is, both its cases must be there
+        for c in streams:
+            retries = {retry for _, retry in kinesis_checkpoint(c).values()}
+            if c.get("function_error"):
+                have["a Kinesis batch whose handler threw"] += 1
+            elif {"none", "from_this_record", "after_earlier_failure"} <= retries:
+                have["a Kinesis batch checkpointed at a reported record"] += 1
+        need += ["a Kinesis batch checkpointed at a reported record", "a Kinesis batch whose handler threw"]
     missing = [n for n in need if not have[n]]
     if not missing:
         return []
@@ -1047,9 +1152,9 @@ def lambda_poller_problems(calls: list[dict]) -> list[Problem]:
     """The poller must have done what Lambda does with each response, or the run tested something else."""
     problems = []
     for c in calls:
-        if c["op"] not in (LAMBDA_OP, SNS_OP):
+        if c["op"] not in (LAMBDA_OP, SNS_OP, KINESIS_OP):
             continue
-        outcomes, _ = lambda_outcomes(c)
+        outcomes, _ = lambda_outcomes(c) if c["op"] != KINESIS_OP else ({}, None)
         want = sorted(i for i, o in outcomes.items() if o == "success") if c["op"] == LAMBDA_OP else []
         if sorted(c.get("deleted", [])) != want:
             problems.append(Problem(f"call {c['call']} invocation ({c.get('case', '?')})",

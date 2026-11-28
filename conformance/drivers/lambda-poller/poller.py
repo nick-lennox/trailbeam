@@ -16,6 +16,7 @@ log line (what the runtime gave the handler), never from the package under test.
 from __future__ import annotations
 
 import argparse
+import base64
 import json
 import os
 import secrets
@@ -260,6 +261,43 @@ class Poller:
             f"{'error ' + error['type'] if error else 'response ' + json.dumps(response)[:120]}")
         return inv
 
+    def kinesis(self, stream_arn: str, shard: str, case: str, cases: list[str], first_seq: int) -> dict:
+        """span-contract-kinesis.md K4, K5: Lambda's Kinesis event source mapping invokes the function with a batch of
+        ``aws:kinesis`` records of one shard, in the shape of AWS's sample event
+        (https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html). Each record's data is ``{"case": ...}``.
+        There is no queue: nothing is received or deleted. The truth keeps what the handler returned; the checker
+        works out Lambda's checkpoint from it."""
+        now = time.time_ns()
+        arrival = round(now / 1e9, 3)  # seconds with a fraction, as Kinesis gives approximateArrivalTimestamp
+        records, truth = [], []
+        for n, c in enumerate(cases):
+            seq = str(first_seq + n)
+            data = json.dumps({"case": c, "n": n})
+            key = f"pk-{n}"
+            records.append({"kinesis": {"kinesisSchemaVersion": "1.0", "partitionKey": key, "sequenceNumber": seq,
+                                        "data": base64.b64encode(data.encode()).decode(),
+                                        "approximateArrivalTimestamp": arrival},
+                            "eventSource": "aws:kinesis", "eventVersion": "1.0", "eventID": f"{shard}:{seq}",
+                            "eventName": "aws:kinesis:record",
+                            "invokeIdentityArn": "arn:aws:iam::000000000000:role/kit", "awsRegion": "us-east-1",
+                            "eventSourceARN": stream_arn})
+            truth.append({"message_id": f"{shard}:{seq}", "sequence_number": seq, "data": data, "partition_key": key,
+                          "arrival_ms": int(round(arrival * 1000))})
+        request_id = str(uuid.uuid4())
+        sent = time.time_ns()
+        response = self.fn.invoke({"Records": records}, request_id)
+        returned = time.time_ns()
+        error = None
+        if isinstance(response, dict) and "errorType" in response:
+            error = {"type": response.get("errorType"), "message": response.get("errorMessage")}
+        inv = {"op": "KinesisInvoke", "case": case, "stream_arn": stream_arn, "shard_id": shard,
+               "request_id": request_id, "invoke_sent_unix_nano": sent, "invoke_returned_unix_nano": returned,
+               "records": truth, "response": response if not error else None, "function_error": error, "deleted": []}
+        self.invocations.append(inv)
+        log(f"invoke {len(self.invocations)} ({case}) from stream {stream_arn.rsplit('/', 1)[-1]}: {len(records)} records, "
+            f"{'error ' + error['type'] if error else 'response ' + json.dumps(response)[:120]}")
+        return inv
+
     def until(self, url: str, case: str, want: set[str], tries: int = 10) -> None:
         seen: set[str] = set()
         for _ in range(tries):
@@ -282,7 +320,8 @@ class Poller:
             raise SystemExit(f"[poller] cleanup: {sorted(ids)} did not come back")
 
 
-def scenario(p: Poller, run: str, sns: bool = False, sns_fn: Optional[Function] = None) -> None:
+def scenario(p: Poller, run: str, sns: bool = False, sns_fn: Optional[Function] = None, kinesis: bool = False,
+             kinesis_fn: Optional[Function] = None) -> None:
     sqs = p.sqs
     dlq = sqs.create_queue(QueueName=f"{run}-dlq")["QueueUrl"]
     q = sqs.create_queue(QueueName=run, Attributes={
@@ -322,6 +361,18 @@ def scenario(p: Poller, run: str, sns: bool = False, sns_fn: Optional[Function] 
             p.fn = sns_fn
         p.sns(topic, "sns-success", 6)
         p.sns(topic, "sns-throw", 7)
+    if kinesis:
+        # 7. A Kinesis data stream's event source mapping (span-contract-kinesis.md; --kinesis): a batch of three
+        #    records whose handler reports the middle one failed, so Lambda checkpoints after the first and delivers
+        #    the other two again; then a batch of two later records whose handler throws. With kinesis_fn (--kinesis-handler), on that
+        #    function instead. Sequence numbers grow along the shard, as Kinesis assigns them.
+        stream = f"arn:aws:kinesis:us-east-1:000000000000:stream/{run}-stream"
+        shard = "shardId-000000000000"
+        if kinesis_fn is not None:
+            p.fn = kinesis_fn
+        base = 49660000000000000000000000000000000000000000000000000000
+        p.kinesis(stream, shard, "kinesis-report", ["kinesis-success", "kinesis-report", "kinesis-success"], base + 1)
+        p.kinesis(stream, shard, "kinesis-throw", ["kinesis-throw", "kinesis-success"], base + 4)
 
 
 def handler_lines(text: str) -> list[dict]:
@@ -346,15 +397,21 @@ def cmd_run(args) -> int:
         sns_fn = Function(args.name, run, "sns-fn", cmd=[args.sns_handler],
                           extra_env=dict(kv.split("=", 1) for kv in args.sns_env))
         fns.append(sns_fn)
+    kinesis_fn = None
+    if args.kinesis_handler:
+        kinesis_fn = Function(args.name, run, "kinesis-fn", cmd=[args.kinesis_handler],
+                              extra_env=dict(kv.split("=", 1) for kv in args.kinesis_env))
+        fns.append(kinesis_fn)
     p = Poller(sqs, fn)
     logs = ""
     try:
         for f in fns:
             f.start()
-        scenario(p, run, sns=args.sns, sns_fn=sns_fn)
+        scenario(p, run, sns=args.sns, sns_fn=sns_fn, kinesis=args.kinesis, kinesis_fn=kinesis_fn)
         time.sleep(0.5)  # the RIE writes the last log lines after it answers
     finally:
-        # The SNS function's invocations come last (step 6), so its log follows the first function's.
+        # The SNS function's invocations come after the first function's (step 6), and the Kinesis function's last
+        # (step 7), so the logs are read in that order.
         for f in fns:
             out = f.logs()
             Path(os.environ.get("KIT_WORKDIR", ".")).joinpath(f"{f.container}.log" if f is not fn else f"{run}.function.log").write_text(out)
@@ -397,6 +454,11 @@ def main(argv=None) -> int:
                    help="play them on a second function from the image, with this handler (its CMD)")
     r.add_argument("--sns-env", action="append", default=[], metavar="NAME=VALUE",
                    help="a variable for that second function")
+    r.add_argument("--kinesis", action="store_true", help="also play step 7, Kinesis Data Streams batches (span-contract-kinesis.md)")
+    r.add_argument("--kinesis-handler", default="",
+                   help="play them on another function from the image, with this handler (its CMD)")
+    r.add_argument("--kinesis-env", action="append", default=[], metavar="NAME=VALUE",
+                   help="a variable for that function")
     r.set_defaults(fn=cmd_run)
     args = ap.parse_args(argv)
     return args.fn(args)

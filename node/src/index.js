@@ -10,23 +10,28 @@ const { stats: exportStats } = require('./export');
 const amqplib = require('./amqplib');
 // S3 uploads (contract section 27, revision 3.7): PutObject, CompleteMultipartUpload and CopyObject on an S3Client
 const s3 = require('./s3');
+// Kinesis Data Streams (contract/span-contract-kinesis.md): PutRecord and PutRecords on a KinesisClient
+const kinesis = require('./kinesis');
 
-/** sqs.js's install, with the S3 hooks on the same provider and options. */
+/** sqs.js's install, with the S3 and Kinesis hooks on the same provider and options. */
 function install(options = {}) {
   const provider = sqs.install(options);
   s3.attach(provider, options);
+  kinesis.attach(provider, options);
   return provider;
 }
 
-/** sqs.js's instrument, plus the S3 middleware, which acts only on an S3Client. */
+/** sqs.js's instrument, plus the S3 and Kinesis middleware, which act only on an S3Client and a KinesisClient. */
 function instrument(client) {
   if (!s3.attached()) install();
   sqs.instrument(client);
-  return s3.instrument(client);
+  s3.instrument(client);
+  return kinesis.instrument(client);
 }
 
 async function uninstall() {
   s3.detach();
+  kinesis.detach();
   return sqs.uninstall();
 }
 

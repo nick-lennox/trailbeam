@@ -12,6 +12,11 @@
 // An SNS record (`EventSource: aws:sns`, contract revision 3.8, section 29) gets the same two spans, with kinds
 // `sns.deliver` and `sns.outcome`: SNS invokes the function asynchronously, so there is no receipt handle, no
 // receive count and no `batchItemFailures`; the outcome is `success` or `failed_exception`.
+//
+// A Kinesis record (`eventSource: aws:kinesis`, contract/span-contract-kinesis.md K4, K5) gets a `kinesis.receive`
+// before the handler and a `kinesis.outcome` after it. The outcome also says whether Lambda will deliver the record
+// again: Lambda checkpoints a stream batch at the lowest sequence number in `batchItemFailures` (or at the batch's
+// first record when the handler throws) and retries every record from there.
 
 const api = require('@opentelemetry/api');
 
@@ -32,6 +37,7 @@ const {
 const { Emitter, makeProvider, nowMs, SERVICE_INSTANCE_ID } = require('./emitter');
 const order = require('./order');
 const capture = require('./capture');
+const kinesis = require('./kinesis');
 
 const OPERATION = 'LambdaEvent';
 const DEFAULT_FLUSH_TIMEOUT_MS = 2000;
@@ -262,14 +268,77 @@ class LambdaRecorder {
     }
   }
 
+  // ---- Kinesis Data Streams (contract/span-contract-kinesis.md) ----------------------------------------------
+
+  async kinesisReceives(streamRecords, context, parentContext) {
+    this.emitter.clientId = process.env.AWS_LAMBDA_LOG_STREAM_NAME || this.defaultClientId;
+    const faas = LambdaRecorder.faas(context);
+    // Lambda's poller read the shard out of the wrapper's sight, as for an SQS record (section 2).
+    const t = nowMs();
+    const returned = order.tick();
+    const size = streamRecords.length;
+    for (const [index, [r, f]] of streamRecords.entries()) {
+      const attrs = kinesis.lambdaBase(f);
+      put(attrs, 'trailbeam.kinesis.arrival_timestamp_ms', f.arrivalMs);
+      Object.assign(attrs, faas);
+      attrs['trailbeam.batch.size'] = size;
+      attrs['trailbeam.batch.index'] = index;
+      try {
+        Object.assign(attrs, kinesis.dataAttrs(this.config, f.stream, undefined, r.kinesis.data, r.kinesis.partitionKey));
+      } catch (e) {
+        debug('record data attributes', e);
+        attrs['trailbeam.body.capture_status'] = capture.STATUS_REDACTION_FAILED;
+      }
+      this.emitter.emit(SPAN_RECEIVE, OPERATION, f.stream, '', attrs, {
+        parentContext, endTime: t, startObserved: false, order: { returned }, kind: kinesis.KIND_KINESIS_RECEIVE, system: kinesis.SYSTEM_KINESIS,
+      });
+    }
+    await this.flush();
+  }
+
+  async kinesisOutcomes(event, streamRecords, context, parentContext, result, threw, err) {
+    const decided = kinesis.decideOutcomes(kinesis.kinesisSequenceNumbers(event), result, this.reportBatchItemFailures, threw);
+    const faas = LambdaRecorder.faas(context);
+    const t = nowMs();
+    const tick = order.tick();
+    const size = streamRecords.length;
+    for (const [index, [, f]] of streamRecords.entries()) {
+      const [outcome, retry] = decided[f.sequenceNumber];
+      const attrs = kinesis.lambdaBase(f);
+      attrs['trailbeam.outcome'] = outcome;
+      attrs['trailbeam.kinesis.retry'] = retry;
+      if (threw) {
+        put(attrs, 'trailbeam.error_type', errorType(err));
+        put(attrs, 'trailbeam.error_message', capture.errorMessage(this.config, f.stream, err));
+      }
+      Object.assign(attrs, faas);
+      attrs['trailbeam.batch.size'] = size;
+      attrs['trailbeam.batch.index'] = index;
+      this.emitter.emit(SPAN_OUTCOME, OPERATION, f.stream, '', attrs, {
+        parentContext, startTime: t, endTime: t, order: { issued: tick, returned: tick }, kind: kinesis.KIND_KINESIS_OUTCOME, system: kinesis.SYSTEM_KINESIS,
+      });
+    }
+    await this.flush();
+  }
+
+  async safeKinesisOutcomes(...args) {
+    try {
+      await this.kinesisOutcomes(...args);
+    } catch (e) {
+      debug('outcome spans', e);
+    }
+  }
+
   async invoke(handler, thisArg, event, context, rest) {
     const records = sqsRecords(event);
     const deliveries = snsRecords(event);
-    if (!records.length && !deliveries.length) return callHandler(handler, thisArg, event, context, rest);
+    const streamRecords = kinesis.kinesisRecords(event);
+    if (!records.length && !deliveries.length && !streamRecords.length) return callHandler(handler, thisArg, event, context, rest);
     const parentContext = api.context.active();
     try {
       if (records.length) await this.receives(records, context, parentContext);
       if (deliveries.length) await this.snsReceives(deliveries, context, parentContext);
+      if (streamRecords.length) await this.kinesisReceives(streamRecords, context, parentContext);
     } catch (e) {
       debug('receive spans', e);
     }
@@ -280,11 +349,14 @@ class LambdaRecorder {
     } catch (err) {
       if (records.length) await this.safeOutcomes(records, context, Object.fromEntries(ids.map((i) => [i, OUTCOME_FAILED_EXCEPTION])), errorType(err), parentContext, err, true);
       if (deliveries.length) await this.safeSnsOutcomes(deliveries, context, parentContext, true, err);
+      if (streamRecords.length) await this.safeKinesisOutcomes(event, streamRecords, context, parentContext, undefined, true, err);
       throw err;
     }
     if (records.length) await this.safeOutcomes(records, context, decideOutcomes(ids, result, this.reportBatchItemFailures), undefined, parentContext);
     // Lambda ignores what an asynchronous invocation returns: no batchItemFailures (section 29.2).
     if (deliveries.length) await this.safeSnsOutcomes(deliveries, context, parentContext, false);
+    // Lambda's checkpoint rule for a stream batch (K5).
+    if (streamRecords.length) await this.safeKinesisOutcomes(event, streamRecords, context, parentContext, result, false);
     return result;
   }
 
@@ -324,8 +396,10 @@ function callHandler(handler, thisArg, event, context, rest) {
  * Wrap a Lambda handler. Returns an async handler `(event, context) => Promise`.
  *
  * `reportBatchItemFailures` should match the event source mapping's `FunctionResponseTypes`: when
- * it is off, Lambda ignores `batchItemFailures`, and so does Trailbeam. Events without SQS or SNS records are
- * passed to the handler untouched. With an SNS record, `capture.errorQueues` takes the topic's name. The wrapped handler has a `trailbeamTracerProvider` property.
+ * it is off, Lambda ignores `batchItemFailures`, and so does Trailbeam. Events without SQS, SNS or Kinesis records are
+ * passed to the handler untouched. With an SNS record, `capture.errorQueues` takes the topic's name; with a Kinesis record,
+ * `capture.bodyQueues` and `capture.errorQueues` take the stream's name, and `reportBatchItemFailures` applies to
+ * Kinesis batches as to SQS ones. The wrapped handler has a `trailbeamTracerProvider` property.
  *
  * @param {Function} handler
  * @param {object} [options]

@@ -15,6 +15,8 @@ is tested on what Trailbeam really returns.
   orders-bus, with a sender-given Time, that reached two queues, and one on the default bus, from the same span builder
 - test/fixtures/sns-lambda-timelines.json: contract 3.8 SNS delivered straight to a Lambda function (section 29): a
   publish whose delivery succeeded, one whose only attempt failed so far, and one whose 3 attempts all failed
+- test/fixtures/kinesis-lambda-timelines.json: span-contract-kinesis.md: records of one shard put to a Kinesis stream
+  and delivered to a Lambda function: processed, blocking_shard, will_be_retried and not_delivered
 
     pip install -e ./python -e ./server   # from the repository root
     python ui/test/make-fixtures.py
@@ -173,3 +175,37 @@ write("sns-lambda-fanout-timelines.json",
                                       fn=AUDIT, function="audit-fn",
                                       subscription="5e6f7a8b-9c0d-4e1f-8a2b-3c4d5e6f7a8b", publish=False)
                            ).SerializeToString(), "application/x-protobuf")]))
+
+# span-contract-kinesis.md (K7): Kinesis Data Streams records delivered to a Lambda function, keyed
+# ~aws.kinesis~<stream>:<shardId>:<sequenceNumber>. One shard; the first batch holds records 1 to 3, the handler
+# reports record 2 failed, so Lambda checkpoints after record 1 and delivers records 2 and 3 again a minute later,
+# where record 2 fails again. Record 4 was put and not delivered yet.
+from spans import kinesis_outcome, kinesis_put, kinesis_receive  # noqa: E402
+
+K = Consumer("orders-producer-1", service="orders-api", scope="33333333-3333-4333-8333-333333333333")
+KF = Consumer("2026/11/28/[$LATEST]5d6e7f", service="orders-fn", scope="44444444-4444-4444-8444-444444444444")
+KSEQ = ["49660000000000000000000000000000000000000000000000000001",
+        "49660000000000000000000000000000000000000000000000000002",
+        "49660000000000000000000000000000000000000000000000000003",
+        "49660000000000000000000000000000000000000000000000000004"]
+TK = T0 + 40 * SEC
+kspans = [kinesis_put(K, TK + SEC, KSEQ[0], start=TK, order=(1, 2)),
+          *(kinesis_put(K, TK + 2 * SEC, s, index=i, start=TK + SEC + SEC // 2, order=(3, 4))
+            for i, s in enumerate(KSEQ[1:]))]
+batches = [(TK + 3 * SEC, "req-k-1", [(KSEQ[0], "success", "none"), (KSEQ[1], "failed_reported", "from_this_record"),
+                                      (KSEQ[2], "success", "after_earlier_failure")]),
+           (TK + 63 * SEC, "req-k-2", [(KSEQ[1], "failed_reported", "from_this_record"),
+                                       (KSEQ[2], "success", "after_earlier_failure")])]
+for n, (t, inv, recs) in enumerate(batches, 1):
+    for seq, _, _ in recs:
+        kspans.append(kinesis_receive(KF, t, seq, inv, arrival_ms=(TK + 2 * SEC) // 10**6, order=(None, 10 * n)))
+    for seq, outcome, retry in recs:
+        kspans.append(kinesis_outcome(KF, t + SEC // 2, seq, outcome, retry, inv, order=(10 * n + 1, 10 * n + 1)))
+
+write("kinesis-lambda-timelines.json",
+      "GET /api/messages/{id} for Kinesis Data Streams records delivered to a Lambda function "
+      "(span-contract-kinesis.md K7), made by Trailbeam itself (ui/test/make-fixtures.py) from "
+      "python/tests/server/spans.py: on one shard of orders-stream, a record Lambda checkpointed past (processed), the "
+      "record that failed at the checkpoint twice in a row (blocking_shard), the record after it that Lambda delivers "
+      "again (will_be_retried), and a record put and not delivered yet (not_delivered).",
+      timelines([(to_proto(kspans).SerializeToString(), "application/x-protobuf")]))

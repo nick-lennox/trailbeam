@@ -62,7 +62,7 @@ export interface CaptureOptions {
   maxBodyBytes?: number;
 }
 
-/** Anything with an AWS SDK v3 middleware stack, normally an `SQSClient`, an `SNSClient`, an `EventBridgeClient` or an `S3Client`. */
+/** Anything with an AWS SDK v3 middleware stack, normally an `SQSClient`, an `SNSClient`, an `EventBridgeClient`, an `S3Client` or a `KinesisClient`. */
 export interface SdkV3Client {
   middlewareStack: { add(middleware: unknown, options: unknown): void };
 }
@@ -73,8 +73,9 @@ export interface SdkV3Client {
  */
 export declare function install(options?: InstallOptions): BasicTracerProvider;
 /**
- * Add the Trailbeam hooks to an SQSClient, SNSClient, EventBridgeClient or S3Client (PutObject,
- * CompleteMultipartUpload and CopyObject; contract section 27). Installs with defaults first if needed. Returns the client.
+ * Add the Trailbeam hooks to an SQSClient, SNSClient, EventBridgeClient, S3Client (PutObject,
+ * CompleteMultipartUpload and CopyObject; contract section 27) or KinesisClient (PutRecord and PutRecords;
+ * contract/span-contract-kinesis.md). Installs with defaults first if needed. Returns the client.
  */
 export declare function instrument<C extends SdkV3Client>(client: C): C;
 /** Turn the client hooks off, then flush and shut down the Trailbeam tracer provider. */

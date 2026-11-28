@@ -52,7 +52,9 @@ type Observed = {
 /** ``deduplicated``: a FIFO send SQS answered with an earlier send's MessageId; it enqueued nothing (QV-246). */
 export type SentEvent = Observed & {
   type: "sent"; batch_entry_id?: string; deduplicated?: true; reason?: string;
-} & Partial<AmqpPublishFields>;
+} & Partial<AmqpPublishFields> & Partial<KinesisPutFields>;
+/** A Kinesis record's put (span-contract-kinesis.md K3): the shard and sequence number PutRecord(s) returned. */
+export type KinesisPutFields = { stream_arn: string; shard_id: string; sequence_number: string };
 export type ReceivedEvent = Observed & {
   type: "received";
   delivery: number;
@@ -66,6 +68,13 @@ export type ReceivedEvent = Observed & {
   sent_timestamp?: string;
   first_receive_timestamp?: string;
   dlq_source_arn?: string;
+  /** a Kinesis record (span-contract-kinesis.md K4): the stream's ARN, the shard, the sequence number, and when
+   *  Kinesis says the record arrived (its own clock, never used to order steps) */
+  stream_arn?: string;
+  shard_id?: string;
+  sequence_number?: string;
+  arrival_timestamp?: string;
+  arrival_timestamp_ms?: number;
 } & Partial<AmqpDeliveryFields>;
 export type DeletedEvent = Observed & {
   type: "deleted";
@@ -90,6 +99,10 @@ export type LambdaOutcomeEvent = Observed & {
   /** contract 15.5 (3.2): the thrown error's message, redacted in the package, for queues with error text turned on */
   error_message?: string;
   delivery?: number;
+  /** a Kinesis record (K5): what Lambda does with it next. none: it checkpointed past it; from_this_record: it resumes
+   *  the shard from it; after_earlier_failure: a record before it in the batch failed, so it is delivered again */
+  retry?: "none" | "from_this_record" | "after_earlier_failure";
+  will_be_retried?: boolean;
 };
 
 type Windowed = {
@@ -378,7 +391,9 @@ export type Timeline = {
   message_id: string;
   /** processed, failed, probably_dropped: an SNS message delivered straight to a Lambda function (contract section 29),
    *  from its latest attempt; it is on no queue */
-  state: "deleted" | "deleted_inferred" | "processing" | "not_deleted" | "purged" | "processed" | "failed" | "probably_dropped";
+  state: "deleted" | "deleted_inferred" | "processing" | "not_deleted" | "purged" | "processed" | "failed" | "probably_dropped"
+    /** a Kinesis record (span-contract-kinesis.md K7), also on no queue */
+    | "will_be_retried" | "blocking_shard" | "not_delivered";
   source_queue: string;
   current_queue: string;
   in_dead_letter_queue: boolean;
@@ -404,6 +419,19 @@ export type Timeline = {
   copies?: QueueCopy[];
   /** PROPOSED (paid): which workspace scope this message belongs to. */
   scope?: Scope;
+  /** a Kinesis record only (K7): its stream and shard, and whether it is holding the shard back */
+  kinesis?: KinesisFacts;
+};
+
+export type KinesisFacts = {
+  stream: string;
+  stream_arn: string | null;
+  shard_id: string | null;
+  sequence_number: string | null;
+  /** state is blocking_shard: the record failed at the checkpoint 2 or more attempts in a row */
+  shard_blocked: boolean;
+  /** attempts, counted back from the latest, after which Lambda resumed the shard at this record */
+  failed_in_a_row: number;
 };
 
 /* ───────────────────────── PROPOSED: the paid AWS-side view ───────────────────────── */

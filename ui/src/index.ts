@@ -7,7 +7,7 @@
 export { ORDER_SOURCE, BLIND_SPOTS, NOTICE_LINKS, STATE_WORDS, clock, traceUrl, purgeNote } from "./timeline/words.ts";
 export { answerFor, consumersOf } from "./summary.ts";
 // which messaging system a message is on, from its key (QV-308)
-export { RABBITMQ, SNS, SQS, SYSTEM_NAME, SYSTEM_NOTE, isRabbitMq, isSnsDelivery, shownId, splitKey, systemOf, type MessagingSystem } from "./systems.ts";
+export { KINESIS, RABBITMQ, SNS, SQS, SYSTEM_NAME, SYSTEM_NOTE, isKinesisRecord, isRabbitMq, isSnsDelivery, shownId, splitKey, systemOf, type MessagingSystem } from "./systems.ts";
 export { ErrorCauses } from "./timeline/ErrorCauses.tsx";
 export type { MessageHrefs, MessageTab } from "./message/types.ts";
 export { errorCauses, type ErrorCause } from "./errors.ts";
@@ -92,5 +92,5 @@ export type * from "./redrive/types.ts";
 // the views are in the design entry (@trailbeam/ui/design): they use its Nav
 // the Services list (QV-816): its rows and words; the list itself, ServicesList, is in @trailbeam/ui/design
 export {
-  REPORTING_MS, SERVICE_STATE, agoText, cappedText, goneQuietText, serviceState, servicesOf, type ServiceRow, type ServiceState, type ServicesAnswer,
+  REPORTING_MS, SERVICE_STATE, agoText, cappedText, goneQuietText, goneQuietWarning, shortName, WARNING_NAME_MAX, serviceState, servicesOf, type ServiceRow, type ServiceState, type ServicesAnswer,
 } from "./services/model.ts";

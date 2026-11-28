@@ -732,11 +732,15 @@ def _sources_of(rows, i, j) -> list[str]:
     return order_mod._edge_sources(rows[i], rows[j])
 
 
-def _label(ev: dict, sns_delivery: bool = False) -> str:
+def _label(ev: dict, sns_delivery: bool = False, stream_record: bool = False) -> str:
     """How the order's words name a step. ``sns_delivery``: the message is an SNS delivery straight to a Lambda
-    function (contract section 29), whose receives are SNS's attempts, not SQS receives."""
+    function (contract section 29), whose receives are SNS's attempts, not SQS receives. ``stream_record``: a Kinesis
+    record (span-contract-kinesis.md K7): its send is a put, and its receives are Lambda's attempts too."""
     t = ev["type"]
     d = ev.get("delivery")
+    if stream_record and t == "sent":
+        return "the put"
+    sns_delivery = sns_delivery or stream_record
     if sns_delivery and t == "received":
         return f"attempt {d}" if d is not None else "an attempt"
     if sns_delivery and t == "lambda_outcome":
@@ -777,7 +781,8 @@ def _ms(ms: int) -> str:
 def _after_entry(rows, events, order, i: int, j: int, ev_id: str) -> dict:
     """Why observed event j is shown after observed event i, in plain words, per proving source."""
     a, b = rows[i], rows[j]
-    who = _label(events[i], "mid" in a.keys() and sns_mod.is_delivery(a["mid"]))
+    keyed = "mid" in a.keys()
+    who = _label(events[i], keyed and sns_mod.is_delivery(a["mid"]), keyed and kinesis_mod.is_record(a["mid"]))
     why = []
     sources = order.edges[(i, j)]
     for src in sources:

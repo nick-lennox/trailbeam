@@ -8,7 +8,7 @@
 import type { ReactNode } from "react";
 import { Card } from "../design/Card.tsx";
 import { Caution, StateMark } from "../design/Settings.tsx";
-import { SERVICE_STATE, agoText, goneQuietText, type ServiceRow } from "./model.ts";
+import { SERVICE_STATE, agoText, goneQuietWarning, type ServiceRow } from "./model.ts";
 
 export type ServicesListProps = {
   rows: ServiceRow[];
@@ -20,10 +20,16 @@ export type ServicesListProps = {
 };
 
 export function ServicesList({ rows, now, spansWord = "spans", empty }: ServicesListProps) {
-  const warning = goneQuietText(rows);
+  const warning = goneQuietWarning(rows);
   return (
     <div className="grid gap-3">
-      {warning && <Caution>{warning}</Caution>}
+      {/* the name is its own isolated, breakable span: a long one wraps instead of widening the page, and a
+          right-to-left override in it stays inside it (QV-862) */}
+      {warning && (
+        <Caution>
+          {warning.name === null ? warning.who : <bdi className="break-all font-medium">{warning.name}</bdi>}{warning.rest}
+        </Caution>
+      )}
       <Card>
         {rows.length === 0 ? (
           <div className="px-5 py-4 text-sm text-ink-2">{empty ?? "No service has sent a span in this range."}</div>

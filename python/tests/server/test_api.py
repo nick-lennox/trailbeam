@@ -208,6 +208,33 @@ def test_services_are_capped_busiest_first(server, monkeypatch):
     assert [x["service"] for x in get(server, url)[1]["services"]] == ["busy"]
 
 
+def test_services_without_a_name_and_unknown_service_are_one_row(server):
+    """QV-861: a span without service.name is listed as unknown_service, so it is the same service as one that sets
+    that name (the OpenTelemetry SDKs' default): one row, its spans added up, the newest span's version, and not
+    gone quiet while either sends spans."""
+    t_ms = T0 // 10 ** 6
+    named = Consumer("n", service="unknown_service", version="1.0.0")
+
+    def post_nameless(spans):
+        req = to_proto(spans)
+        for rs in req.resource_spans:
+            del rs.resource.attributes[:]  # no service.name: stored as NULL
+        r = urllib.request.Request(server + "/v1/traces", data=req.SerializeToString(), method="POST",
+                                   headers={"Content-Type": "application/x-protobuf"})
+        with urllib.request.urlopen(r, timeout=5) as resp:
+            assert resp.status == 200
+
+    post(server, [named.send(T0 + 10 * SEC, "m-0"), named.send(T0 + 70 * SEC, "m-1")])
+    post_nameless([Consumer("x").send(T0 + 90 * SEC, "m-2")])
+    d = get(server, f"/api/services?from_ms={t_ms + 60_000}&to_ms={t_ms + 119_999}")[1]
+    assert d["services"] == [{"service": "unknown_service", "spans": 2, "last_span_ms": t_ms + 90_000,
+                              "version": None, "gone_quiet": False}]
+    assert (d["total"], d["capped"]) == (1, False)
+    # named spans only in the range before, nameless ones in this one: reporting, not also gone quiet
+    d = get(server, f"/api/services?from_ms={t_ms + 80_000}&to_ms={t_ms + 139_999}")[1]
+    assert [(x["service"], x["spans"], x["gone_quiet"]) for x in d["services"]] == [("unknown_service", 1, False)]
+
+
 def test_window_is_at_most_400_days(server):
     """QV-860: a window from from_ms to to_ms is no longer than since_s can make one: past 400 days it is the 400
     days that end at to_ms, so from_ms=0 asks for as much as a request reads, not every span held."""
