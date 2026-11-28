@@ -83,9 +83,9 @@ final class Kinesis {
 
   /**
    * The size of one record's data, and with body capture on for {@code stream}, its text, captured and redacted as a
-   * body is (section 15), in insertion order. With capture on, the partition key is exported too, redacted.
+   * body is (section 15), in insertion order. The partition key is never exported (K6).
    */
-  static Map<String, Object> dataAttrs(Capture.Config config, String stream, byte[] raw, String partitionKey) {
+  static Map<String, Object> dataAttrs(Capture.Config config, String stream, byte[] raw) {
     Map<String, Object> out = new LinkedHashMap<>();
     if (raw == null) {
       return out;
@@ -94,13 +94,6 @@ final class Kinesis {
     if (!config.bodyOn(stream)) {
       out.put("trailbeam.body.capture_status", Capture.STATUS_OFF);
       return out;
-    }
-    if (partitionKey != null && !partitionKey.isEmpty()) {
-      try {
-        out.put("trailbeam.kinesis.partition_key", Capture.redactText(partitionKey, config).text);
-      } catch (RuntimeException | StackOverflowError e) {
-        // fail closed: no key rather than an unredacted one
-      }
     }
     String text;
     try {
@@ -126,14 +119,12 @@ final class Kinesis {
 
   // -- the producer (K3) -------------------------------------------------------------------------
 
-  /** One entry of a PutRecord(s) request: its data (null if not read) and partition key. */
+  /** One entry of a PutRecord(s) request: its data (null if not read). Its partition key is never read (K6). */
   static final class Entry {
     final byte[] data;
-    final String partitionKey;
 
-    Entry(byte[] data, String partitionKey) {
+    Entry(byte[] data) {
       this.data = data;
-      this.partitionKey = partitionKey;
     }
   }
 
@@ -210,7 +201,7 @@ final class Kinesis {
         a.put("trailbeam.error_code",
             r.errorCode != null && ERROR_CODE.matcher(r.errorCode).matches() ? r.errorCode : NO_SEQUENCE);
       }
-      a.putAll(dataAttrs(config, stream[0], entry.data, entry.partitionKey));
+      a.putAll(dataAttrs(config, stream[0], entry.data));
       out.add(a);
     }
     return out;
@@ -226,17 +217,14 @@ final class Kinesis {
     final String sequenceNumber;
     final Long arrivalMs;
     final byte[] data;
-    final String partitionKey;
 
-    Delivery(String stream, String streamArn, String shardId, String sequenceNumber, Long arrivalMs, byte[] data,
-             String partitionKey) {
+    Delivery(String stream, String streamArn, String shardId, String sequenceNumber, Long arrivalMs, byte[] data) {
       this.stream = stream;
       this.streamArn = streamArn;
       this.shardId = shardId;
       this.sequenceNumber = sequenceNumber;
       this.arrivalMs = arrivalMs;
       this.data = data;
-      this.partitionKey = partitionKey;
     }
 
     /** The attributes both spans of the record carry (K4), over the sqs.* kind and system Trailbeam.emit puts first. */
@@ -256,7 +244,7 @@ final class Kinesis {
    * {@code <shard>:<that sequence number>}.
    */
   static Delivery delivery(String eventSource, String eventSourceArn, String eventId, String sequenceNumber,
-                           Long arrivalMs, byte[] data, String partitionKey) {
+                           Long arrivalMs, byte[] data) {
     if (!"aws:kinesis".equals(eventSource) || !validSequence(sequenceNumber) || eventId == null) {
       return null;
     }
@@ -270,7 +258,7 @@ final class Kinesis {
       return null;
     }
     return new Delivery(stream, eventSourceArn, shard, sequenceNumber,
-        arrivalMs != null && arrivalMs > 0 ? arrivalMs : null, data, partitionKey);
+        arrivalMs != null && arrivalMs > 0 ? arrivalMs : null, data);
   }
 
   /**

@@ -284,7 +284,7 @@ class LambdaRecorder {
       attrs['trailbeam.batch.size'] = size;
       attrs['trailbeam.batch.index'] = index;
       try {
-        Object.assign(attrs, kinesis.dataAttrs(this.config, f.stream, undefined, r.kinesis.data, r.kinesis.partitionKey));
+        Object.assign(attrs, kinesis.dataAttrs(this.config, f.stream, undefined, r.kinesis.data));
       } catch (e) {
         debug('record data attributes', e);
         attrs['trailbeam.body.capture_status'] = capture.STATUS_REDACTION_FAILED;

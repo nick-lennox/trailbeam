@@ -261,7 +261,7 @@ class LambdaRecorder:
             attrs["trailbeam.batch.index"] = index
             k = r.get("kinesis") or {}
             try:
-                attrs.update(_kinesis.data_attrs(self.capture, f["stream"], None, k.get("data"), k.get("partitionKey")))
+                attrs.update(_kinesis.data_attrs(self.capture, f["stream"], None, k.get("data")))
             except Exception:  # pragma: no cover - defensive
                 attrs["trailbeam.body.capture_status"] = _capture.STATUS_REDACTION_FAILED
             self.emitter.emit(SPAN_RECEIVE, OPERATION, f["stream"], "", attrs, end_ns=t, start_observed=False,

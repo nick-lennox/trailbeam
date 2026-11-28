@@ -162,9 +162,12 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
   `trailbeam.body`, `trailbeam.body.format`, `trailbeam.body.redacted_count`, section 15.2). Data that is not UTF-8
   text, or a Lambda record's `data` that is not valid base64, is not exported: `trailbeam.body.capture_status`
   `not_text`, a value added by 4.2. There is no MD5 to check against.
-- With capture on, the partition key is exported too, redacted by the text patterns, as
-  `trailbeam.kinesis.partition_key`. With capture off it stays in the process: partition keys are often a customer or
-  device ID [estimate].
+- The partition key is **never** exported, capture on or off: `trailbeam.kinesis.partition_key` must not be set.
+  Partition keys are often a customer or device ID [estimate], and Trailbeam shows no partition key anywhere, so it
+  would only keep personal data it never shows. A failed call's key is also unchecked: Kinesis allows 1 to 256
+  Unicode characters ([PutRecord](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecord.html))
+  [verified], but a call it rejected still gets its spans (K3). If a later revision shows the key, it must define
+  its length limit first.
 - The tenant (section 15.2, `tenants.md`) comes only from the body path, so only with capture on.
 
 ## K7. How Trailbeam reads it

@@ -43,8 +43,8 @@ Requires Java 11 or later and AWS SDK for Java v2 2.17 or later. CI runs the kit
 
 The Kinesis hook is a second interceptor, `TrailbeamKinesisExecutionInterceptor`, loaded from the same classpath file.
 It reads requests through the SDK's generic fields, so it needs no `kinesis` module on the classpath and acts only on
-Kinesis clients. The record's data size is always recorded; the data itself and the partition key only for streams
-named in `TRAILBEAM_CAPTURE_BODY_QUEUES`, redacted as bodies are, and data that is not UTF-8 text gets
+Kinesis clients. The record's data size is always recorded; the data itself only for streams named in
+`TRAILBEAM_CAPTURE_BODY_QUEUES`, redacted as bodies are; the partition key never; and data that is not UTF-8 text gets
 `trailbeam.body.capture_status: not_text`. The request is never changed.
 
 Besides SQS and Kinesis, the jar hooks nothing: SNS publishes, EventBridge `PutEvents` and S3 uploads are not recorded. Its

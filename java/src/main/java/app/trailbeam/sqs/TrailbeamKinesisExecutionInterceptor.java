@@ -152,7 +152,7 @@ public final class TrailbeamKinesisExecutionInterceptor implements ExecutionInte
 
   private static Kinesis.Entry entry(SdkPojo e) {
     SdkBytes data = field(e, "Data", SdkBytes.class);
-    return new Kinesis.Entry(data == null ? null : data.asByteArray(), field(e, "PartitionKey", String.class));
+    return new Kinesis.Entry(data == null ? null : data.asByteArray());
   }
 
   private static Kinesis.Result result(SdkPojo r) {

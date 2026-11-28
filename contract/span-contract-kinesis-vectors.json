@@ -1,5 +1,5 @@
 {
- "_about": "Shared vectors for contract/span-contract-kinesis.md (schema version 4). put_record: the trailbeam put_record spans of one PutRecord or PutRecords call (K3), body capture off unless the case says so; Data is given as UTF-8 text unless data_b64 is set. outcomes: Lambda's checkpoint rule for one batch (K5): sequence numbers in batch order, what the handler returned (or threw), and per record [trailbeam.outcome, trailbeam.kinesis.retry]. lambda_records: aws:kinesis records that get spans (K4) or none. Sources: https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html, https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html, https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-batchfailurereporting.html (retrieved 2026-11-28).",
+ "_about": "Shared vectors for contract/span-contract-kinesis.md (schema version 4). put_record: the trailbeam put_record spans of one PutRecord or PutRecords call (K3), body capture off unless the case says so; Data is given as UTF-8 text unless data_b64 is set. The partition key is never exported, capture on or off (K6). outcomes: Lambda's checkpoint rule for one batch (K5): sequence numbers in batch order, what the handler returned (or threw), and per record [trailbeam.outcome, trailbeam.kinesis.retry]. lambda_records: aws:kinesis records that get spans (K4) or none. Sources: https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html, https://docs.aws.amazon.com/lambda/latest/dg/with-kinesis.html, https://docs.aws.amazon.com/lambda/latest/dg/services-kinesis-batchfailurereporting.html (retrieved 2026-11-28).",
  "put_record": {
   "present": [
    "trailbeam.schema_version",
@@ -191,8 +191,7 @@
       "trailbeam.body.capture_status": "captured",
       "trailbeam.body": "{\"order\": 1, \"password\": \"[REDACTED]\"}",
       "trailbeam.body.format": "json",
-      "trailbeam.body.redacted_count": 1,
-      "trailbeam.kinesis.partition_key": "customer-7"
+      "trailbeam.body.redacted_count": 1
      }
     ]
    },
@@ -218,6 +217,35 @@
       "trailbeam.body.capture_status": "not_text",
       "messaging.message.body.size": 4,
       "trailbeam.body": null
+     }
+    ]
+   },
+   {
+    "name": "capture_on_call_failed_long_partition_key",
+    "operation": "PutRecords",
+    "error": "InvalidArgumentException",
+    "capture": {
+     "body_queues": [
+      "lambda-stream"
+     ]
+    },
+    "request": {
+     "StreamName": "lambda-stream",
+     "Records": [
+      {
+       "Data": "a",
+       "PartitionKey": "kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk"
+      }
+     ]
+    },
+    "spans": [
+     {
+      "trailbeam.result": "failed",
+      "trailbeam.error_code": "InvalidArgumentException",
+      "trailbeam.kinesis.entry_index": 0,
+      "messaging.message.id": null,
+      "trailbeam.body": "a",
+      "trailbeam.kinesis.partition_key": null
      }
     ]
    },

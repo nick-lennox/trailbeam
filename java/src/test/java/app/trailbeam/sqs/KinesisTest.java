@@ -255,7 +255,7 @@ class KinesisTest {
       }
       for (JsonNode k : put.get("absent")) {
         String n = k.asText();
-        if (captureOn && (n.equals("trailbeam.body") || n.equals("trailbeam.kinesis.partition_key"))) {
+        if (captureOn && n.equals("trailbeam.body")) { // K6: the partition key never
           continue;
         }
         assertFalse(a.containsKey(n), n);
@@ -473,9 +473,9 @@ class KinesisTest {
     install();
     wrapper().handleRequest(docsEvent(), new LambdaWrapperTest.Ctx("req-1"));
     Map<String, Object> a = attrs(named(spans, "trailbeam receive").get(0));
-    assertEquals(List.of("Hello, this is a test.", "captured", "text", "1", 22L), List.of(a.get("trailbeam.body"),
-        a.get("trailbeam.body.capture_status"), a.get("trailbeam.body.format"), a.get("trailbeam.kinesis.partition_key"),
-        a.get("messaging.message.body.size")));
+    assertEquals(List.of("Hello, this is a test.", "captured", "text", 22L), List.of(a.get("trailbeam.body"),
+        a.get("trailbeam.body.capture_status"), a.get("trailbeam.body.format"), a.get("messaging.message.body.size")));
+    assertFalse(a.containsKey("trailbeam.kinesis.partition_key")); // K6: never exported
   }
 
   @Test
