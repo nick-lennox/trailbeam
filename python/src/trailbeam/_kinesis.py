@@ -207,7 +207,9 @@ def lambda_record(r: Any) -> Optional[dict]:
     out = {"stream": stream, "stream_arn": arn, "shard_id": shard, "sequence_number": seq}
     ts = k.get("approximateArrivalTimestamp")
     # K4: seconds, so 1e11 (the year 5138) or more is not one: most likely milliseconds in a hand-written test event.
-    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and math.isfinite(ts) and 0 < ts < MAX_ARRIVAL_SECONDS:
+    # The range comes first: math.isfinite raises OverflowError on an int too large for a float, which json.loads
+    # makes of an integer literal of more than about 309 digits. A comparison is exact for any int, false for NaN.
+    if isinstance(ts, (int, float)) and not isinstance(ts, bool) and 0 < ts < MAX_ARRIVAL_SECONDS and math.isfinite(ts):
         out["arrival_ms"] = int(round(ts * 1000))
     return out
 

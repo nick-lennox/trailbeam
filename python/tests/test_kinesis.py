@@ -153,6 +153,29 @@ def test_lambda_record_vectors(case):
     assert {k: a.get(k) for k in case["want"]} == case["want"]
 
 
+def test_an_arrival_time_too_large_for_a_float_is_left_out_not_raised():
+    # json.loads makes an int too large for a float of a long integer literal; math.isfinite raises on it (QV-903).
+    event = json.loads('{"Records":[' + json.dumps(VECTORS["lambda_records"][0]["record"]).replace(
+        "1545084650.987", "1" + "0" * 400) + "]}")
+    assert "arrival_ms" not in _kinesis.lambda_record(event["Records"][0])
+    exporter = InMemorySpanExporter()
+    seen = []
+    wrapped(lambda e, c: seen.append(1), exporter)(event, ctx())
+    assert seen == [1]
+    [a] = attrs_of(exporter, "trailbeam receive")
+    assert "trailbeam.kinesis.arrival_timestamp_ms" not in a
+
+
+def test_a_parsing_bug_in_trailbeam_does_not_stop_the_handler(monkeypatch):
+    def boom(event):
+        raise RuntimeError("bug")
+
+    monkeypatch.setattr(ql, "kinesis_records", boom)
+    exporter = InMemorySpanExporter()
+    assert wrapped(lambda e, c: "ran", exporter)(copy.deepcopy(DOCS), ctx()) == "ran"
+    assert exporter.get_finished_spans() == ()
+
+
 @pytest.mark.parametrize("case", VECTORS["outcomes"], ids=lambda c: c["name"])
 def test_checkpoint_vectors(case):
     got = _kinesis.decide_outcomes(case["batch"], case.get("result"), case.get("report_batch_item_failures", True),
