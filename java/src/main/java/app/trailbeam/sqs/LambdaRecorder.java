@@ -367,7 +367,7 @@ final class LambdaRecorder {
       b.put("trailbeam.batch.size", (long) size);
       b.put("trailbeam.batch.index", (long) index);
       try {
-        Kinesis.putAll(b, Kinesis.dataAttrs(tb.capture, d.stream, d.data, d.partitionKey));
+        Kinesis.putAll(b, Kinesis.dataAttrs(tb.capture, d.stream, d.data));
       } catch (RuntimeException | StackOverflowError e) {
         debug("record data attributes", e);
         b.put("trailbeam.body.capture_status", Capture.STATUS_REDACTION_FAILED);
@@ -536,7 +536,7 @@ final class LambdaRecorder {
         copy.get(data);
       }
       Kinesis.Delivery d = Kinesis.delivery(r.getEventSource(), r.getEventSourceARN(), r.getEventID(),
-          k.getSequenceNumber(), arrival == null ? null : arrival.getTime(), data, k.getPartitionKey());
+          k.getSequenceNumber(), arrival == null ? null : arrival.getTime(), data);
       if (d != null) {
         out.add(d);
       }

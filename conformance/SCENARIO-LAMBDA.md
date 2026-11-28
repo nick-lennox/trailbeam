@@ -96,7 +96,7 @@ milliseconds, and `data`, the base64 of `{"case": ..., "n": ...}`. The handler r
 sequence numbers and throws on `kinesis-throw`. The truth line has `op` `KinesisInvoke`, `stream_arn`, `shard_id` and
 `records` `[{message_id, sequence_number, data, partition_key, arrival_ms}]`. The checker works out Lambda's checkpoint
 from the response (K5, `kinesis_checkpoint`) and expects a `kinesis.receive` and a `kinesis.outcome` per record with
-schema version 4, K4's attributes (with capture on, the data as the body and the partition key) and none of SQS's, the
+schema version 4, K4's attributes (with capture on, the data as the body; never the partition key, K6) and none of SQS's, the
 same times and ticks as an SQS invocation's, and fails a truth with step 7 that lacks either case. With steps 6 and 7 a
 run has 10 invocations and 28 spans. The Java driver plays step 7 on a third function from the image
 (`--kinesis-handler`, `--kinesis-env`): `TrailbeamKinesisLambdaWrapper` wrapping the kit's `KinesisHandler`. In Java the

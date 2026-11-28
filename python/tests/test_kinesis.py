@@ -88,10 +88,11 @@ def test_put_record_vectors(hooks, case):
         assert {k: a.get(k) for k in want} == want
         assert set(present) <= set(a)
         capture_on = "capture" in case
-        assert not {k for k in absent if not (capture_on and k in ("trailbeam.body", "trailbeam.kinesis.partition_key"))} & set(a)
+        assert not {k for k in absent if not (capture_on and k == "trailbeam.body")} & set(a)
         assert a["trailbeam.order.issued"] < a["trailbeam.order.returned"]
-        if not capture_on:  # K6: the data and the partition key stay in the process
-            assert "trailbeam.kinesis.partition_key" not in a and "trailbeam.body" not in a
+        assert "trailbeam.kinesis.partition_key" not in a  # K6: never exported
+        if not capture_on:  # K6: the data stays in the process
+            assert "trailbeam.body" not in a
 
 
 def test_a_call_that_raised_fails_every_entry_with_the_exception_type(hooks):
@@ -187,7 +188,7 @@ def test_data_is_decoded_only_with_capture_on(monkeypatch):
     assert len(calls) == 2
     assert (a["trailbeam.body"], a["trailbeam.body.capture_status"], a["trailbeam.body.format"]) == (
         "Hello, this is a test.", "captured", "text")
-    assert a["trailbeam.kinesis.partition_key"] == "1" and a["messaging.message.body.size"] == 22
+    assert "trailbeam.kinesis.partition_key" not in a and a["messaging.message.body.size"] == 22  # K6: never exported
 
 
 def test_a_thrown_exception_fails_the_batch_from_its_first_record_and_is_raised_again():

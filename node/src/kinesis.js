@@ -99,9 +99,9 @@ const UTF8 = new TextDecoder('utf-8', { fatal: true });
 /**
  * K6: the size of one record's data, and with body capture on for `stream`, its text, captured and redacted as a
  * body is (section 15). `raw`: the bytes a producer put; `b64`: a Lambda record's base64 `data`, decoded only when
- * capture is on. With capture on, the partition key is exported too, redacted.
+ * capture is on. The partition key is never exported (K6).
  */
-function dataAttrs(config, stream, raw, b64, partitionKey) {
+function dataAttrs(config, stream, raw, b64) {
   const out = {};
   const size = raw !== undefined ? raw.length : (typeof b64 === 'string' ? b64Size(b64) : undefined);
   if (size !== undefined) out['messaging.message.body.size'] = size;
@@ -109,9 +109,6 @@ function dataAttrs(config, stream, raw, b64, partitionKey) {
   if (!config.bodyOn(stream)) {
     out['trailbeam.body.capture_status'] = capture.STATUS_OFF;
     return out;
-  }
-  if (typeof partitionKey === 'string' && partitionKey) {
-    out['trailbeam.kinesis.partition_key'] = capture.redactText(partitionKey, config)[0];
   }
   if (raw === undefined) {
     if (size === undefined) {
@@ -183,7 +180,7 @@ function putRecordAttrs(config, operation, input, output, callError) {
         a['trailbeam.error_code'] = typeof code === 'string' && ERROR_CODE_RE.test(code) ? code : NO_SEQUENCE;
       }
     }
-    Object.assign(a, dataAttrs(config, stream, dataBytes(entry.Data), undefined, entry.PartitionKey));
+    Object.assign(a, dataAttrs(config, stream, dataBytes(entry.Data)));
     out.push(a);
   });
   return out;

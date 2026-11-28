@@ -31,7 +31,6 @@ SHARD_ID = "trailbeam.kinesis.shard_id"
 SEQUENCE_NUMBER = "trailbeam.kinesis.sequence_number"
 ARRIVAL_MS = "trailbeam.kinesis.arrival_timestamp_ms"
 RETRY = "trailbeam.kinesis.retry"
-PARTITION_KEY = "trailbeam.kinesis.partition_key"
 
 _STREAM_RE = re.compile(r"^[a-zA-Z0-9_.-]{1,128}\Z")
 _STREAM_ARN_RE = re.compile(r"^arn:aws[a-z-]*:kinesis:[a-z0-9-]{1,32}:[0-9]{12}:stream/([a-zA-Z0-9_.-]{1,128})\Z")

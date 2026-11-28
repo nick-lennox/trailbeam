@@ -866,12 +866,13 @@ def kinesis_expected(c: dict, header: dict, capture: bool) -> list[Expected]:
                "trailbeam.start_observed": False, "trailbeam.kinesis.arrival_timestamp_ms": r["arrival_ms"],
                "trailbeam.body.capture_status": "captured" if capture else "off"}
         rcv_should = {**should, "messaging.message.body.size": len(r["data"].encode("utf-8"))}
-        rcv_absent = sqs_only | {"trailbeam.order.issued", "trailbeam.outcome", "trailbeam.kinesis.retry"}
+        # K6: the partition key is never exported, capture on or off
+        rcv_absent = sqs_only | {"trailbeam.order.issued", "trailbeam.outcome", "trailbeam.kinesis.retry",
+                                 "trailbeam.kinesis.partition_key"}
         if capture:
             rcv["trailbeam.body"] = r["data"]
-            rcv["trailbeam.kinesis.partition_key"] = r["partition_key"]
-        else:  # K6: the data and the partition key stay in the process
-            rcv_absent |= {"trailbeam.body", "trailbeam.kinesis.partition_key"}
+        else:  # K6: the data stays in the process
+            rcv_absent.add("trailbeam.body")
         outcome, retry = decided[seq]
         o = {**common, "trailbeam.kind": "kinesis.outcome", "messaging.operation.type": "process",
              "trailbeam.outcome": outcome, "trailbeam.kinesis.retry": retry}

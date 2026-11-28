@@ -93,7 +93,7 @@ for (const c of PUT.cases) {
       const a = s.attributes;
       assert.deepStrictEqual(Object.fromEntries(Object.keys(want).map((k) => [k, a[k] === undefined ? null : a[k]])), want);
       for (const k of PUT.present) assert.ok(k in a, `${k} missing`);
-      const absent = PUT.absent.filter((k) => !(captureOn && ['trailbeam.body', 'trailbeam.kinesis.partition_key'].includes(k)));
+      const absent = PUT.absent.filter((k) => !(captureOn && k === 'trailbeam.body')); // K6: the partition key never
       for (const k of absent) assert.ok(!(k in a), `${k} present`);
       assert.ok(a['trailbeam.order.issued'] < a['trailbeam.order.returned']);
     });
@@ -200,9 +200,10 @@ test('data is decoded only with capture on', async () => {
   await on.handler(clone(DOCS), ctx());
   const a = on.attrs('trailbeam receive')[0];
   assert.deepStrictEqual(
-    [a['trailbeam.body'], a['trailbeam.body.capture_status'], a['trailbeam.body.format'], a['trailbeam.kinesis.partition_key'], a['messaging.message.body.size']],
-    ['Hello, this is a test.', 'captured', 'text', '1', 22],
+    [a['trailbeam.body'], a['trailbeam.body.capture_status'], a['trailbeam.body.format'], a['messaging.message.body.size']],
+    ['Hello, this is a test.', 'captured', 'text', 22],
   );
+  assert.ok(!('trailbeam.kinesis.partition_key' in a)); // K6: never exported
 });
 
 test('with capture on, data that is not UTF-8 or not base64 is not exported', async () => {

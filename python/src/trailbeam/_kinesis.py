@@ -83,11 +83,10 @@ def _b64_size(data: str) -> Optional[int]:
     return len(data) // 4 * 3 - (len(data) - len(data.rstrip("=")))
 
 
-def data_attrs(config: _capture.Config, stream: str, raw: Optional[bytes], b64: Optional[str] = None,
-               partition_key: Any = None) -> dict:
+def data_attrs(config: _capture.Config, stream: str, raw: Optional[bytes], b64: Optional[str] = None) -> dict:
     """K6: the size of one record's data, and with body capture on for ``stream``, its text, captured and redacted
     as a body is (section 15). ``raw``: the bytes a producer put; ``b64``: a Lambda record's base64 ``data``, which is
-    decoded only when capture is on. With capture on, the partition key is exported too, redacted."""
+    decoded only when capture is on. The partition key is never exported (K6)."""
     out: dict = {}
     size = len(raw) if raw is not None else (_b64_size(b64) if isinstance(b64, str) else None)
     if size is not None:
@@ -97,8 +96,6 @@ def data_attrs(config: _capture.Config, stream: str, raw: Optional[bytes], b64: 
     if not config.body_on(stream):
         out["trailbeam.body.capture_status"] = _capture.STATUS_OFF
         return out
-    if isinstance(partition_key, str) and partition_key:
-        out["trailbeam.kinesis.partition_key"] = _capture.redact_text(partition_key, config)[0]
     if raw is None:
         if size is None:
             out["trailbeam.body.capture_status"] = STATUS_NOT_TEXT
@@ -173,7 +170,7 @@ def put_record_attrs(config: _capture.Config, operation: str, params: Any, resul
             else:
                 a["trailbeam.result"] = "failed"
                 a["trailbeam.error_code"] = code if isinstance(code, str) and _ERROR_CODE_RE.match(code) else NO_SEQUENCE
-        a.update(data_attrs(config, stream, _data_bytes(entry.get("Data")), partition_key=entry.get("PartitionKey")))
+        a.update(data_attrs(config, stream, _data_bytes(entry.get("Data"))))
         out.append(a)
     return out
 

@@ -394,8 +394,8 @@ const s3 = trailbeam.instrument(new S3Client({}));
 each entry of a `PutRecord` or `PutRecords` call records a `trailbeam put_record` span (schema version 4). An
 accepted entry carries its shard ID and sequence number, the record's key on the timeline. A failed entry carries
 the error code Kinesis returned (`ProvisionedThroughputExceededException`, `InternalFailure`) and no key. The data's
-size is always recorded. The data itself and the partition key are recorded only for streams named in
-`capture: { bodyQueues: [...] }`, redacted as message bodies are; data that is not UTF-8 text gets
+size is always recorded. The data itself is recorded only for streams named in
+`capture: { bodyQueues: [...] }`, redacted as message bodies are, and the partition key never is; data that is not UTF-8 text gets
 `trailbeam.body.capture_status: not_text`. The request is never changed.
 
 ```js
