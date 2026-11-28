@@ -33,6 +33,8 @@ def message(db: Store, message_id: str, now_ns: int, lambda_timeout_s: int,
         times = [r["time_ns"] for r in rows]
         cancels = db.consumer_cancels({r["queue"] for r in rows if r["kind"] == "receive"}, min(times), max(times))
         return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, cancels=cancels)
+    if sns.is_delivery(rows[0]["mid"]):  # contract section 29: on no queue, so no purge applies; its publish
+        return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, (), sns_publishes(db, rows))
     purges = purge.read(db, {r["queue"] for r in rows},
                         {queues.key(r["queue"], r["queue_url"]) for r in rows if r["kind"] in ("send", "receive")})
     return timeline.build(rows, now_ns, lambda_timeout_s, max_receive_counts, purges,

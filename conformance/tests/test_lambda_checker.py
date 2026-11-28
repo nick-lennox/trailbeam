@@ -384,3 +384,62 @@ def test_cli_check(tmp_path):
     ok = subprocess.run(base + ["--spans", str(f / f"{name}.spans.jsonl")], capture_output=True, text=True)
     assert ok.returncode == 0, ok.stdout + ok.stderr
     assert "PASS, 14 of 14" in ok.stdout
+
+
+# -- SNS delivered straight to the function (contract 3.8, section 29; SCENARIO-LAMBDA.md step 6) -------------------
+
+SNS_FIXTURE = "python-lambda-sns-alone"  # the Python wrapper, run with the poller's --sns
+
+
+@pytest.fixture
+def sns_run():
+    return load(SNS_FIXTURE)
+
+
+def sns_spans(spans, calls, name, case):
+    return ours(spans, name, case, calls)
+
+
+def test_the_recorded_sns_run_passes(sns_run):
+    report = run_check(*sns_run)
+    assert report.ok, checker.render(report)
+    # 14 spans of the SQS steps, and a receive and an outcome for each of the 2 SNS invocations
+    assert report.expected == report.matched == report.spans == 18
+
+
+def test_an_sns_delivery_must_be_kind_sns_deliver(sns_run):
+    def m(spans, calls):
+        put(sns_spans(spans, calls, "receive", "sns-success")[0], "trailbeam.kind", "string", "sqs.receive")
+    text = broken(sns_run, m)
+    assert "topic kit-fixture-python-lambda-sns-alone-topic" in text and "trailbeam.kind" in text and "sns.deliver" in text
+
+
+def test_an_sns_delivery_must_not_carry_sqs_fields(sns_run):
+    def m(spans, calls):
+        put(sns_spans(spans, calls, "receive", "sns-success")[0], "trailbeam.receive_count", "int", 1)
+    assert "trailbeam.receive_count: must not be set here" in broken(sns_run, m)
+
+
+def test_an_sns_delivery_needs_the_envelope_fields(sns_run):
+    def m(spans, calls):
+        del sns_spans(spans, calls, "receive", "sns-success")[0].attributes["trailbeam.sns.topic_arn"]
+    assert "trailbeam.sns.topic_arn: missing" in broken(sns_run, m)
+
+
+def test_a_thrown_sns_handler_is_failed_exception(sns_run):
+    def m(spans, calls):
+        put(sns_spans(spans, calls, "outcome", "sns-throw")[0], "trailbeam.outcome", "string", "failed_reported")
+    assert "trailbeam.outcome: expected failed_exception, got failed_reported" in broken(sns_run, m)
+
+
+def test_an_sns_run_needs_both_sns_cases(sns_run):
+    def m(spans, calls):
+        throw = next(c for c in calls if c["case"] == "sns-throw")
+        calls.remove(throw)
+        spans[:] = [s for s in spans if s.get("faas.invocation_id") != throw["request_id"]]
+    assert "an SNS delivery that failed" in broken(sns_run, m)
+
+
+def test_sns_timestamps():
+    assert checker.sns_timestamp_ms("2019-01-02T12:45:07.000Z") == 1546433107000
+    assert checker.sns_timestamp_ms("2026-11-28T10:00:00.123Z") == 1795860000123

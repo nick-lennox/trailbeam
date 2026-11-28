@@ -96,7 +96,16 @@ A timeout or out-of-memory kill leaves a receive with no outcome. The wrapper ca
 inside the process. Trailbeam infers it. `BaseException` subclasses that are not `Exception`, such as
 `SystemExit`, are not caught and produce no outcome.
 
-Events without SQS records go to the handler unchanged. `messaging.client.id` is
+**A function subscribed to an SNS topic** (contract section 29, revision 3.8) needs nothing more: the same
+decorator recognises records with `EventSource: aws:sns`. For each one it emits a `trailbeam receive` of kind
+`sns.deliver` before the handler, with the topic, the SNS `MessageId` and the subscription, and a `trailbeam outcome` of
+kind `sns.outcome` after it: `success` when the handler returned, `failed_exception` when it threw (an SNS trigger has
+no `batchItemFailures`). Trailbeam joins them to the `trailbeam publish` of the boto3 hooks, so publish, each attempt
+and its outcome are one message, and says when the function failed the attempts Lambda makes by default (the event is
+then probably dropped, unless the function has an on-failure destination or a dead-letter queue). Error text is turned
+on for such a function by the topic's name in `capture={"error_queues": [...]}`. The message body is not read.
+
+Events without SQS or SNS records go to the handler unchanged. `messaging.client.id` is
 `AWS_LAMBDA_LOG_STREAM_NAME`.
 
 ### `trailbeam.aws_lambda.wrap` reference

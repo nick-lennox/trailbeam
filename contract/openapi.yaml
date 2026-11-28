@@ -4475,7 +4475,13 @@ components:
         timeout. `purged`: a recorded `PurgeQueue` call that SQS accepted on the message's queue started
         after the message's newest step ended, so SQS removed it (contract section 18); `purge` says which
         call. `not_deleted`: none of these.
-      enum: [deleted, deleted_inferred, purged, processing, not_deleted]
+        An SNS message delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29, added in
+        3.8) is on no queue and has states of its own, from its latest attempt: `processed` (the handler returned),
+        `processing`, `failed` (it threw or ended without an outcome, and fewer than 3 attempts were seen: Lambda may
+        retry it) and `probably_dropped` (3 or more attempts seen, the latest failed: Lambda discards the event after
+        its default 2 retries unless the function has an on-failure destination or a dead-letter queue; Trailbeam
+        does not read those settings).
+      enum: [deleted, deleted_inferred, purged, processing, not_deleted, processed, failed, probably_dropped]
     Purge:
       type: object
       description: |
@@ -5130,6 +5136,8 @@ components:
         routing_key_hmac: {type: string, description: 'RabbitMQ: instead of `routing_key`, its keyed hash (32 hex characters), when the package did not export the key because body capture is off for the queue (A5, revision 4.1).'}
         x_delivery_count: {type: integer, description: 'RabbitMQ: the `x-delivery-count` header: failed returns, checked against `x-delivery-limit`.'}
         x_acquired_count: {type: integer, description: 'RabbitMQ: the `x-acquired-count` header: every earlier delivery.'}
+        topic_arn: {type: [string, 'null'], description: 'An SNS delivery straight to a Lambda function (contract section 29): the topic. Its `receive_count` is null: SNS gives none.'}
+        subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`.'}
         dead_letter:
           type: object
           description: 'RabbitMQ: the newest entry of the `x-death` header (A8).'
@@ -5232,6 +5240,13 @@ components:
       properties:
         type: {const: published}
         source: {type: string, const: sns_publish, description: 'A topic-level step: the span names no SQS message.'}
+        sends_this_message:
+          type: boolean
+          const: true
+          description: |
+            Only on a message SNS delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29):
+            this publish is that message's send, and `send_observed` is true. Absent on an SQS subscriber's message,
+            for which the publish stays the topic's step.
         topic: {type: string, description: The topic's name.}
         topic_arn: {type: string}
         sns_message_id: {type: string, description: The SNS message ID SNS returned for the publish.}
@@ -5669,8 +5684,10 @@ components:
             this `message_id`; `requeue_loop`: requeued with `basic.nack` at least 3 times on one queue, which on
             RabbitMQ 4.3 and later never reaches `x-delivery-limit`; `x_death_not_a_move`: a delivery's `x-death`
             names a queue whose latest delivery is still held by its consumer or was acked, so it is not shown as
-            a move (`x-death` is publisher-controlled; span-contract-amqp.md A8).
-          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move]
+            a move (`x-death` is publisher-controlled; span-contract-amqp.md A8). An SNS delivery to a Lambda function
+            (contract section 29): `sns_attempt_failed`, the latest attempt failed and Lambda may retry it;
+            `sns_probably_dropped`, 3 or more attempts failed and the event was probably discarded.
+          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped]
         message: {type: string, description: The notice in words.}
         queue: {type: string, description: '`requeue_loop`: the queue. `x_death_not_a_move`: the queue x-death names.'}
         vhost: {type: [string, 'null'], description: '`requeue_loop`, `x_death_not_a_move`: the queue''s virtual host.'}

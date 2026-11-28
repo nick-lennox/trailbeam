@@ -27,13 +27,15 @@ def main(workdir: str, run: str, name: str) -> None:
     handles = []
     for c in calls:
         for m in c.get("messages", []) + c.get("records", []):  # records: a Lambda invocation's event
-            handles.append(m["receipt_handle"])
+            if "receipt_handle" in m:  # an SNS record (SnsInvoke) has none
+                handles.append(m["receipt_handle"])
         for e in c.get("entries", []):
             if e.get("receipt_handle"):
                 handles.append(e["receipt_handle"])
         if c.get("receipt_handle"):
             handles.append(c["receipt_handle"])
-    from_sqs = {m["receipt_handle"] for c in calls for m in c.get("messages", []) + c.get("records", [])}
+    from_sqs = {m["receipt_handle"] for c in calls for m in c.get("messages", []) + c.get("records", [])
+                if "receipt_handle" in m}
     new_handle = {}
     for h in handles:
         if h not in new_handle:
@@ -50,7 +52,8 @@ def main(workdir: str, run: str, name: str) -> None:
     for line in truth_lines:
         row = json.loads(line)
         for m in row.get("messages", []) + row.get("records", []):
-            m["receipt_handle"] = new_handle[m["receipt_handle"]]
+            if "receipt_handle" in m:
+                m["receipt_handle"] = new_handle[m["receipt_handle"]]
         for e in row.get("entries", []):
             if e.get("receipt_handle"):
                 e["receipt_handle"] = new_handle[e["receipt_handle"]]

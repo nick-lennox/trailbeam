@@ -22,6 +22,8 @@ import json
 import re
 from typing import Iterable, Mapping, NamedTuple, Optional
 
+from . import systems
+
 KIND = "publish"
 OPERATIONS = ("Publish", "PublishBatch")
 
@@ -186,3 +188,63 @@ def as_row(p: Mapping) -> dict:
     out["kind"] = KIND
     out["row"] = -(1 << 40) - int(p["row"])
     return out
+
+
+# ---- SNS delivered straight to a Lambda function (contract revision 3.8, section 29) ----------------------------
+# Such a message is keyed ``~aws.sns~<MessageId>`` (systems.py): its receives are the wrapper's ``sns.deliver`` spans,
+# one per attempt, and its outcomes the ``sns.outcome`` spans. SNS invokes the function asynchronously, so Lambda
+# retries a failed attempt (2 more times by default, MaximumRetryAttempts 0 to 2) and then discards the event unless
+# the function has an on-failure destination or a dead-letter queue. Trailbeam does not read those settings.
+
+PROCESSED = "processed"                 # the latest attempt's handler returned
+FAILED = "failed"                       # the latest attempt failed, and fewer than DEFAULT_ATTEMPTS were seen
+PROBABLY_DROPPED = "probably_dropped"   # DEFAULT_ATTEMPTS or more attempts seen, the latest failed
+STATES = (PROCESSED, FAILED, PROBABLY_DROPPED)
+DEFAULT_ATTEMPTS = 3  # the first attempt and Lambda's default 2 retries of an asynchronous invocation
+
+
+def is_delivery(mid: Optional[str]) -> bool:
+    """The message is an SNS delivery straight to a Lambda function (section 29), not an SQS message."""
+    return systems.system_of(mid) == systems.SNS
+
+
+def attempt_outcomes(rows) -> dict:
+    """receive row ID -> the outcome row of that attempt, for the receives that have one. ``rows``: the message's
+    rows sorted by (time_ns, row). An outcome belongs to the latest receive with its ``faas_invocation_id`` that is not
+    after it, so the pairing holds whether or not Lambda reuses the request ID on a retry (not verified, 29.4)."""
+    out: dict = {}
+    last_receive: dict = {}
+    for r in rows:
+        inv = r["faas_invocation_id"]
+        if r["kind"] == "receive":
+            last_receive[inv] = r["row"]
+        elif r["kind"] == "outcome" and inv in last_receive and last_receive[inv] not in out:
+            out[last_receive[inv]] = r
+    return out
+
+
+def delivery_state(attempts: int, latest_outcome: Optional[str], waiting: bool) -> str:
+    """The ``state`` of an SNS delivery: ``processing`` while the latest attempt has no outcome and the Lambda timeout
+    has not passed (``waiting``), else PROCESSED, FAILED or PROBABLY_DROPPED. An attempt with no outcome after the
+    timeout failed (Lambda retries a timeout like an error)."""
+    if latest_outcome == "success":
+        return PROCESSED
+    if waiting:
+        return "processing"
+    return PROBABLY_DROPPED if attempts >= DEFAULT_ATTEMPTS else FAILED
+
+
+def delivery_notice(state: str, attempts: int) -> Optional[dict]:
+    if state == PROBABLY_DROPPED:
+        return {"code": "sns_probably_dropped", "message":
+                f"The function failed {attempts} attempts at this SNS message, the latest included. Lambda tries an "
+                f"asynchronous invocation {DEFAULT_ATTEMPTS} times by default and then discards the event, unless the "
+                f"function has an on-failure destination or a dead-letter queue. Trailbeam does not read the "
+                f"function's settings, so the message was probably dropped unless one of those is set."}
+    if state == FAILED:
+        return {"code": "sns_attempt_failed", "message":
+                f"The latest attempt failed ({attempts} seen). By default Lambda retries an asynchronous invocation "
+                f"twice, about 1 and then 2 minutes later. If the function allows fewer retries, or the event's "
+                f"maximum age has passed, Lambda discarded it instead, unless the function has an on-failure "
+                f"destination or a dead-letter queue."}
+    return None

@@ -37,7 +37,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 
 from .sns import valid_topic_arn
 from . import eventbridge, s3
-from .systems import RABBITMQ, SQS, message_key
+from .systems import RABBITMQ, SNS, SQS, message_key
 
 SCOPE_NAME = "trailbeam"
 SCHEMA_VERSION = 3
@@ -51,6 +51,14 @@ DEFAULT_KEY_ID = "b5e633f7"  # key ID of the published default key, contract sec
 DELETE_OPS = {"DeleteMessage", "DeleteMessageBatch"}
 VISIBILITY_OPS = {"ChangeMessageVisibility", "ChangeMessageVisibilityBatch"}
 OUTCOMES = {"success", "failed_reported", "failed_invalid_response", "failed_exception"}
+# Revision 3.8, section 29: an SNS delivery straight to a Lambda function. ``sns.deliver`` is read as a receive and
+# ``sns.outcome`` as an outcome, of the message ``~aws.sns~<MessageId>`` (systems.py). SNS invokes the function
+# asynchronously: no receipt handle, no receive count, no batchItemFailures.
+SNS_DELIVERY_KINDS = {"sns.deliver": "receive", "sns.outcome": "outcome"}
+SNS_OUTCOMES = {"success", "failed_exception"}
+# SQS's fields an SNS delivery has none of: anything a span sends under these names is not read.
+_SQS_ONLY = ("queue_url", "receipt_hmac", "key_id", "receive_count", "sent_ts_ms", "first_receive_ts_ms",
+             "dlq_source_arn", "result", "error_code", "visibility_timeout", "batch_entry_id")
 
 # Span attribute -> record field, with the expected Python type.
 _FIELDS = {
@@ -267,6 +275,8 @@ def _event_kind(attrs: dict) -> Optional[str]:
         return "receive"
     if kind == "sqs.outcome":
         return "outcome"
+    if kind in SNS_DELIVERY_KINDS and attrs.get("messaging.operation.name") == "LambdaEvent":
+        return SNS_DELIVERY_KINDS[kind]
     if kind == "sqs.purge" and attrs.get("messaging.operation.name") == "PurgeQueue":
         return "purge"
     if kind == "sns.publish" and attrs.get("messaging.operation.name") in ("Publish", "PublishBatch"):
@@ -316,6 +326,8 @@ def to_record(resource: dict, trace_id: str, span_id: str, start_ns: int, end_ns
         if typ is int and isinstance(v, str) and v.lstrip("-").isdigit():
             v = int(v)
         rec[name] = v if isinstance(v, typ) and not isinstance(v, bool) and v != "" else None
+    if attrs.get("trailbeam.kind") in SNS_DELIVERY_KINDS:
+        return _sns_delivery(rec, attrs)
     missing = [f for f in _REQUIRED[kind] if rec[f] is None]
     if missing:
         return None, f"{kind} span without {', '.join(missing)}"
@@ -339,6 +351,27 @@ def to_record(resource: dict, trace_id: str, span_id: str, start_ns: int, end_ns
         return None, f"unknown trailbeam.outcome {rec['outcome']!r}"
     if kind not in ("publish", "put_event", "s3_upload"):  # an SNS message ID, event ID or object key names no message
         rec["message_id"] = message_key(SQS, rec["message_id"])
+    rec["attributes"] = attrs
+    return rec, ""
+
+
+def _sns_delivery(rec: dict, attrs: dict) -> tuple[Optional[dict], str]:
+    """A ``sns.deliver`` or ``sns.outcome`` span (section 29.3) as a receive or outcome record of the message
+    ``~aws.sns~<MessageId>``: (record, "") or (None, reason)."""
+    name = attrs["trailbeam.kind"]
+    if attrs.get("messaging.system.name") != SNS:
+        return None, f"{name} span with messaging.system.name {attrs.get('messaging.system.name')!r}; needs {SNS!r}"
+    missing = [f for f in ("queue", "message_id", "faas_invocation_id") if rec[f] is None]
+    if missing:
+        return None, f"{name} span without {', '.join(missing)}"
+    arn = attrs.get("aws.sns.topic.arn")
+    if not valid_topic_arn(arn) or arn.rsplit(":", 1)[-1] != rec["queue"]:
+        return None, f"{name} span without a valid aws.sns.topic.arn naming its topic"
+    if rec["kind"] == "outcome" and rec["outcome"] not in SNS_OUTCOMES:
+        return None, f"{name} span with trailbeam.outcome {rec['outcome']!r}; not success or failed_exception"
+    for f in _SQS_ONLY:
+        rec[f] = None
+    rec["message_id"] = message_key(SNS, rec["message_id"])
     rec["attributes"] = attrs
     return rec, ""
 
