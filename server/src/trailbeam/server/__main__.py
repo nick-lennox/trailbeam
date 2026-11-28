@@ -14,7 +14,7 @@ import threading
 import time
 
 from . import __version__
-from . import access, alerts_api, auth, config, first_admin, github, mail, oidc, passkeys, proxy_auth as proxy_auth_mod, trace_links, ui_files
+from . import access, alerts_api, alerts_scheduler, auth, config, first_admin, github, mail, oidc, passkeys, proxy_auth as proxy_auth_mod, trace_links, ui_files
 from .accounts import Accounts
 from .backpressure import DEFAULT_MAX_PENDING, DEFAULT_MAX_WAIT_S, IngestGate
 from .db import SqliteStore, parse_queue_list
@@ -333,6 +333,7 @@ def serve(a: argparse.Namespace, on_listening=None) -> None:
     try:
         accounts_on = bool(a.accounts) or access.switch_on(os.environ)
         alerts_api.allow_private_webhooks(os.environ)  # a typo stops the start, before anything is opened
+        alerts_scheduler.check_every_min(os.environ)  # the same for TRAILBEAM_ALERT_CHECK (QV-825)
     except ValueError as e:
         logging.getLogger("trailbeam.server").error("%s", e)
         sys.exit(2)
