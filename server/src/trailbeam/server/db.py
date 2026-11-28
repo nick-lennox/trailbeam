@@ -35,7 +35,7 @@ import time
 from typing import Callable, Iterable, Iterator, Optional
 
 from . import body_table, eventbridge, migrations, purge, queues, rollup, s3, sns, summary_table
-from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split
+from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split, service_sql as events_service_sql
 from .otlp import AMQP_KINDS, RECORD_FIELDS
 from .store import (MAX_CANCELS, next_seq, SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, PurgeStep, Store, StoreFull,
                     StuckCandidate, TenantActivity, WriterBusy)
@@ -607,13 +607,13 @@ class SqliteStore(Store):
                   "error_code, outcome, error_type, receive_count, visibility_timeout, queue_url")
 
     @staticmethod
-    def _step_where(queue, service, kinds) -> tuple[str, list]:
+    def _step_where(queue, service, kinds, service_col: str = "service_name") -> tuple[str, list]:
         ks = kinds or STEP_KINDS
         where, p = f" AND kind IN ({', '.join('?' * len(ks))})", list(ks)
         if queue is not None:
             where, p = where + " AND queue = ?", p + [queue]
         if service is not None:
-            where, p = where + " AND service_name = ?", p + [service]
+            where, p = where + events_service_sql(service_col, "?", service), p + [service]
         return where, p
 
     def step_rows(self, from_ns: int, to_ns: int, limit: int, *, queue: Optional[str] = None,
@@ -659,7 +659,7 @@ class SqliteStore(Store):
                         f"WHERE time_ns >= ? AND time_ns < ?{where} GROUP BY kind, b", (bucket_ns, a, b, *p)):
                     out[(bk, kind)] = out.get((bk, kind), 0) + sign * n
             if hours:
-                rwhere = where.replace("service_name = ?", "service = ?")
+                rwhere, _ = self._step_where(queue, service, kinds, "service")
                 for bk, kind, n in c.execute(
                         f"SELECT hour / ? AS b, kind, SUM(n) FROM step_rollup "
                         f"WHERE hour >= ? AND hour < ?{rwhere} GROUP BY kind, b",

@@ -1806,6 +1806,10 @@ def _step_traffic(seed: int, t0_ns: int, hours: int = 6) -> list:
         p, w = Consumer(rnd.choice(["checkout-api", "billing-api"])), Consumer("orders-worker")
         q, t, mid = rnd.choice(["orders", "payments"]), t0_ns + rnd.randrange(hours * 3600) * SEC, f"s{seed}-{i}"
         rec = records([p.send(t, mid, queue=q)])
+        if i % 7 == 0:  # QV-886: a sender without service.name (NULL), and one that names itself unknown_service
+            rec[0]["service_name"] = None
+        elif i % 7 == 1:
+            rec[0]["service_name"] = "unknown_service"
         late = t + rnd.choice([1, 50, 1800, 5400]) * SEC
         rec += records([w.receive(late, mid, f"rh-{seed}-{i}", queue=q)])
         settle = (w.delete(late + SEC, f"rh-{seed}-{i}", queue=q) if rnd.random() < 0.7 else
@@ -1823,7 +1827,8 @@ def _event_answers(s, t0_ms: int) -> list:
     out = []
     for a, b in [(t0_ms - 3 * 86_400_000 + 17, t0_ms + 4 * 86_400_000), (t0_ms + 1, t0_ms + 5 * 3_600_000 - 1),
                  (t0_ms + 1_800_000, t0_ms + 86_400_000 + 1)]:
-        for kw in [{}, {"queue": "orders"}, {"service": "billing-api"}, {"kinds": ("delete", "outcome")},
+        for kw in [{}, {"queue": "orders"}, {"service": "billing-api"}, {"service": "unknown_service"},
+                   {"kinds": ("delete", "outcome")},
                    {"service": "orders-worker", "kinds": ("send",)}]:
             first = events.page(s, a, b, 7, **kw)
             out.append(json.dumps(first, sort_keys=True))

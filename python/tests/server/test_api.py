@@ -233,6 +233,16 @@ def test_services_without_a_name_and_unknown_service_are_one_row(server):
     # named spans only in the range before, nameless ones in this one: reporting, not also gone quiet
     d = get(server, f"/api/services?from_ms={t_ms + 80_000}&to_ms={t_ms + 139_999}")[1]
     assert [(x["service"], x["spans"], x["gone_quiet"]) for x in d["services"]] == [("unknown_service", 1, False)]
+    # QV-886: the row's spans are the ones its name finds on the other pages: /api/events?service=unknown_service
+    # gives both, rows and counts, and the Event explorer names the nameless one unknown_service, not ""
+    w = f"from_ms={t_ms + 60_000}&to_ms={t_ms + 119_999}"
+    e = get(server, f"/api/events?{w}&service=unknown_service")[1]
+    assert [(x["message_id"], x["service_name"]) for x in e["events"]] == [("m-2", None), ("m-1", "unknown_service")]
+    assert e["histogram"]["total"] == 2
+    assert [x["message_id"] for x in get(server, f"/api/events?{w}&service=unknown_service&message_id=m-2")[1]["events"]] == ["m-2"]
+    assert get(server, f"/api/events?{w}&service=x")[1]["events"] == []
+    t = get(server, f"/api/timeline-events?{w}")[1]
+    assert sorted((x["messageId"], x["service"]) for x in t["events"]) == [("m-1", "unknown_service"), ("m-2", "unknown_service")]
 
 
 def test_window_is_at_most_400_days(server):

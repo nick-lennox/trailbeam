@@ -71,6 +71,9 @@ export type Ev = {
 /* An event kind's name, for the Event filter and an event with no call: a kind covers several SQS calls (a receive is
    a consumer's ReceiveMessage or a Lambda trigger's poll; a delete is DeleteMessage, DeleteMessageBatch or inferred),
    so the kind is not named after one of them. */
+/** A span without service.name, as the Services page names it (the server's queues.NO_SERVICE). */
+export const NO_SERVICE = "unknown_service";
+
 export const EVENT_NAME: Record<EventKind, string> = {
   send: "Send",
   receive: "Receive",
@@ -238,7 +241,8 @@ export function eventsOfTimeline(t: Doc, o: TimelineEventsOptions = {}): Ev[] {
   const urls = o.urls instanceof Map ? o.urls : new Map(Object.entries((o.urls ?? {}) as Record<string, string>));
   const metas = o.metas ?? [];
 
-  const svc = (e: Doc) => ((e.consumer as Doc | undefined)?.service_name as string | undefined) ?? "";
+  // a span without service.name: NO_SERVICE, as the Services page and /api/events?service= name it (QV-886)
+  const svc = (e: Doc) => ((e.consumer as Doc | undefined)?.service_name as string | undefined) || NO_SERVICE;
   const sends = evs.filter((e) => e.type === "sent");
   const receives = evs.filter((e) => e.type === "received");
   const outcomes = evs.filter((e) => e.type === "lambda_outcome");

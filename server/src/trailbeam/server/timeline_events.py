@@ -210,8 +210,8 @@ def events_of_timeline(t: dict, *, urls: Optional[dict] = None, places: Optional
 
     def svc(e) -> str:
         c = e.get("consumer") or {}
-        v = c.get("service_name")
-        return "" if v is None else v
+        # a span without service.name: queues.NO_SERVICE, as the Services page and /api/events?service= name it (QV-886)
+        return c.get("service_name") or queues_mod.NO_SERVICE
 
     sends = [e for e in evs if e.get("type") == "sent"]
     receives = [e for e in evs if e.get("type") == "received"]
