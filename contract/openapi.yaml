@@ -4944,7 +4944,7 @@ components:
           type: object
           additionalProperties: false
           description: Present on a Kinesis Data Streams record only (span-contract-kinesis.md K7).
-          required: [stream, stream_arn, shard_id, sequence_number, shard_blocked, failed_in_a_row]
+          required: [stream, stream_arn, shard_id, sequence_number, shard_blocked, failed_in_a_row, function, functions]
           properties:
             stream: {type: string, description: The stream's name.}
             stream_arn: {type: [string, 'null'], description: 'The stream''s ARN, when a span carried it. When the spans name more than one, the ARN whose attempts decide the state (span-contract-kinesis.md K7).'}
@@ -4952,6 +4952,20 @@ components:
             sequence_number: {type: [string, 'null'], description: 'Kinesis''s sequence number, as decimal text (up to 129 digits).'}
             shard_blocked: {type: boolean, description: 'This record is holding back its shard: `state` is `blocking_shard`.'}
             failed_in_a_row: {type: integer, description: 'Attempts, counted back from the latest, after which Lambda resumed the shard at this record.'}
+            function: {type: [string, 'null'], description: 'The function (`faas.name`) whose attempts decide the state: of the functions reading the stream, the one worst off (span-contract-kinesis.md K7). Null with no attempt.'}
+            functions:
+              type: array
+              description: 'One entry per stream ARN and function whose attempts the record has, in the order first seen. Each function on a stream has its own event source mapping and checkpoint, so each has its own state; `state` is the worst of them.'
+              items:
+                type: object
+                additionalProperties: false
+                required: [function, stream_arn, state, attempts, failed_in_a_row]
+                properties:
+                  function: {type: [string, 'null']}
+                  stream_arn: {type: [string, 'null']}
+                  state: {type: string, enum: [processed, processing, will_be_retried, blocking_shard]}
+                  attempts: {type: integer}
+                  failed_in_a_row: {type: integer}
     Group:
       type: object
       additionalProperties: false
@@ -5164,7 +5178,7 @@ components:
         x_acquired_count: {type: integer, description: 'RabbitMQ: the `x-acquired-count` header: every earlier delivery.'}
         topic_arn: {type: [string, 'null'], description: 'An SNS delivery straight to a Lambda function (contract section 29): the topic. Its `receive_count` is null: SNS gives none.'}
         subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`.'}
-        function: {type: string, description: 'An SNS delivery to a Lambda function: the function (`faas.name`) this message''s attempts are of (contract section 29.3).'}
+        function: {type: string, description: 'An SNS delivery to a Lambda function: the function (`faas.name`) this message''s attempts are of (contract section 29.3). A Kinesis receive or outcome: the function whose attempt it is (span-contract-kinesis.md K7).'}
         stream_arn: {type: string, description: 'Kinesis (span-contract-kinesis.md K4): the record''s `eventSourceARN`. Its `receive_count` is null: Kinesis gives none.'}
         shard_id: {type: string, description: 'Kinesis: the shard, from the record''s `eventID`.'}
         sequence_number: {type: string, description: 'Kinesis: the record''s sequence number.'}
@@ -5247,6 +5261,7 @@ components:
             past it. `from_this_record`: it resumes the shard from this record (the lowest failed one, or the batch's
             first when the handler threw). `after_earlier_failure`: a record before it failed, so it is delivered again.
         will_be_retried: {type: boolean, description: 'Kinesis only: `retry` is not `none`.'}
+        function: {type: string, description: 'Kinesis only: the function (`faas.name`) whose attempt this outcome ends (span-contract-kinesis.md K7).'}
     QueuePurgedStep:
       allOf: [{$ref: '#/components/schemas/RecordedStep'}]
       description: |

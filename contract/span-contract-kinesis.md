@@ -183,9 +183,16 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
   outcome and Trailbeam's Lambda timeout has not passed; `blocking_shard` when the record's latest 2 or more attempts
   each ended at `from_this_record`; otherwise `will_be_retried`. A put with no delivery yet is `not_delivered`.
   `blocking_shard` and `will_be_retried` come with a notice (`kinesis_shard_blocked`, `kinesis_will_be_retried`).
+- **More than one function on a stream.** Every Lambda function reading a stream has its own event source mapping,
+  with its own checkpoint in each shard, and receives the same record with the same `eventID`, so their attempts
+  share the record's key. The attempts are counted per stream ARN and function (`faas.name`): the state above is
+  worked out for each, and the record shows the worst, as below. One function blocking its shard is never hidden by
+  another function's success, and another function's success never resets the count of failures in a row. Each
+  `received` and `lambda_outcome` step names its `function`, and the `kinesis` object lists each function's state
+  (`functions`).
 - **More than one record under one key** (K2). The attempts of each stream ARN are counted apart: the state above is
   worked out for each ARN's attempts, and the record shows the worst (`blocking_shard`, then `will_be_retried`, then an
-  attempt with no outcome yet, then `processed`; a tie goes to the ARN seen last), with that ARN as its `stream_arn`.
+  attempt with no outcome yet, then `processed`; a tie goes to the ARN seen last), with that ARN as its `stream_arn` (and with several functions, per ARN and function).
   So a success in one account never hides another account's record blocking its shard. When the key's spans name two
   or more stream ARNs, or two or more puts were given this sequence number (Kinesis never gives one to two records of
   one stream, so these are different records), the record has the notice `kinesis_records_merged`. Its steps stay on
@@ -193,7 +200,8 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
   Trailbeam does not read the mapping's retry settings, so a record whose retries ran out, or that expired, stays in
   the last state it was seen in.
 - The timeline has a `kinesis` object: the stream, its ARN (the deciding ARN when there are several), the shard, the sequence number, `shard_blocked` (the state
-  is `blocking_shard`) and `failed_in_a_row`.
+  is `blocking_shard`), `failed_in_a_row`, the deciding `function`, and `functions`: per stream ARN and function, its
+  state, attempts and failures in a row.
 - Such a record is on no queue: it is never on the Stuck list, no purge applies to it, and no delete is inferred.
 
 In the API (`GET /api/messages/{message_id}`, [`openapi.yaml`](openapi.yaml)) the new states are values of `State` and
@@ -252,3 +260,4 @@ file checks them (Python: `python/tests/test_kinesis.py`). The store's behaviour
 | | Trailbeam keys a record `~aws.kinesis~<stream>:<shardId>:<sequenceNumber>`, shows its put, attempts and outcomes, and flags the record that keeps failing at the checkpoint as `blocking_shard` (K7) |
 | | `trailbeam.body.capture_status` has the value `not_text` (K6) |
 | | a key's attempts are counted per stream ARN, and a key that holds more than one record has the notice `kinesis_records_merged` (K2, K7) |
+| | a key's attempts are counted per function too, and each step and the `kinesis` object name the function (K7) |

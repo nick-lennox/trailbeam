@@ -43,14 +43,15 @@ def listed(s, key=KEY, now=NOW):
     return item
 
 
-def attempt(n, seq, outcome, retry, inv=None, error_type=None, account="111122223333"):
+def attempt(n, seq, outcome, retry, inv=None, error_type=None, account="111122223333", function="orders-fn"):
     """Attempt ``n`` of the function at the record, ten seconds apart; ``outcome`` None: no outcome."""
     t = T0 + (2 + 10 * (n - 1)) * SEC
     inv = inv or f"req-{n}"
-    out = [kinesis_receive(F, t, seq, inv, arrival_ms=T0 // 1_000_000 + 500, order=(None, 10 * n), account=account)]
+    out = [kinesis_receive(F, t, seq, inv, arrival_ms=T0 // 1_000_000 + 500, order=(None, 10 * n), account=account,
+                               function=function)]
     if outcome is not None:
         out.append(kinesis_outcome(F, t + SEC // 2, seq, outcome, retry, inv, error_type=error_type,
-                                   order=(10 * n + 1, 10 * n + 1), account=account))
+                                   order=(10 * n + 1, 10 * n + 1), account=account, function=function))
     return out
 
 
@@ -68,7 +69,11 @@ def test_put_delivery_and_outcome_are_one_record(new_store):
     assert t["state"] == "processed" and t["send_observed"] is True and codes(t) == []
     assert "deleted_by_lambda" not in types(t)  # no queue, no inferred delete
     assert t["kinesis"] == {"stream": "orders-stream", "stream_arn": rec["stream_arn"], "shard_id": SHARD,
-                            "sequence_number": SEQ, "shard_blocked": False, "failed_in_a_row": 0}
+                            "sequence_number": SEQ, "shard_blocked": False, "failed_in_a_row": 0,
+                            "function": "orders-fn",
+                            "functions": [{"function": "orders-fn", "stream_arn": rec["stream_arn"],
+                                           "state": "processed", "attempts": 1, "failed_in_a_row": 0}]}
+    assert rec["function"] == out["function"] == "orders-fn"
     assert listed(s)["state"] == "processed"
 
 
@@ -219,3 +224,50 @@ def test_one_record_with_one_arn_is_not_flagged(new_store):
         *attempt(2, "1", "success", "none"))
     t = queries.message(s, KEY1, NOW, LT)
     assert t["state"] == "processed" and codes(t) == [] and t["kinesis"]["stream_arn"] == ARN_A
+
+
+def test_two_functions_on_one_stream_each_have_their_own_state(new_store):
+    """QV-869: two functions read one stream, each with its own event source mapping and checkpoint, and both get the
+    record with the same key. search-fn fails it twice at the checkpoint and billing-fn then processes it: the record
+    is blocking search-fn's shard, whatever billing-fn did. And a success by billing-fn between search-fn's failures
+    does not reset search-fn's count in a row."""
+    fail = ("failed_exception", "from_this_record")
+    plans = {  # attempt number -> (function, outcome, retry)
+        "after": {1: ("search-fn", *fail), 2: ("search-fn", *fail), 3: ("billing-fn", "success", "none")},
+        "between": {1: ("search-fn", *fail), 2: ("billing-fn", "success", "none"), 3: ("search-fn", *fail)},
+    }
+    for name, plan in plans.items():
+        s = new_store(name=name)
+        spans = [kinesis_put(P, T0 + SEC, SEQ, start=T0)]
+        for n, (fn, outcome, retry) in plan.items():
+            spans += attempt(n, SEQ, outcome, retry, inv=f"{fn}-req-{n}", function=fn,
+                             error_type="ValueError" if outcome != "success" else None)
+        put(s, *spans)
+        t = queries.message(s, KEY, NOW, LT)
+        assert t["state"] == "blocking_shard", name
+        k = t["kinesis"]
+        assert (k["shard_blocked"], k["failed_in_a_row"], k["function"]) == (True, 2, "search-fn"), name
+        assert sorted((f["function"], f["state"], f["attempts"], f["failed_in_a_row"]) for f in k["functions"]) == [
+            ("billing-fn", "processed", 1, 0), ("search-fn", "blocking_shard", 2, 2)], name
+        assert codes(t) == ["kinesis_shard_blocked"], name  # one record: not merged
+        msg = t["notices"][0]["message"]
+        assert msg.startswith("Function search-fn failed this record 2 times in a row"), name
+        assert "not that of the 1 other function whose attempts are shown" in msg, name
+        steps = [(e["type"], e.get("function")) for e in t["events"] if e["type"] in ("received", "lambda_outcome")]
+        assert sorted(steps) == sorted([(ty, fn) for fn, *_ in plan.values()
+                                        for ty in ("received", "lambda_outcome")]), name
+        item = listed(s)
+        assert item["state"] == "blocking_shard", name
+
+
+def test_two_functions_one_will_retry_the_other_processed(new_store):
+    """QV-869: one function's latest attempt left the record at the checkpoint, the other's processed it later:
+    the record will be retried, to that function."""
+    s = new_store()
+    put(s, kinesis_put(P, T0 + SEC, SEQ, start=T0),
+        *attempt(1, SEQ, "failed_reported", "from_this_record", inv="s-1", function="search-fn"),
+        *attempt(2, SEQ, "success", "none", inv="b-1", function="billing-fn"))
+    t = queries.message(s, KEY, NOW, LT)
+    assert t["state"] == "will_be_retried" and t["kinesis"]["function"] == "search-fn"
+    assert t["notices"][0]["message"].startswith("Lambda will deliver this record again to search-fn:")
+    assert listed(s)["state"] == "will_be_retried"
