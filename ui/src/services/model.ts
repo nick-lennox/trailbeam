@@ -26,7 +26,15 @@ export type ServicesAnswer = {
   to_ms: number;
   previous_from_ms: number;
   services: { service: string; spans: number; last_span_ms: number; version: string | null; gone_quiet: boolean }[];
+  /** every service, including any left out of `services`: past 200 rows (or 1 MiB of them) the busiest are kept */
+  total: number;
+  capped: boolean;
 };
+
+/** What the page says under a list the server cut short (QV-860); null when it lists them all. */
+export const cappedText = (a: Pick<ServicesAnswer, "services" | "total" | "capped">): string | null =>
+  a.capped ? `Showing the ${a.services.length.toLocaleString("en-US")} busiest of ${a.total.toLocaleString("en-US")} services. ` +
+    "A service.name that holds a pod name or request ID makes a service of each." : null;
 
 /** A service counts as reporting while its last span is under 15 minutes old, as on the hosted Connections page. */
 export const REPORTING_MS = 15 * 60 * 1000;

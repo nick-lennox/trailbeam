@@ -8,7 +8,8 @@ as one text by ``message_key``, and read back by ``split``:
 - **SQS** (and every span before 4.0): the message ID as SQS gave it, unchanged. A store's existing rows are
   keyed this way already, so no row, summary or URL of an SQS message changes, and no migration rewrites them.
 - **Any other system**: ``~<system>~<message ID>``, such as ``~rabbitmq~order-17``, or (contract revision 3.8,
-  section 29) ``~aws.sns~<MessageId>`` for an SNS message delivered straight to a Lambda function, or
+  section 29) ``~aws.sns~<subscription ID>:<MessageId>`` for one subscription's delivery of an SNS message
+  straight to a Lambda function (else ``~aws.sns~<topic ARN>:<faas.name>:<MessageId>``, sns.delivery_key), or
   ``~aws.kinesis~<stream>:<shardId>:<sequenceNumber>`` for a Kinesis Data Streams record
   (contract/span-contract-kinesis.md K7).
 
@@ -59,3 +60,11 @@ def split(key: str) -> tuple[str, str]:
 
 def system_of(key: Optional[str]) -> Optional[str]:
     return None if key is None else split(key)[0]
+
+
+def shown_id(key: str) -> str:
+    """The message ID as its application or AWS set it, for a page: the key without its system mark, and for an SNS
+    delivery (sns.delivery_key) the SNS MessageId, which follows the key's last ``:``. A delivery stored before
+    QV-844 is keyed by the MessageId alone."""
+    system, message_id = split(key)
+    return message_id.rsplit(":", 1)[-1] if system == SNS else message_id

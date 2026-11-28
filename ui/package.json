@@ -45,10 +45,12 @@
   },
   "files": [
     "src",
-    "dist"
+    "dist",
+    "THIRD_PARTY_NOTICES.txt"
   ],
   "scripts": {
     "build": "vite build",
+    "notices": "vite build --mode notices",
     "build:lib": "tsc -p tsconfig.lib.json && node scripts/copy-fixtures.mjs",
     "prepack": "npm run build:lib",
     "dev": "vite",

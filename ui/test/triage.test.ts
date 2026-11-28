@@ -76,7 +76,7 @@ test("the thread's words", () => {
     ({ id: "e", kind, actor, createdAt: NOW, body: null, messageId: null, data, editedAt: null, deletedAt: null, deletedBy: null }) as Parameters<typeof activityText>[0];
   assert.equal(activityText(e("assigned", "sam", { assignee: "sam" }), P), "Sam assigned this to themself.");
   assert.equal(activityText(e("assigned", "me", { assignee: "me" }), P), "You assigned this to yourself.");
-  assert.equal(activityText(e("ignored", "ana", { forS: 86_400 }), P), "Ana ignored this for 24 h.");
+  assert.equal(activityText(e("ignored", "ana", { forS: 86_400 }), P), "Ana ignored this for 24 hours.");
   assert.equal(activityText(e("ignore_ended", null, { why: "count", more: 10, by: "ana" }), P), "Back after 10 more messages since Ana ignored it.");
   assert.equal(activityText(e("ignore_ended", null, { why: "time" }), P), "Back: the ignore ended.");
   assert.equal(activityText(e("regressed", null, { count: 2, by: "ana", version: "1.4.4" }), P), "Regressed: 2 new failures after Ana resolved it, seen in 1.4.4.");

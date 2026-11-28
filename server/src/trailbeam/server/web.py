@@ -168,8 +168,8 @@ def _label(e: dict, amqp_message: bool = False) -> str:
 
 
 def _shown_id(t: dict) -> str:
-    """The message ID as its application set it: a RabbitMQ key without its system mark."""
-    return systems.split(t["message_id"])[1]
+    """The message ID as its application or AWS set it (systems.shown_id)."""
+    return systems.shown_id(t["message_id"])
 
 
 DUPLICATE_REASONS = {
@@ -708,9 +708,11 @@ def _reached(e: dict, self_id: Optional[str]) -> str:
     for r in e.get("reached") or []:
         ids = []
         for m in r["message_ids"]:
-            ids.append(f'<span class="mono">{escape(m)}</span> (this message)' if m == self_id
-                       else f'<a class="mono" href="/message?{escape(urlencode({"id": m}))}">{escape(m)}</a>')
-        parts.append(f'<code>{escape(r["queue"])}</code>: {", ".join(ids)}')
+            shown = escape(systems.shown_id(m))
+            ids.append(f'<span class="mono">{shown}</span> (this message)' if m == self_id
+                       else f'<a class="mono" href="/message?{escape(urlencode({"id": m}))}">{shown}</a>')
+        to = f' to <code>{escape(r["function"])}</code>' if r.get("function") else ""  # an SNS delivery (QV-844)
+        parts.append(f'<code>{escape(r["queue"])}</code>{to}: {", ".join(ids)}')
     more = " · and more (the first 100 receives are listed)" if e.get("reached_truncated") else ""
     return f'<div class="detail reached">reached {" · ".join(parts)}{more}</div>'
 
@@ -842,7 +844,7 @@ def _summary_table(messages: list[dict], *, empty: str, extra: Optional[tuple] =
                               + (f' <span class="muted">{escape(str(c["client_id"]))}</span>' if c.get("client_id") else "")
                               for c in m.get("consumers", []))
         cells = [f'<a class="mono" href="/message?{escape(urlencode({"id": m["message_id"]}))}">'
-                 f'{escape(systems.split(m["message_id"])[1])}</a>'
+                 f'{escape(systems.shown_id(m["message_id"]))}</a>'
                  + (' <span class="muted">RabbitMQ</span>' if amqp else ""),
                  _state(m["state"], m.get("purge"), amqp), queue, _receives(m), consumers,
                  _first_seen(m, short=True), _time(m.get("last_seen"))]

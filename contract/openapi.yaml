@@ -1983,6 +1983,10 @@ paths:
         window just before, of the same length, and none in this one is listed too, with
         `gone_quiet` set and its newest span from then. Gone quiet services come first, then the
         most recent span first. The Services page uses this.
+
+        At most 200 services are returned, and fewer once their JSON reaches 1 MiB. Then the busiest
+        are kept: by their spans in the window, or for a service gone quiet, in the window before.
+        `total` counts every service and `capped` says when some were left out.
       parameters:
         - $ref: '#/components/parameters/window_from_ms'
         - $ref: '#/components/parameters/window_to_ms'
@@ -1997,6 +2001,8 @@ paths:
                 from_ms: 1794852000000
                 to_ms: 1794855599999
                 previous_from_ms: 1794848400000
+                total: 2
+                capped: false
                 services:
                 - service: billing-worker
                   spans: 0
@@ -3754,7 +3760,7 @@ components:
     window_from_ms:
       name: from_ms
       in: query
-      description: The start of the time window, in Unix milliseconds. Defaults to `to_ms` minus `since_s`.
+      description: The start of the time window, in Unix milliseconds. Defaults to `to_ms` minus `since_s`. A window longer than 400 days is cut to the 400 days that end at `to_ms`; the answer's `from_ms` says where it starts.
       schema: {type: integer, minimum: 0, maximum: 1000000000000000}
     window_to_ms:
       name: to_ms
@@ -4475,8 +4481,8 @@ components:
         timeout. `purged`: a recorded `PurgeQueue` call that SQS accepted on the message's queue started
         after the message's newest step ended, so SQS removed it (contract section 18); `purge` says which
         call. `not_deleted`: none of these.
-        An SNS message delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29, added in
-        3.8) is on no queue and has states of its own, from its latest attempt: `processed` (the handler returned),
+        An SNS message delivered straight to a Lambda function (`~aws.sns~<subscription ID>:<MessageId>`, contract
+        section 29, added in 3.8; one message per subscription, so per function) is on no queue and has states of its own, from its latest attempt: `processed` (the handler returned),
         `processing`, `failed` (it threw or ended without an outcome, and fewer than 3 attempts were seen: Lambda may
         retry it) and `probably_dropped` (3 or more attempts seen, the latest failed: Lambda discards the event after
         its default 2 retries unless the function has an on-failure destination or a dead-letter queue; Trailbeam
@@ -4941,7 +4947,7 @@ components:
           required: [stream, stream_arn, shard_id, sequence_number, shard_blocked, failed_in_a_row]
           properties:
             stream: {type: string, description: The stream's name.}
-            stream_arn: {type: [string, 'null'], description: The stream's ARN, when a span carried it.}
+            stream_arn: {type: [string, 'null'], description: 'The stream''s ARN, when a span carried it. When the spans name more than one, the ARN whose attempts decide the state (span-contract-kinesis.md K7).'}
             shard_id: {type: [string, 'null']}
             sequence_number: {type: [string, 'null'], description: 'Kinesis''s sequence number, as decimal text (up to 129 digits).'}
             shard_blocked: {type: boolean, description: 'This record is holding back its shard: `state` is `blocking_shard`.'}
@@ -5158,6 +5164,7 @@ components:
         x_acquired_count: {type: integer, description: 'RabbitMQ: the `x-acquired-count` header: every earlier delivery.'}
         topic_arn: {type: [string, 'null'], description: 'An SNS delivery straight to a Lambda function (contract section 29): the topic. Its `receive_count` is null: SNS gives none.'}
         subscription_arn: {type: string, description: 'An SNS delivery to a Lambda function: the record''s `EventSubscriptionArn`.'}
+        function: {type: string, description: 'An SNS delivery to a Lambda function: the function (`faas.name`) this message''s attempts are of (contract section 29.3).'}
         stream_arn: {type: string, description: 'Kinesis (span-contract-kinesis.md K4): the record''s `eventSourceARN`. Its `receive_count` is null: Kinesis gives none.'}
         shard_id: {type: string, description: 'Kinesis: the shard, from the record''s `eventID`.'}
         sequence_number: {type: string, description: 'Kinesis: the record''s sequence number.'}
@@ -5277,7 +5284,8 @@ components:
           type: boolean
           const: true
           description: |
-            Only on a message SNS delivered straight to a Lambda function (`~aws.sns~<MessageId>`, contract section 29):
+            Only on a message SNS delivered straight to a Lambda function (`~aws.sns~<subscription ID>:<MessageId>`,
+            contract section 29):
             this publish is that message's send, and `send_observed` is true. Absent on an SQS subscriber's message,
             for which the publish stays the topic's step.
         topic: {type: string, description: The topic's name.}
@@ -5297,13 +5305,17 @@ components:
           minItems: 1
         reached:
           type: array
-          description: The SQS messages whose receives join this publish, by queue (this message among them).
+          description: |
+            The SQS messages whose receives join this publish, by queue (this message among them). A delivery straight
+            to a Lambda function (contract section 29) is listed under its topic's name and its `function`, one entry
+            per function: every subscriber of a topic gets the same SNS MessageId.
           items:
             type: object
             additionalProperties: false
             required: [queue, message_ids]
             properties:
               queue: {type: string}
+              function: {type: string, description: 'Only for deliveries straight to a Lambda function: the function (`faas.name`).'}
               message_ids: {type: array, items: {type: string}}
         reached_truncated: {type: boolean, description: True when there were more receives than `reached` lists (100).}
         sns_delivery_ms:
@@ -5721,8 +5733,10 @@ components:
             (contract section 29): `sns_attempt_failed`, the latest attempt failed and Lambda may retry it;
             `sns_probably_dropped`, 3 or more attempts failed and the event was probably discarded. A Kinesis record
             (span-contract-kinesis.md K7): `kinesis_will_be_retried`, Lambda delivers it again;
-            `kinesis_shard_blocked`, it keeps failing at the checkpoint and holds back its shard.
-          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped, kinesis_will_be_retried, kinesis_shard_blocked]
+            `kinesis_shard_blocked`, it keeps failing at the checkpoint and holds back its shard;
+            `kinesis_records_merged`, the key's steps are of more than one record (two or more stream ARNs, or two or
+            more puts given this sequence number).
+          enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped, kinesis_will_be_retried, kinesis_shard_blocked, kinesis_records_merged]
         message: {type: string, description: The notice in words.}
         queue: {type: string, description: '`requeue_loop`: the queue. `x_death_not_a_move`: the queue x-death names.'}
         vhost: {type: [string, 'null'], description: '`requeue_loop`, `x_death_not_a_move`: the queue''s virtual host.'}
@@ -6044,11 +6058,13 @@ components:
     Services:
       type: object
       additionalProperties: false
-      required: [from_ms, to_ms, previous_from_ms, services]
+      required: [from_ms, to_ms, previous_from_ms, services, total, capped]
       properties:
         from_ms: {type: integer, description: 'The start of the time window, in Unix milliseconds.'}
         to_ms: {type: integer, description: 'The end of the time window, in Unix milliseconds.'}
         previous_from_ms: {type: integer, description: 'The start of the window before, which ends at from_ms, in Unix milliseconds.'}
+        total: {type: integer, description: 'Every service with spans in the window or gone quiet, including any left out of services.'}
+        capped: {type: boolean, description: 'Whether services leaves some out: past 200 rows or 1 MiB of them, the busiest are kept.'}
         services:
           type: array
           items:

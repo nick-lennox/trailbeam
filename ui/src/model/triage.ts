@@ -246,7 +246,7 @@ function inTime(ms: number, nowMs: number): string {
   if (s < 86_400) return `in ${Math.round(s / 3600)} h`;
   return `in ${Math.round(s / 86_400)} days`;
 }
-export const ignoreText = (s: number) => (s === 3600 ? "1 h" : s === 86_400 ? "24 h" : `${s / 86_400} days`);
+export const ignoreText = (s: number) => (s === 3600 ? "1 hour" : s === 86_400 ? "24 hours" : `${s / 86_400} days`);
 export const notesText = (n: number) => (n ? `${n} ${n === 1 ? "note" : "notes"}` : "");
 
 /** "4 more messages", "1 more message". */

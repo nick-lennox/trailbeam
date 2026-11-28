@@ -9,7 +9,7 @@ import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { ServicesList } from "../src/design/index.ts";
-import { REPORTING_MS, WARNING_NAME_MAX, goneQuietText, goneQuietWarning, serviceState, shortName, servicesOf, type ServicesAnswer } from "../src/index.ts";
+import { REPORTING_MS, WARNING_NAME_MAX, cappedText, goneQuietText, goneQuietWarning, serviceState, shortName, servicesOf, type ServicesAnswer } from "../src/index.ts";
 import { DEFAULT_SERVICES_RANGE, servicesHref, servicesQuery, servicesTime } from "../shell/services.tsx";
 import { shellItems } from "../shell/frame.tsx";
 
@@ -23,7 +23,14 @@ const answer: ServicesAnswer = {
     { service: "orders-api", spans: 1204, last_span_ms: NOW - 2 * MIN, version: "2.4.0", gone_quiet: false },
     { service: "audit", spans: 3, last_span_ms: NOW - 90 * MIN, version: null, gone_quiet: false },
   ],
+  total: 3, capped: false,
 };
+
+test("a list the server cut short says how many services there are (QV-860)", () => {
+  assert.equal(cappedText(answer), null);
+  assert.equal(cappedText({ ...answer, total: 100_000, capped: true }),
+    "Showing the 3 busiest of 100,000 services. A service.name that holds a pod name or request ID makes a service of each.");
+});
 
 test("a service is reporting while its last span is under 15 minutes old, and gone quiet when the server says so", () => {
   assert.equal(serviceState(NOW - REPORTING_MS + 1, NOW), "reporting");

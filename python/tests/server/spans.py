@@ -45,6 +45,14 @@ class S:
         return self.t if self.start is None else self.start
 
 
+SNS_SUBSCRIPTION = "21be56ed-a058-49f5-8c98-aedd2564c486"  # the ID of a topic's Lambda subscription (section 29.1)
+
+
+def sns_delivery_key(sns_id, subscription=SNS_SUBSCRIPTION) -> str:
+    """The message key of one subscription's delivery of an SNS message (contract section 29.3, QV-844)."""
+    return f"~aws.sns~{subscription}:{sns_id}"
+
+
 @dataclass
 class Consumer:
     """Builds the spans one process emits, with the attributes of contract section 3."""
@@ -250,23 +258,26 @@ class Consumer:
         return sp
 
 
-    def _sns_lambda(self, kind, op_type, sns_id, invocation, topic, account) -> dict:
+    def _sns_lambda(self, kind, op_type, sns_id, invocation, topic, account, function, subscription) -> dict:
         arn = f"arn:aws:sns:us-east-1:{account}:{topic}"
-        return {"trailbeam.schema_version": 3, "trailbeam.kind": kind, "trailbeam.source": "lambda",
-                "messaging.system.name": "aws.sns", "messaging.operation.type": op_type,
-                "messaging.operation.name": "LambdaEvent", "messaging.destination.name": topic,
-                "messaging.message.id": sns_id, "aws.sns.topic.arn": arn, "messaging.client.id": self.client_id,
-                "process.pid": 4242, "thread.name": "MainThread", "faas.name": "orders-fn",
-                "faas.invocation_id": invocation}
+        a = {"trailbeam.schema_version": 3, "trailbeam.kind": kind, "trailbeam.source": "lambda",
+             "messaging.system.name": "aws.sns", "messaging.operation.type": op_type,
+             "messaging.operation.name": "LambdaEvent", "messaging.destination.name": topic,
+             "messaging.message.id": sns_id, "aws.sns.topic.arn": arn, "messaging.client.id": self.client_id,
+             "process.pid": 4242, "thread.name": "MainThread", "faas.name": function,
+             "faas.invocation_id": invocation}
+        if subscription is not None:  # both spans carry it, as every wrapper sends it (29.1, 29.2)
+            a["trailbeam.sns.subscription_arn"] = f"{arn}:{subscription}"
+        return a
 
     def sns_deliver(self, t, sns_id, invocation, topic="orders-topic", publish_id=None, sns_ts_ms=None,
-                    account="111122223333", order=None):
+                    account="111122223333", order=None, function="orders-fn", subscription=SNS_SUBSCRIPTION):
         """An SNS delivery straight to a Lambda function (contract revision 3.8, section 29.1): a trailbeam receive of
-        kind sns.deliver, with section 21.3's attributes read from the record's Sns object."""
-        a = self._sns_lambda("sns.deliver", "receive", sns_id, invocation, topic, account)
+        kind sns.deliver, with section 21.3's attributes read from the record's Sns object. ``subscription``: the ID
+        at the end of the record's EventSubscriptionArn; None: no valid one, so no attribute."""
+        a = self._sns_lambda("sns.deliver", "receive", sns_id, invocation, topic, account, function, subscription)
         a.update({"trailbeam.start_observed": False, "trailbeam.sns.message_id": sns_id,
-                  "trailbeam.sns.topic_arn": a["aws.sns.topic.arn"],
-                  "trailbeam.sns.subscription_arn": a["aws.sns.topic.arn"] + ":21be56ed-a058-49f5-8c98-aedd2564c486"})
+                  "trailbeam.sns.topic_arn": a["aws.sns.topic.arn"]})
         if sns_ts_ms is not None:
             a["trailbeam.sns.timestamp_ms"] = sns_ts_ms
         if publish_id:
@@ -274,9 +285,9 @@ class Consumer:
         return self._s("trailbeam receive", t, a, order=order)
 
     def sns_outcome(self, t, sns_id, outcome, invocation, topic="orders-topic", error_type=None,
-                    account="111122223333", order=None):
+                    account="111122223333", order=None, function="orders-fn", subscription=SNS_SUBSCRIPTION):
         """The outcome of one SNS delivery to a Lambda function (section 29.2): kind sns.outcome."""
-        a = self._sns_lambda("sns.outcome", "process", sns_id, invocation, topic, account)
+        a = self._sns_lambda("sns.outcome", "process", sns_id, invocation, topic, account, function, subscription)
         a["trailbeam.outcome"] = outcome
         if error_type:
             a["trailbeam.error_type"] = error_type
@@ -315,22 +326,22 @@ def kinesis_put(c: "Consumer", t, seq, shard=KINESIS_SHARD, stream=KINESIS_STREA
 
 
 def kinesis_receive(c: "Consumer", t, seq, invocation, shard=KINESIS_SHARD, stream=KINESIS_STREAM,
-                    arrival_ms=None, order=None) -> S:
+                    arrival_ms=None, order=None, account="111122223333") -> S:
     """A kinesis.receive (K4) from the Lambda wrapper."""
     a = _kinesis(c, "kinesis.receive", "receive", "LambdaEvent", seq, shard, stream)
     a.update({"trailbeam.source": "lambda", "trailbeam.start_observed": False, "faas.name": "orders-fn",
-              "faas.invocation_id": invocation, "trailbeam.kinesis.stream_arn": kinesis_arn(stream)})
+              "faas.invocation_id": invocation, "trailbeam.kinesis.stream_arn": kinesis_arn(stream, account)})
     if arrival_ms is not None:
         a["trailbeam.kinesis.arrival_timestamp_ms"] = arrival_ms
     return c._s("trailbeam receive", t, a, order=order)
 
 
 def kinesis_outcome(c: "Consumer", t, seq, outcome, retry, invocation, shard=KINESIS_SHARD, stream=KINESIS_STREAM,
-                    error_type=None, order=None) -> S:
+                    error_type=None, order=None, account="111122223333") -> S:
     """A kinesis.outcome (K5)."""
     a = _kinesis(c, "kinesis.outcome", "process", "LambdaEvent", seq, shard, stream)
     a.update({"trailbeam.source": "lambda", "faas.name": "orders-fn", "faas.invocation_id": invocation,
-              "trailbeam.kinesis.stream_arn": kinesis_arn(stream), "trailbeam.outcome": outcome,
+              "trailbeam.kinesis.stream_arn": kinesis_arn(stream, account), "trailbeam.outcome": outcome,
               "trailbeam.kinesis.retry": retry})
     if error_type:
         a["trailbeam.error_type"] = error_type
