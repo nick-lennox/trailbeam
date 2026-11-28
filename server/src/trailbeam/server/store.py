@@ -373,6 +373,13 @@ class Store(abc.ABC):
         order. At most ``limit``; each with the columns events.step reads, and ``queue_url``."""
 
     @abc.abstractmethod
+    def trace_messages(self, trace_id: str, from_ns: int, to_ns: int, limit: int) -> list[tuple[str, int]]:
+        """The messages with a span of the trace ``trace_id`` (lowercase hex, as spans store it) ending in
+        [from_ns, to_ns), as (message ID, the newest such span's time_ns): newest first, then by message ID, at
+        most ``limit``. Search by trace ID (QV-815). There is no index on trace_id: it reads the window's range of
+        spans_identity, which holds trace_id, so the cost is the window's spans, not all history."""
+
+    @abc.abstractmethod
     def step_counts(self, from_ns: int, to_ns: int, bucket_ns: int, *, queue: Optional[str] = None,
                     service: Optional[str] = None, kinds: Optional[tuple] = None) -> list[tuple]:
         """The same steps added up: (time_ns // bucket_ns, kind, steps) for each pair with any; any order."""

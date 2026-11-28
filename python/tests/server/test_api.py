@@ -134,3 +134,25 @@ def test_health_shows_configuration(server):
 
 def test_ready_when_the_store_answers(server):
     assert get(server, "/api/ready") == (200, {"status": "ready", "version": get(server, "/api/health")[1]["version"]})
+
+
+def test_trace_messages_finds_every_message_of_a_trace(server):
+    """QV-815: the top bar's search opens a trace ID's message, or lists its messages, from /api/trace-messages."""
+    trace, other = bytes.fromhex("4bf92f3577b34da6a3ce929d0e0e4736"), bytes.fromhex("00f067aa0ba902b7a3ce929d0e0e4736")
+    p, w = Consumer("producer"), Consumer("worker")
+    post(server, [p.send(T0, "m-a", trace_id=trace), p.send(T0 + SEC, "m-b", trace_id=trace),
+                  w.receive(T0 + 5 * SEC, "m-a", "rh-a", trace_id=trace), p.send(T0 + 2 * SEC, "m-c", trace_id=other)])
+    window = f"&from_ms={T0 // 10 ** 6 - 1000}&to_ms={T0 // 10 ** 6 + 60_000}"
+    status, d = get(server, "/api/trace-messages?trace_id=4BF92F3577B34DA6A3CE929D0E0E4736" + window)
+    assert status == 200 and d["trace_id"] == "4bf92f3577b34da6a3ce929d0e0e4736"
+    # newest first: m-a's receive is its newest span in the trace
+    assert d["messages"] == [{"message_id": "m-a", "last_seen_ms": T0 // 10 ** 6 + 5000},
+                             {"message_id": "m-b", "last_seen_ms": T0 // 10 ** 6 + 1000}]
+    assert [m["message_id"] for m in get(server, "/api/trace-messages?limit=1&trace_id=" + trace.hex() + window)[1]["messages"]] == ["m-a"]
+    # only spans in the window: the last day by default, long after T0
+    assert get(server, "/api/trace-messages?trace_id=" + trace.hex())[1]["messages"] == []
+    assert get(server, "/api/trace-messages?trace_id=" + "ab" * 16 + window)[1]["messages"] == []
+    empty = get(server, "/api/trace-messages")[1]  # no trace ID: an empty list
+    assert (empty["trace_id"], empty["messages"]) == (None, [])
+    assert get(server, "/api/trace-messages?trace_id=m-a")[0] == 400
+    assert get(server, "/api/trace-messages/x?trace_id=" + trace.hex())[0] == 404

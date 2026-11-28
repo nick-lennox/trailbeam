@@ -6,20 +6,39 @@
   A message in a dead-letter queue gets the shared "Redrive whole DLQ" in the actions slot while redrive is on
   (redrive.tsx, QV-590: AWS on and the queue named), and the "redriven" notice once a redrive of its queue started.
   The cause slot stays empty until its feature issue makes it a shared view.
+  An ID with no message that is a trace ID (traceIdOf) opens the trace's message, or lists its messages when it has
+  several: /api/trace-messages over the last TRACE_DAYS days (QV-815). The top bar's search sends a trace ID here.
 */
 import { useEffect, useState } from "react";
 import {
-  BodyPanel, EmptyState, lookupEmpty, redrivenNotice, storeIsEmpty,
+  BodyPanel, EmptyState, lookupEmpty, redrivenNotice, shownId, storeIsEmpty, traceIdOf,
   type EmptyStateProps, type MessageBody, type MessageHrefs, type MessageTab, type RedriveGateAnswer, type Timeline,
 } from "../src/index.ts";
 import { RABBITMQ } from "../src/systems.ts";
 import { stillInDlq } from "../src/model/dlq.ts";
-import { MessageFrame, MessagePage, Redrive } from "../src/design/index.ts";
+import { utc } from "../src/queue/model.ts";
+import { MessageFrame, MessagePage, Redrive, UiLink } from "../src/design/index.ts";
 import { ApiError, bodyAccess, getHealth, getJSON, messageHref, tenantHref, useMe } from "./chrome.tsx";
 import { ShellFrame, ShellSearch } from "./frame.tsx";
 import { SHELL_REDRIVE, redriveGates, useRedrive } from "./redrive.tsx";
 
-type State = { kind: "loading" } | { kind: "missing" } | { kind: "error"; message: string } | { kind: "not-found"; empty: EmptyStateProps } | { kind: "ok"; t: Timeline };
+type State = { kind: "loading" } | { kind: "missing" } | { kind: "error"; message: string } | { kind: "not-found"; empty: EmptyStateProps }
+  | { kind: "trace"; trace: string; found: TraceMessages } | { kind: "ok"; t: Timeline };
+
+/** /api/trace-messages: the messages with a span in a trace, most recently active first. */
+export type TraceMessages = { trace_id: string | null; from_ms: number; to_ms: number; messages: { message_id: string; last_seen_ms: number }[] };
+
+/** How far back a trace ID is looked for. */
+export const TRACE_DAYS = 7;
+export const TRACE_LIMIT = 20;
+export const traceMessagesPath = (trace: string) =>
+  `/api/trace-messages?trace_id=${encodeURIComponent(trace)}&since_s=${TRACE_DAYS * 86_400}&limit=${TRACE_LIMIT}`;
+
+/** What a trace's messages open: the one message, the list of several, or nothing (the not-found copy). */
+export function traceOutcome(found: TraceMessages): { open: string } | "list" | null {
+  if (found.messages.length === 1) return { open: found.messages[0].message_id };
+  return found.messages.length > 1 ? "list" : null;
+}
 type BodyState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "ok"; v: MessageBody };
 
 const HINTS = {
@@ -60,6 +79,19 @@ export function MessageShellPage() {
       .then((t) => setState({ kind: "ok", t }))
       .catch(async (e: Error) => {
         if (!(e instanceof ApiError && e.status === 404)) return setState({ kind: "error", message: e.message });
+        // a trace ID (QV-815): its one message opens, several are listed
+        const trace = traceIdOf(id);
+        if (trace) {
+          const found = await getJSON<TraceMessages>(traceMessagesPath(trace)).catch(() => null);
+          const go = found && traceOutcome(found);
+          if (go === "list") return setState({ kind: "trace", trace, found: found! });
+          if (go) {
+            const u = new URL(location.href);
+            u.searchParams.set("id", go.open);
+            u.searchParams.delete("tab");
+            return location.replace(u.toString());
+          }
+        }
         // an ID as a RabbitMQ publisher set it: the message's key is ~rabbitmq~<ID> (QV-308), so open it under its key
         const rabbit = rabbitKeyOf(id);
         if (rabbit && await getJSON<Timeline>(`/api/messages/${encodeURIComponent(rabbit)}`).then(() => true, () => false)) {
@@ -68,7 +100,7 @@ export function MessageShellPage() {
           return location.replace(u.toString());
         }
         const empty = await getHealth(5000).then(storeIsEmpty, () => false);
-        setState({ kind: "not-found", empty: lookupEmpty(id, empty) });
+        setState({ kind: "not-found", empty: lookupEmpty(id, empty, traceIdOf(id) ? TRACE_DAYS : undefined) });
       });
   }, [id]);
 
@@ -94,11 +126,12 @@ export function MessageShellPage() {
   if (state.kind !== "ok") {
     return (
       <ShellFrame path="/message">
-        <MessageFrame href={href} id={id || undefined} search={<ShellSearch />}>
+        <MessageFrame href={href} id={(state.kind !== "trace" && id) || undefined} search={<ShellSearch />}>
           {state.kind === "loading" && <p className="text-sm text-ink-3">Loading the timeline</p>}
           {state.kind === "missing" && <p className="text-sm text-ink-2">Enter a message ID to see its timeline.</p>}
           {state.kind === "error" && <p className="text-sm text-ink-2" role="alert">{state.message}</p>}
           {state.kind === "not-found" && <EmptyState {...state.empty} />}
+          {state.kind === "trace" && <TraceList trace={state.trace} found={state.found} />}
         </MessageFrame>
       </ShellFrame>
     );
@@ -137,5 +170,27 @@ export function MessageShellPage() {
           : <>Times are in UTC. Steps are in an order only where something observed proves it. Dashed steps are inferred. The same data as JSON: {jsonLink(api)}</>}
       />
     </ShellFrame>
+  );
+}
+
+/** A trace's messages, when it has several (QV-815): each opens its timeline. */
+export function TraceList({ trace, found }: { trace: string; found: TraceMessages }) {
+  const n = found.messages.length;
+  return (
+    <section aria-labelledby="trace-messages">
+      <h1 id="trace-messages" className="font-serif text-title-sm text-ink">Messages in this trace</h1>
+      <p className="mt-1 text-sm text-ink-2">
+        {n === TRACE_LIMIT ? `The ${n} most recently active messages` : `${n} messages`} with a span in the trace{" "}
+        <code className="font-mono text-caption">{trace}</code> in the last {TRACE_DAYS} days, most recently active first.
+      </p>
+      <ul className="mt-4 max-w-3xl divide-y divide-line rounded-lg border border-line bg-surface">
+        {found.messages.map((m) => (
+          <li key={m.message_id} className="flex flex-wrap items-baseline gap-x-4 gap-y-1 px-4 py-2.5 text-sm">
+            <UiLink href={messageHref(m.message_id)} className="min-w-0 break-all font-mono text-caption text-brand hover:underline">{shownId(m.message_id)}</UiLink>
+            <span className="ml-auto text-ink-3">Last seen <span className="font-mono text-caption">{utc(m.last_seen_ms, { date: true, seconds: true })}</span> UTC</span>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

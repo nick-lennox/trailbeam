@@ -1926,6 +1926,46 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
         '501': {$ref: '#/components/responses/NotImplemented'}
+  /api/trace-messages:
+    get:
+      operationId: list-trace-messages
+      x-example-request: /api/trace-messages?trace_id=fadabf9618f075ceef41ce1aae47aab3&from_ms=1794852000000&to_ms=1794855600000
+      tags: [Messages]
+      summary: Find the messages of a trace
+      description: |
+        Returns the messages with a span in the trace, most recently active first. Only spans that
+        ended in the time window are read. Without `trace_id` the list is empty. The top bar's search
+        uses this for a trace ID.
+      parameters:
+        - name: trace_id
+          in: query
+          description: The trace ID, 32 hex digits in any case.
+          schema: {type: string}
+          example: fadabf9618f075ceef41ce1aae47aab3
+        - name: limit
+          in: query
+          description: The largest number of messages to return.
+          schema: {type: integer, minimum: 1, maximum: 100, default: 20}
+        - $ref: '#/components/parameters/window_from_ms'
+        - $ref: '#/components/parameters/window_to_ms'
+        - $ref: '#/components/parameters/since_s'
+      responses:
+        '200':
+          description: The trace's messages and the window that was searched.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TraceMessages'}
+              example:
+                trace_id: fadabf9618f075ceef41ce1aae47aab3
+                from_ms: 1794852000000
+                to_ms: 1794855600000
+                messages:
+                - message_id: m-bill-1
+                  last_seen_ms: 1794852337462
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
   /api/tenants/search:
     get:
       operationId: search-tenants
@@ -5567,6 +5607,23 @@ components:
         from_ms: {type: integer}
         to_ms: {type: integer}
         flows: {type: array, items: {$ref: '#/components/schemas/Flow'}}
+    TraceMessages:
+      type: object
+      additionalProperties: false
+      required: [trace_id, from_ms, to_ms, messages]
+      properties:
+        trace_id: {type: [string, 'null'], description: 'The trace ID searched for, lowercased; null without one.'}
+        from_ms: {type: integer, description: 'The start of the time window, in Unix milliseconds.'}
+        to_ms: {type: integer, description: 'The end of the time window, in Unix milliseconds.'}
+        messages:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [message_id, last_seen_ms]
+            properties:
+              message_id: {type: string, description: 'The message ID, as the message page takes it.'}
+              last_seen_ms: {type: integer, description: "When the message's newest span in the trace ended, in Unix milliseconds."}
     TenantSearch:
       type: object
       additionalProperties: false

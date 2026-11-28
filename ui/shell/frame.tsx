@@ -5,12 +5,14 @@
   leave the old header frame, QV-765). The items: People only for admins, Tokens for
   anyone signed in, and Settings for admins (anyone before accounts exist). The account slot is drawn as the hosted app's: the initials, the name (a link to the Account page), and a
   door icon that signs out when signing out ends anything. The sidebar is the one place to sign out (board, QV-588).
-  ShellSearch is the top bar's search on this server: a message ID opens its timeline, tenant:<name> (or a
-  suggested tenant) lists that tenant's messages, and suggestions come from /api/tenants/search.
+  ShellSearch is the top bar's search on this server: a message ID opens its timeline, a trace ID its message or
+  a list of the trace's messages (message.tsx, QV-815), tenant:<name> (or a suggested tenant) lists that tenant's
+  messages, and suggestions come from /api/tenants/search.
 */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Bell, CircleAlert, Copy, KeyRound, LayoutDashboard, ListFilter, LogOut, Search, Settings, Users, UserCog, Workflow } from "lucide-react";
 import { AppThemeProvider, MessageSearch, Sidebar, Tooltip, UiLink, tenantText, type SidebarItem, type SidebarQueue } from "../src/design/index.ts";
+import { traceIdOf } from "../src/index.ts";
 import { messageHref, suggestTenants, tenantHref, useMe, useTenantSeen, type Me } from "./chrome.tsx";
 
 /**
@@ -92,13 +94,18 @@ export function ShellFrame({ path, queues, children }: { path: string; queues?: 
 
 /**
  * Where the top bar's text goes on this server: tenant:<name>, or a name the suggestions offered, to that tenant's
- * messages; anything else is a message ID, to its timeline. Empty text stays put.
+ * messages; anything else is a message ID or a trace ID, to the message page, which looks up both. Empty text
+ * stays put.
  */
 export function shellSearchHref(text: string, suggested: readonly string[] = []): string | null {
   const q = text.trim();
   if (!q) return null;
   if (/^tenant:/i.test(q)) return tenantText(q) ? tenantHref(tenantText(q)) : null;
-  return suggested.includes(q) ? tenantHref(q) : messageHref(q);
+  if (suggested.includes(q)) return tenantHref(q);
+  // a trace ID as copied with trace: or as a traceparent header: the message page looks up its 32 hex digits
+  // (QV-815); 32 hex digits alone stay as typed, as they could be a message ID
+  const trace = traceIdOf(q);
+  return messageHref(trace && !/^[0-9a-f]{32}$/i.test(q) ? trace : q);
 }
 
 /** The top bar's search. Without scripts the form opens /message?id=<text>, as the header's message box did. */
@@ -109,6 +116,6 @@ export function ShellSearch() {
   return (
     <MessageSearch action="/message" name="id" suggest={tenantSeen ? suggest : undefined}
       go={(q) => shellSearchHref(q, last.current)}
-      placeholder={tenantSeen ? "Find a message by its ID or a tenant" : "Find a message by its ID"} />
+      placeholder={tenantSeen ? "Find a message by its ID, a trace ID or a tenant" : "Find a message by its ID or a trace ID"} />
   );
 }

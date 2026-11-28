@@ -52,8 +52,15 @@ export function tenantsEmpty(): EmptyStateProps {
   return { title: "No messages yet.", detail: "Tenants show up once a service sends spans with a tenant set.", link: SET_UP };
 }
 
-/** A message ID that has no spans. */
-export function lookupEmpty(id: string, empty: boolean): EmptyStateProps {
+/**
+ * A message ID that has no spans. `traceDays`: the text is a trace ID too, and no message had a span in that trace
+ * in the last that many days (the open-source search, QV-815).
+ */
+export function lookupEmpty(id: string, empty: boolean, traceDays?: number): EmptyStateProps {
+  if (traceDays !== undefined && !empty) return {
+    title: <>No message with the ID <C>{id}</C>, or with a span in that trace, has reached Trailbeam.</>,
+    detail: <>A trace ID finds the messages with a span in that trace in the last {traceDays} days. Message IDs are the <C>MessageId</C> SQS returns from <C>SendMessage</C>, not a receipt handle.</>,
+  };
   if (empty) return { title: <>No message with the ID <C>{id}</C> has reached Trailbeam. No service has sent spans here yet.</>, link: SET_UP };
   return {
     title: <>No message with the ID <C>{id}</C> has reached Trailbeam.</>,
