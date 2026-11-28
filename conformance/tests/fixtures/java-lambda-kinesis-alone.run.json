@@ -1,0 +1,8 @@
+{
+  "run": "kit-fixture-java-lambda-kinesis-alone",
+  "key": "kit-fixture-key-0123456789abcdef",
+  "variant": "alone",
+  "parent": "any",
+  "capture": false,
+  "receive_roots": false
+}
