@@ -114,6 +114,20 @@ def test_a_publish_stored_after_its_deliveries_moves_their_first_seen_to_it(new_
         assert first_seen(listed(s, key=key)) == first_seen(t) == (timeline.iso(T0 + SEC), "host")
 
 
+def test_one_export_of_150_late_publishes_moves_every_delivery(new_store):
+    """QV-909: one export's publishes together join more deliveries than a timeline lists (sns.MAX_REACHED); each
+    delivery's summary is rewritten all the same, not only the first hundred."""
+    s = new_store()
+    ids = [f"95df01b4-ee98-5cb9-9903-{i:012x}" for i in range(150)]
+    for i, sid in enumerate(ids):  # each message's function ran before the publisher's export came in
+        put(s, F.sns_deliver(T0 + 2 * SEC + i, sid, f"req-{i}", sns_ts_ms=T0_MS + 1000))
+    put(s, *[P.publish(T0 + SEC + i, sid, start=T0) for i, sid in enumerate(ids)])  # one export: 150 publishes
+    items = {i["message_id"]: i for i in queries.recent(s, NOW, LT, 1000)}
+    bad = [sid for sid in ids
+           if first_seen(items[sns_delivery_key(sid)]) != first_seen(queries.message(s, sns_delivery_key(sid), NOW, LT))]
+    assert bad == []
+
+
 def test_three_failed_attempts_are_probably_dropped(new_store):
     s = new_store()
     put(s, P.publish(T0 + SEC, SNS_ID, publish_id=PID, start=T0),
