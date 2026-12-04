@@ -123,7 +123,10 @@ is answered busy (WriterBusy: 503 with Retry-After), nothing stored. A new place
 until autoanalyze reaches them, and with none Postgres estimates ``rclass = c AND bucket = b`` at 1 row of
 the partition, whatever it holds, so the export's statements pick plans for an empty table (a hash of the
 whole partition for the settle UPDATE). Once this replica has written ``ANALYZE_AFTER_SPANS`` spans to a place
-whose partitions have never been analysed, it analyses them, after that export commits.
+whose partitions have never been analysed, it analyses them, after that export commits. Attaching under that
+weaker lock also means Postgres may not show a running connection the new partitions, even once it sees the
+place's ``places`` row, so a connection is checked to see a place before it reads or changes rows there, and one
+that doesn't is replaced (``_see``, QV-906).
 
 **Locks** (QV-107). Locks are held in Postgres's shared lock table, whose size is fixed by
 ``max_locks_per_transaction``. A page's statement locks at most ``PAGE_PLACES`` places, and an export or a
@@ -140,6 +143,7 @@ import json
 import logging
 import threading
 import time
+import weakref
 from collections import Counter, OrderedDict
 from typing import Iterable, Optional
 
@@ -195,6 +199,29 @@ class _NeedLocks(Exception):
 
 class _PlaceBusy(Exception):
     """A row the export must change is in a place retention is dropping: wait for the drop, then retry."""
+
+
+class _Unchecked(Exception):
+    """An export's transaction is about to read or change rows in places its connection hasn't been checked to see
+    (PostgresStore._see, QV-906): roll back, check them outside the transaction (a check locks every partition of
+    the place, which an export must not hold), and try again."""
+    def __init__(self, ids, conn):
+        super().__init__(f"{len(ids)} place(s) to check")
+        self.ids, self.conn = dict(ids), conn
+
+
+class _StalePlaces(Exception):
+    """``conn`` sees a place's ``places`` row but not all of its partitions (PostgresStore._see, QV-906): try again
+    on another connection."""
+    def __init__(self, places, conn):
+        super().__init__(f"{len(places)} place(s) not seen")
+        self.places, self.conn = list(places), conn
+
+
+def _place_ids(rows) -> dict:
+    """{place: (xmin of its places row, state)} of ``places`` rows (``_see``): a place dropped and made again is
+    another row, and so is one whose state changed."""
+    return {(r["rclass"], r["bucket"]): (r["x"], r["state"]) for r in rows}
 
 
 def _key(text: str) -> int:
@@ -289,15 +316,22 @@ class PostgresStore(Store):
             self._places_key = _key("places:" + schema)  # held while a connection makes places ("New places")
             self._filter_key = _key("lookup filter:" + schema)  # held while a replica seals places ("Lookups")
 
+        # The places each pooled connection is known to see the partitions of (``_see``, QV-906): {connection:
+        # {place: _place_ids}}, those in ``places`` when it was opened and those checked since.
+        self._seen: weakref.WeakKeyDictionary = weakref.WeakKeyDictionary()
+        self._seen_lock = threading.Lock()
+
         def ingest_conf(conn):
             conn.execute(f"SET statement_timeout = {int(statement_timeout_ms)}")
             conn.execute("SET lock_timeout = 0")
             conn.execute("SET plan_cache_mode = force_custom_plan")  # "Locks" above
+            self._seen_at_start(conn)
 
         def read_conf(conn):
             conn.execute(f"SET statement_timeout = {int(statement_timeout_ms)}")
             conn.execute("SET default_transaction_read_only = on")
             conn.execute("SET plan_cache_mode = force_custom_plan")
+            self._seen_at_start(conn)
 
         kw = {"autocommit": True, "row_factory": dict_row}
         self.ingest = psycopg_pool.ConnectionPool(url, min_size=1, max_size=ingest_connections, kwargs=kw,
@@ -456,10 +490,12 @@ class PostgresStore(Store):
         if locked is not None:
             locked.update(places)
         rows = conn.execute(
-            """SELECT rclass, bucket, state FROM places
+            """SELECT rclass, bucket, state, xmin::text AS x FROM places
                WHERE (rclass, bucket) IN (SELECT * FROM unnest(%s::bigint[], %s::bigint[]))
                ORDER BY rclass, bucket FOR SHARE""",
             ([p[0] for p in places], [p[1] for p in places])).fetchall()
+        if locked is not None:  # an export: it writes to these places and changes rows in them
+            self._see(conn, _place_ids(rows))
         return {(r["rclass"], r["bucket"]): r["state"] for r in rows}
 
     def _resolve(self, conn, wanted: dict) -> dict:
@@ -519,16 +555,107 @@ class PostgresStore(Store):
         own transaction, which sees its own rows."""
         return set(getattr(self._tx, "locked", None) or ())
 
-    def _split(self, conn, near) -> tuple[set, list]:
-        """(near, far): the places a lookup reads on ``conn`` (the given ones, and every place from
-        ``_hot_from`` on), and the others, newest first, each with whether the loaded filter covers it."""
+    # A place's partitions are attached under SHARE UPDATE EXCLUSIVE ("New places"), which nothing an export or a
+    # read takes conflicts with, so Postgres doesn't make a running connection take them in: it can see the place's
+    # ``places`` row (written once they are attached) and not the partitions, and keep not seeing them, statement
+    # after statement, until something else changes that table's partitions (QV-906: a pooled read connection still
+    # blind to a place's spans partition seconds later, while a new connection saw it). A statement then finds no
+    # partition for the place: an INSERT fails (CheckViolation), but a SELECT, UPDATE or DELETE runs on nothing,
+    # and an export that read a message's spans so wrote its summary without the ones there. So before a connection
+    # reads or changes rows in a place, it is checked to see the place's partitions (``_see``), once per connection
+    # and place (a new connection sees every place made before it opened); one that doesn't is closed, and the pool
+    # opens another.
+
+    SEE_ATTEMPTS = 20  # connections tried in turn for one that sees every place
+
+    def _seen_at_start(self, conn) -> None:
+        """A new connection sees every place in ``places`` now: none of its partitions were read before."""
+        try:
+            rows = conn.execute("SELECT rclass, bucket, state, xmin::text AS x FROM places").fetchall()
+        except psycopg.Error:
+            return  # no ``places`` yet, or none readable: each is checked when read
+        with self._seen_lock:
+            self._seen[conn] = _place_ids(rows)
+
+    def _see_all(self, conn) -> None:
+        """``_see`` every place, on a connection outside a transaction (as it is taken from a pool)."""
+        self._see(conn, _place_ids(conn.execute("SELECT rclass, bucket, state, xmin::text AS x FROM places").fetchall()))
+
+    def _see(self, conn, ids: dict) -> None:
+        """Make sure ``conn`` sees the partitions of these places (``_place_ids``): those it hasn't been seen to
+        see are checked (``_unseen``), and one it doesn't see closes it (the pool opens another) and raises
+        _StalePlaces. In an export's transaction they raise _Unchecked instead, to be checked once it is rolled
+        back."""
+        live = {p: i for p, i in ids.items() if i[1] == "live"}  # a place being dropped is detached; nothing reads it
+        with self._seen_lock:
+            seen = self._seen.setdefault(conn, {})
+            new = sorted(p for p, i in live.items() if seen.get(p) != i)
+        if not new:
+            return
+        if conn.info.transaction_status != psycopg.pq.TransactionStatus.IDLE:
+            if getattr(self._tx, "locked", None) is None:
+                return  # retention's transaction: it can't try again (and reads places it marked, long made)
+            raise _Unchecked({p: live[p] for p in new}, conn)
+        missing = self._unseen(conn, new)
+        if missing:
+            log.info("a connection doesn't see the partitions of %d new place(s) (%s): replacing it",
+                     len(missing), ", ".join(f"{c}/{b}" for c, b in missing[:3]))
+            conn.close()
+            raise _StalePlaces(missing, conn)
+        with self._seen_lock:
+            seen.update((p, live[p]) for p in new)
+
+    @contextlib.contextmanager
+    def _seeing(self):
+        """A read connection that sees every place (``_see_all``), for reads: pages name places without a lookup
+        (an export's lookups check the places they read, ``_locate_mids``)."""
+        for _ in range(self.SEE_ATTEMPTS):
+            with self.reads.connection() as c:
+                try:
+                    self._see_all(c)
+                except _StalePlaces:
+                    continue  # closed: the pool opens another
+                yield c
+                return
+        raise StoreUnavailable("no read connection saw every place's partitions")
+
+    def _unseen(self, conn, places) -> list:
+        """The places some of whose partitions ``conn``'s statements don't see: a plan of a query naming each
+        partitioned table in each place scans every partition it sees, and none it doesn't; the catalog
+        (``pg_inherits``, read afresh by every statement) lists the partitions there are."""
+        missing = []
+        for k in range(0, len(places), self.PAGE_PLACES):
+            batch = places[k:k + self.PAGE_PLACES]
+            there = {r["relname"] for r in conn.execute(
+                """SELECT ch.relname FROM pg_inherits i JOIN pg_class ch ON ch.oid = i.inhrelid
+                   WHERE ch.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema())
+                     AND ch.relname = ANY(%s)""",
+                ([pg_schema.partition_name(t, c, b) for c, b in batch for t in pg_schema.PARTITIONED],)).fetchall()}
+            q = " UNION ALL ".join(f"(SELECT 1 FROM {t} WHERE rclass = {int(c)} AND bucket = {int(b)})"
+                                   for c, b in batch for t in pg_schema.PARTITIONED)
+            plan = conn.execute("EXPLAIN (COSTS OFF, FORMAT JSON) " + q).fetchone()["QUERY PLAN"]
+            names, todo = set(), [n["Plan"] for n in plan]
+            while todo:
+                n = todo.pop()
+                if "Relation Name" in n:
+                    names.add(n["Relation Name"])
+                todo += n.get("Plans", [])
+            missing += [(c, b) for c, b in batch
+                        if any(n in there and n not in names
+                               for n in (pg_schema.partition_name(t, c, b) for t in pg_schema.PARTITIONED))]
+        return missing
+
+    def _split(self, conn, near) -> tuple[set, list, dict]:
+        """(near, far, ids): the places a lookup reads on ``conn`` (the given ones, and every place from
+        ``_hot_from`` on), checked to be seen there (``_see``); the others, newest first, each with whether the
+        loaded filter covers it; and every place's ``_place_ids``, for ``_see``."""
         hot, f = self._hot_from(), self._filter
         v = f.version if f is not None else 0
         near, far = set(near), []
         exporting = getattr(self._tx, "locked", None) is not None
         rows = getattr(self._tx, "places", None) if exporting else None  # in an export: read once an attempt
         if rows is None:
-            rows = conn.execute("SELECT rclass, bucket, sealed_in FROM places").fetchall()
+            rows = conn.execute("SELECT rclass, bucket, sealed_in, state, xmin::text AS x FROM places").fetchall()
             if exporting:
                 self._tx.places = rows
         for r in rows:
@@ -538,7 +665,9 @@ class PostgresStore(Store):
             elif p not in near:
                 far.append((p, r["sealed_in"] is not None and 0 < r["sealed_in"] <= v))
         far.sort(key=lambda x: (-x[0][1], x[0][0]))
-        return near, far
+        ids = _place_ids(rows)
+        self._see(conn, {p: ids[p] for p in near if p in ids})
+        return near, far, ids
 
     @contextlib.contextmanager
     def _walker(self, conn, walk):
@@ -577,7 +706,14 @@ class PostgresStore(Store):
         homed = set() if homed is None else homed
         if not mids:
             return {}
-        near, far = self._split(conn, near)
+        near, far, ids = self._split(conn, near)
+
+        def found_in(places) -> None:  # check the places found are seen on ``conn``: the caller reads them there
+            self._see(conn, {p: ids[p] for p in places if p in ids})
+
+        def done() -> dict:
+            found_in(set().union(*out.values()) if out else set())
+            return out
         # the near places with their summary rows (one statement: a home found here needs no more), and the late rows
         hits: dict = {}
         homes: dict = {}
@@ -593,6 +729,7 @@ class PostgresStore(Store):
             if r["strays_json"] is not None:
                 homes[r["mid"]] = {p} | {tuple(x) for x in json.loads(r["strays_json"])}
         late = {m: ps - near for m, ps in hits.items() if m not in homes and ps - near}
+        found_in({p for ps in late.values() for p in ps})
         homes.update(self._homes(conn, late))  # a home among the late rows' places (rare: sealed places)
         out = {m: set(ps) for m, ps in hits.items()}
         for m, ps in homes.items():
@@ -600,11 +737,11 @@ class PostgresStore(Store):
         homed.update(homes)
         left = set(mids) - set(homes)
         if not left or not far:
-            return out
+            return done()
         f = self._filter
         maybe = {m for m in left if f is not None and mid_key(m) in f}
         if all(sealed for _, sealed in far) and not maybe:
-            return out
+            return done()
         with self._walker(conn, walk) as c:
             for k in range(0, len(far), self.PAGE_PLACES):
                 jobs = [(p, [sorted(left & maybe if sealed else left)]) for p, sealed in far[k:k + self.PAGE_PLACES]]
@@ -612,6 +749,7 @@ class PostgresStore(Store):
                 if not jobs:
                     continue
                 found: dict = {}
+                self._see(c, {p: ids[p] for p, _ in jobs})
                 for r in c.execute(*_per_place(jobs, "SELECT mid, rclass, bucket FROM mid_places "
                                                      "WHERE {p} AND mid = ANY(%s)")).fetchall():
                     found.setdefault(r["mid"], set()).add((r["rclass"], r["bucket"]))
@@ -623,7 +761,7 @@ class PostgresStore(Store):
                     homed.add(m)
                 if not left:
                     break
-        return out
+        return done()
 
     def _locate_hashes(self, conn, hashes, near=(), walk=None) -> set:
         """The places holding receive or settle spans of these receipt hashes ((receipt_hmac, key_id)), as
@@ -632,7 +770,7 @@ class PostgresStore(Store):
         hashes = sorted(set(hashes))
         if not hashes:
             return set()
-        near, far = self._split(conn, near)
+        near, far, ids = self._split(conn, near)
         a, b = [h[0] for h in hashes], [h[1] for h in hashes]
         sub = "(receipt_hmac, key_id) IN (SELECT * FROM unnest(%s::text[], %s::text[]))"
         q, qp = f"SELECT rclass, bucket FROM hash_places_late WHERE {sub}", [a, b]
@@ -647,9 +785,11 @@ class PostgresStore(Store):
         if jobs:
             with self._walker(conn, walk) as c:
                 for k in range(0, len(jobs), self.PAGE_PLACES):
+                    self._see(c, {p: ids[p] for p, _ in jobs[k:k + self.PAGE_PLACES]})
                     places |= {(r["rclass"], r["bucket"]) for r in c.execute(*_per_place(
                         jobs[k:k + self.PAGE_PLACES], "SELECT rclass, bucket FROM hash_places WHERE {p} AND " + sub
                     )).fetchall()}
+        self._see(conn, {p: ids[p] for p in places if p in ids})  # the caller reads them on conn
         return places
 
     def _note_mids(self, conn, rows) -> None:
@@ -897,6 +1037,11 @@ class PostgresStore(Store):
                         self._tx.places = None
                         with conn.transaction():
                             result = self._insert(conn, prepared, more_locks)
+                    except _Unchecked as e:
+                        if e.conn is not conn:
+                            raise
+                        self._see(conn, e.ids)  # rolled back: check them now (_StalePlaces: closed)
+                        raise
                     except psycopg.Error:
                         if watch[2]:
                             raise ExportAbandoned() from None
@@ -932,6 +1077,8 @@ class PostgresStore(Store):
             except _PlaceBusy:
                 time.sleep(delay)
                 delay = min(delay * 2, 0.5)
+            except (_Unchecked, _StalePlaces):
+                pass  # tried again: the places checked, or on another connection
             except (errors.DeadlockDetected, errors.SerializationFailure):
                 time.sleep(delay)
             except errors.CheckViolation:
@@ -1789,8 +1936,9 @@ class PostgresStore(Store):
 
     @contextlib.contextmanager
     def _reading(self):
-        """A read connection; a full lock table is logged as that before the error goes on."""
-        with self.reads.connection() as c:
+        """A read connection that sees every place (``_seeing``); a full lock table is logged as that before the
+        error goes on."""
+        with self._seeing() as c:
             try:
                 yield c
             except errors.OutOfMemory as e:
@@ -1808,6 +1956,14 @@ class PostgresStore(Store):
         found whole: a message's home and strays (``_homes``), and no home lost. One that moved meanwhile (a span
         came) is looked up again."""
         mids = sorted(set(mids))
+        for _ in range(self.SEE_ATTEMPTS):
+            try:
+                return self._by_message_on(mids, query)
+            except _StalePlaces:
+                continue  # a place made while it read, which its connection doesn't see: another connection
+        raise StoreUnavailable("no read connection saw every place's partitions")
+
+    def _by_message_on(self, mids, query) -> list:
         rows: list = []
         with self._reading() as c:
             for attempt in range(self.BY_MESSAGE_ATTEMPTS):
