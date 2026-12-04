@@ -203,6 +203,64 @@ def test_a_summary_row_without_its_lookup_row_is_counted_but_not_listed(replicas
     assert "replica 1 (failed): counts 2" in report and "no rows for ['m2']" in report
 
 
+def test_a_summary_whose_strays_miss_a_place_of_its_spans_is_reported(replicas):
+    """QV-906: what the main run at 188b30d showed (every list and count right, m-fifo-2's own events without its
+    send, a second before the rest) is what a summary whose strays don't name the place of one of its spans gives:
+    a by-message read finds a message's spans in its home and its strays only. The report called that stored state
+    consistent; it names it now, and each replica's short read of the message."""
+    import psycopg
+    from pg_helpers import replica_report
+
+    a, b = replicas(n=2)
+    w = cases.Consumer()
+    a.insert(_records([w.send(cases.T0, "m")]))
+    b.insert(_records([w.receive(cases.T0 + 10 * cases.SEC, "m", "h1")]))  # another place: the summary moves there
+    assert "stored state: consistent" in replica_report([a, b])
+    assert len(b.message_rows("m")) == 2
+    with psycopg.connect(a.url, autocommit=True) as c:
+        c.execute("UPDATE messages SET strays_json = '[]' WHERE mid = 'm'")
+    assert [r["kind"] for r in b.message_rows("m")] == ["receive"]  # the send is stored, and not read
+    report = replica_report([a, b], b)
+    assert "that its strays don't name (by-message reads miss them)" in report
+    assert "replica 1 (failed): counts 1" in report and "rows (read, stored) {'m': (1, 2)}" in report
+
+
+@pytest.mark.parametrize("blind", ["export", "read"])
+def test_a_connection_blind_to_a_new_place_is_replaced_and_nothing_is_missed(replicas, blind):
+    """QV-906: Postgres can leave a running connection blind to a place another replica made (its ``places`` row
+    seen, its partitions not, for as long as nothing else changes those tables' partitions; CI's log had the
+    INSERT of that run fail on it). A read there finds nothing, so the export that moved m-fifo-2's summary to its
+    receive's place wrote it without the send. That can't be brought about on purpose, so here the check
+    (``_unseen``) says so once for the send's place, on the connection that would read it: the connection is
+    closed (the pool opens another) and the export or read goes on, on one that sees it."""
+    import json
+
+    import psycopg
+
+    a, b = replicas(n=2)
+    w = cases.Consumer()
+    assert b.counts()["messages"] == 0  # b's connections are open before the send's place is made
+    a.insert(_records([w.send(cases.T0, "m")]))
+    place = (0, cases.T0 // 10 ** 9)
+    unseen, blinded = b._unseen, []
+
+    def once_blind(conn, places):
+        exporting = getattr(b._tx, "locked", None) is not None
+        if place in places and not blinded and exporting == (blind == "export"):
+            blinded.append(conn)
+            return [place]
+        return unseen(conn, places)
+    b._unseen = once_blind
+    if blind == "export":
+        assert b.insert(_records([w.receive(cases.T0 + 10 * cases.SEC, "m", "h1")])) == (1, 0)
+    assert [r["kind"] for r in b.message_rows("m")] == (["send", "receive"] if blind == "export" else ["send"])
+    assert len(blinded) == 1 and blinded[0].closed
+    if blind == "export":
+        with psycopg.connect(a.url, autocommit=True) as c:
+            assert c.execute("SELECT rclass, bucket, strays_json FROM messages WHERE mid = 'm'").fetchall() == \
+                   [(0, place[1] + 10, json.dumps([list(place)]))]
+
+
 # ---- retention: one replica at a time ---------------------------------------------------------------------
 
 def _purge(store, cutoffs):

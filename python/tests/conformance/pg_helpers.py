@@ -1,5 +1,6 @@
 """A Postgres store in a schema of its own, for tests: TRAILBEAM_TEST_POSTGRES_URL names the database."""
 import itertools
+import json
 import os
 import uuid
 
@@ -48,9 +49,10 @@ def postgres_store(**kw) -> PostgresStore:
 def replica_report(stores, failed=None) -> str:
     """What a failed replica test needs to tell a wrong stored state from a wrong read (QV-552): the stored state
     read on a fresh connection (each summary row, whether its message's lookup row is there, a message with two
-    summary rows, spans of a message with none), then, for each replica, its lists and counts and what each of its
-    pooled read connections sees in every place, against the fresh connection. ``failed``: the replica whose
-    snapshot differed."""
+    summary rows, spans of a message with none, spans in a place its summary's strays don't name, QV-906), then,
+    for each replica, its lists and counts, the messages whose rows it reads short of the stored spans, and what
+    each of its pooled read connections sees in every place, against the fresh connection. ``failed``: the
+    replica whose snapshot differed."""
     import contextlib
 
     import psycopg_pool
@@ -65,7 +67,11 @@ def replica_report(stores, failed=None) -> str:
     with psycopg.connect(url, autocommit=True) as c:
         summaries = c.execute("SELECT mid, rclass, bucket, strays_json FROM messages ORDER BY mid, bucket").fetchall()
         looked = set(c.execute("SELECT mid, rclass, bucket FROM mid_places").fetchall())
-        spans = {r[0] for r in c.execute("SELECT DISTINCT mid FROM spans WHERE mid IS NOT NULL").fetchall()}
+        placed: dict = {}  # mid -> {place: spans}
+        for m, rc, b, n in c.execute("SELECT mid, rclass, bucket, count(*) FROM spans WHERE mid IS NOT NULL "
+                                     "GROUP BY 1, 2, 3").fetchall():
+            placed.setdefault(m, {})[(rc, b)] = n
+        spans = set(placed)
         want = {(r[0], r[1]): r[2:] for r in c.execute(per_place).fetchall()}
     mids = [r[0] for r in summaries]
     out.append("stored (fresh connection): summary rows " + ", ".join(f"{m}@{rc}/{b} strays {s}"
@@ -74,13 +80,21 @@ def replica_report(stores, failed=None) -> str:
                 if (m, rc, b) not in looked]
     problems += [f"{m}: {mids.count(m)} summary rows" for m in sorted(set(mids)) if mids.count(m) > 1]
     problems += [f"{m}: spans but no summary row" for m in sorted(spans - set(mids))]
+    # a by-message read finds a message's spans in its home and the places its strays name, and no others
+    problems += [f"{m}@{rc}/{b}: spans in {sorted(gone)} that its strays don't name (by-message reads miss them)"
+                 for m, rc, b, st in summaries if mids.count(m) == 1
+                 for gone in [set(placed.get(m, {})) - {(rc, b)} - {tuple(x) for x in json.loads(st)}] if gone]
     out.append("stored state: " + ("; ".join(problems) if problems else "consistent"))
     for i, s in enumerate(stores):
         tag = f"replica {i}{' (failed)' if s is failed else ''}"
         try:
             listed = sorted(s.recent_messages(1000))
-            missing = [m for m in sorted(set(mids)) if not s.message_rows(m)]
-            out.append(f"{tag}: counts {s.counts()['messages']}, listed {listed}, no rows for {missing}")
+            read = {m: len(s.message_rows(m)) for m in sorted(set(mids))}
+            missing = [m for m, n in read.items() if not n]
+            short = {m: (n, sum(placed.get(m, {}).values())) for m, n in read.items()
+                     if n and n != sum(placed.get(m, {}).values())}
+            out.append(f"{tag}: counts {s.counts()['messages']}, listed {listed}, no rows for {missing}"
+                       + (f", rows (read, stored) {short}" if short else ""))
         except Exception as e:  # noqa: BLE001 (a report: say what failed and go on)
             out.append(f"{tag}: reads failed: {e!r}")
         try:

@@ -577,11 +577,13 @@ def test_what_one_export_locks_does_not_grow_with_the_places(pg_store, places, s
     _history(s, places)
     if sealed:
         _pass(s)
+    hot_from = s._hot_from()  # before the export: a place recent while it ran may be a second too old after it
     held = _export_locks(s, _the_export(places))
     buckets = {int(m.group(1)) for n in held for m in [re.search(r"_p0_(\d+)", n)] if m}
-    hot = {b for b in buckets if b >= s._hot_from()}  # the recent places (the pass made today's): a few, always
+    hot = {b for b in buckets if b >= hot_from}  # the recent places (the pass made today's): a few, always
     assert buckets - hot == {T0 // SEC, T0 // SEC + places} and len(hot) <= s.hot_buckets + 1 + s.PRECREATE_AHEAD
-    _EXPORT_LOCKS[sealed, places] = len(held)
+    # the recent places read are those not yet a second old (one-second buckets): how many depends on the clock
+    _EXPORT_LOCKS[sealed, places] = len([n for n in held if not any(f"_p0_{b}" in n for b in hot)])
     if (sealed, 10) in _EXPORT_LOCKS and (sealed, 400) in _EXPORT_LOCKS:
         assert _EXPORT_LOCKS[sealed, 400] == _EXPORT_LOCKS[sealed, 10], _EXPORT_LOCKS
     rows = s.message_rows("late")
