@@ -1136,7 +1136,7 @@ class PostgresStore(Store):
         keys = sns.Keys(frozenset(env), frozenset(pids))
         if not keys:
             return
-        mids = sorted({r["mid"] for r in _sns_receivers_in(conn, keys) if sns.is_delivery(r["mid"])} - own)
+        mids = sorted({m for m in _sns_receiver_mids_in(conn, keys) if sns.is_delivery(m)} - own)
         if not mids:
             return
         locks = sorted({_key("m:" + m) for m in mids})
@@ -2749,6 +2749,16 @@ def _publishes_in(c, keys) -> list[dict]:
             ORDER BY time_ns, id LIMIT %s""",
         ([a for a, _ in env], [m for _, m in env], sorted(keys.publish_ids), sns.MAX_PUBLISHES)).fetchall()
     return [r for r in rows if sns.join_of(keys, r)]
+
+
+def _sns_receiver_mids_in(c, keys) -> set[str]:
+    """Every message that received a publish of ``keys``, uncapped: _sns_receivers_in keeps the first MAX_REACHED,
+    what a timeline lists, but an export's publishes together can reach more deliveries than that, and each one's
+    summary is rewritten (_refresh_deliveries, QV-909)."""
+    env = [_env_key(e) for e in sorted(keys.envelope)]
+    rows = c.execute("SELECT DISTINCT mid FROM sns_receives WHERE key = ANY(%s::text[])",
+                     (env + [_PID + p for p in sorted(keys.publish_ids)],)).fetchall()
+    return {r["mid"] for r in rows}
 
 
 def _sns_receivers_in(c, keys) -> list[dict]:
