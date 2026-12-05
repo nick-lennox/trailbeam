@@ -18,7 +18,7 @@ import { PlatformIcon } from "../design/icons.tsx";
 import { KindIcon, KindTag } from "../now/places.tsx";
 import { Chart, ChartSkeleton, Key, Tag, type ChartLine, type ChartMark, type LegendItem } from "./Chart.tsx";
 import { Figures, Frame, GroupTitle, HealthMark, NUM, Panel, QueuePage, ROW, TD, TH, Words, fromTo, type Cell, type QueuePageProps } from "./QueuePage.tsx";
-import { NOW_MS, collapseMarkers, fmtMs, fmtNum, fmtRate, fmtS, grid, perMin, utc, type PlaceKind, type QueuePreset, type Verdict } from "./model.ts";
+import { NOW_MS, collapseMarkers, fmtMs, fmtNum, fmtRate, fmtS, grid, perMin, unfinishedDeliveries, utc, type PlaceKind, type QueuePreset, type Verdict } from "./model.ts";
 import {
   kinesisConsoleUrl, snsConsoleUrl, type PlaceByVersion, type PlaceCause, type PlacePageData, type PlaceRange, type PlaceVersion, type StreamPageData,
   type StreamShard, type TopicPageData, type TopicSubscriptionRow,
@@ -316,6 +316,8 @@ function TopicPage(p: PlacePageProps & { data: TopicPageData | null }) {
   const fns = d?.subscriptions.filter((s) => s.kind === "function") ?? [];
   const failed = sum(fns, (s) => s.failed);
   const dropped = sum(fns, (s) => s.probablyDropped);
+  // deliveries that didn't finish, per delivery (failed counts attempts: one delivery dropped after 3 attempts is 3 failed)
+  const unfinished = sum(fns, unfinishedDeliveries);
   const issues = p.placeHref?.issues?.(base.name) ?? null;
 
   const now = (() => {
@@ -326,7 +328,7 @@ function TopicPage(p: PlacePageProps & { data: TopicPageData | null }) {
     const cells: Cell[] = [
       { label: "Published per minute", value: rate((b) => b.published), note: "last 5 minutes" },
       { label: "Delivered per minute", value: rate((b) => b.arrivedQueues + b.firstAttempts), note: "last 5 minutes", tip: "Arrivals on subscribed queues and first attempts on functions. Each publish is delivered once to every subscription." },
-      { label: "Failed", value: fmtNum(failed), note: "attempts on functions, in the range", href: failed ? issues : null },
+      { label: "Failed attempts", value: fmtNum(failed), note: "on functions, in the range", href: failed ? issues : null },
       { label: "Probably dropped", value: fmtNum(dropped), note: <Tag inferred>inferred</Tag>, href: dropped ? issues : null, tip: "Deliveries whose 3rd attempt, the latest, failed. Lambda probably discarded them: 3 attempts is its default, and the real setting isn't read." },
       { label: "p95 publish to delivery", value: worstOf(d.series, (b) => b.p95DeliverMs), note: "highest minute in the range" },
       { label: "p95 in handler", value: worstOf(d.series, (b) => b.p95HandlerMs), note: "functions, highest minute" },
@@ -409,7 +411,7 @@ function TopicPage(p: PlacePageProps & { data: TopicPageData | null }) {
           <table className="w-full min-w-[720px] text-sm">
             <thead><tr>
               <th scope="col" className={`${TH} pl-4`}>Subscriber</th><th scope="col" className={`${TH} text-right`}>Delivered</th><th scope="col" className={`${TH} text-right`}>Processed</th>
-              <th scope="col" className={`${TH} text-right`}>Failed</th><th scope="col" className={`${TH} text-right`}>Probably dropped</th><th scope="col" className={`${TH} text-right`}>p95 in handler</th>
+              <th scope="col" className={`${TH} text-right`}>Failed attempts</th><th scope="col" className={`${TH} text-right`}>Probably dropped</th><th scope="col" className={`${TH} text-right`}>p95 in handler</th>
               <th scope="col" className={TH}>Versions</th><th scope="col" className={`${TH} pr-4 text-right`}>Last delivery</th>
             </tr></thead>
             <tbody>
@@ -465,7 +467,7 @@ function TopicPage(p: PlacePageProps & { data: TopicPageData | null }) {
         return [["published", "Published", sum(inSel, (x) => x.published)], ["slowest_delivery", "Slowest to deliver", null], ["failed", "Failed or retried", sum(inSel, (x) => x.failed)], ["probably_dropped", "Probably dropped", sum(inSel, (x) => x.probablyDropped)]];
       })()} />}
       {tables}
-      {d && <Causes p={p} name={base.name} rows={d.causes} title="Why deliveries here didn’t finish" empty={failed + dropped > 0 ? `${plural(failed + dropped, "failed delivery", "failed deliveries")} on this topic ${failed + dropped === 1 ? "isn’t" : "aren’t"} grouped into a cause yet.` : "Every delivery Trailbeam saw finished."} />}
+      {d && <Causes p={p} name={base.name} rows={d.causes} title="Why deliveries here didn’t finish" empty={unfinished > 0 ? `${plural(unfinished, "delivery", "deliveries")} on this topic that didn’t finish ${unfinished === 1 ? "isn’t" : "aren’t"} grouped into a cause yet.` : "Every delivery Trailbeam saw finished."} />}
       {d && <BlindSpots kind="topic" hosted={p.hosted} console={consoleHref} />}
     </Frame>
   );

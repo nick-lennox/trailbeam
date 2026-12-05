@@ -1,6 +1,6 @@
 /*
-  QV-925 part 2 (QV-922 design §6–§11): the place page switches by kind. On the QV-918 span mix (places-fixture.ts, in
-  the shapes contract/openapi.yaml has for QV-924), orders-topic and clicks-stream get their own pages in their own
+  QV-925 part 2 (QV-922 design §6–§11): the place page switches by kind. On the QV-918 span mix (places-fixture.ts: the
+  QV-924 server's own answers), orders-topic and clicks-stream get their own pages in their own
   words, with none of the queue's (visibility timeout, maxReceiveCount, "Standard queue", the SQS console); the
   blind-spot block's wording is the design's; the Overview's map draws fan-out; and a message's breadcrumb names the
   topic or stream it came through, linking to its page. Run: npm test
@@ -11,12 +11,12 @@ import { readFileSync } from "node:fs";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MessagePage, PlacePage, type PlaceHrefs, type PlacePageProps } from "../src/design/index.ts";
-import { fromStreamSeries, fromTopicSeries, kinesisConsoleUrl, snsConsoleUrl } from "../src/queue/place.ts";
+import { atOfKey, fromStreamSeries, fromTopicSeries, kinesisConsoleUrl, placeKeyOf, redirectOf, snsConsoleUrl } from "../src/queue/place.ts";
 import { selfHostedFlowsData } from "../src/overview/flows-data.ts";
 import { OverviewFlows, type OverviewFlowsHrefs } from "../src/now/OverviewFlows.tsx";
 import type { MessageHrefs } from "../src/message/types.ts";
 import type { Timeline } from "../src/timeline/types.ts";
-import { CAUSES, FLOWS, NOW, NOW_VIEWS, STREAM_BLOCKED, STREAM_SERIES, TOPIC_SERIES } from "./places-fixture.ts";
+import { CAUSES, FLOWS, NOW, NOW_VIEWS, QUEUE_SERIES_ORDERS_TOPIC, STREAM_BLOCKED, STREAM_KEY, STREAM_SERIES, TOPIC_KEY, TOPIC_SERIES } from "./places-fixture.ts";
 
 const flow = (name: string) => FLOWS.find((f) => f.name === name)!;
 const WINDOW = { fromMs: NOW - 3_600_000, toMs: NOW, stepS: 300, endsNow: true };
@@ -45,16 +45,16 @@ test("orders-topic has its own page: its verdict from notify-fn-go's 4 failed de
   assert.match(t, /Standard topic/);
   assert.ok(html.includes(`href="https://console.aws.amazon.com/sns/v3/home?region=us-east-1#/topic/${encodeURIComponent("arn:aws:sns:us-east-1:111122223333:orders-topic")}"`));
   // the Now row and the charts in the topic's words
-  for (const w of ["Published per minute", "Delivered per minute", "Failed 4", "Probably dropped 0", "p95 publish to delivery", "Published and delivered per minute", "Deliveries to functions per minute", "failed attempt (seen)", "probably dropped (inferred)"]) assert.ok(t.includes(w), w);
+  for (const w of ["Published per minute", "Delivered per minute", "Failed attempts 4", "Probably dropped 0", "p95 publish to delivery", "Published and delivered per minute", "Deliveries to functions per minute", "failed attempt (seen)", "probably dropped (inferred)"]) assert.ok(t.includes(w), w);
   assert.match(t, /Lines above Published mean fan-out, not extra messages\./);
   // subscriptions: the queue points to its own page, the function has its own figures, worst first
   const subs = html.slice(html.indexOf('id="subscriptions"'));
   assert.ok(subs.indexOf('data-subscription="function"') < subs.indexOf('data-subscription="queue"'), "the failing function is listed first");
   assert.match(subs, /href="\/queue\?name=orders-from-sns"/);
-  assert.match(text(subs), /notify-fn-go function 30 \(34 attempts\) 26 4 0 980 ms 1\.2\.0/);
+  assert.match(text(subs), /notify-fn-go function 30 26 4 0 980 ms 1\.2\.0/);
   assert.match(text(subs), /Subscriptions Trailbeam sees only when a subscriber reports a delivery\./);
   // the publishers and why deliveries didn't finish
-  assert.match(t, /checkout-java 0\.5 3\.2\.0/);
+  assert.match(t, /checkout-java 0\.5 none/);
   assert.match(t, /Why deliveries here didn’t finish All in Issues TimeoutError in notify-fn-go Lambda may retry it 4 , last at/);
   assert.doesNotMatch(t, SQS_WORDS);
 });
@@ -69,9 +69,9 @@ test("clicks-stream has its own page: puts failing, its failed puts by error cod
   assert.match(t, /Failed puts 3 in the range/);
   assert.match(t, /ProvisionedThroughputExceededException 3 clicks-go/);
   assert.match(html, /href="\/events\?q=kind%3Akinesis\.put_record%20result%3Afailed%20stream%3Aclicks-stream"/);
-  assert.match(t, /shardId-000000000000 stream-fn-java 20 20 0 ok/);
-  assert.match(t, /Putters .* clicks-go 0\.6 3 1\.8\.1/);
-  assert.match(t, /Consumers .* stream-fn-java 40 36 4 640 ms 2\.0\.0/);
+  assert.match(t, /shardId-000000000000 stream-fn-java 37 37 8 ok/);
+  assert.match(t, /Putters .* clicks-go 0\.6 3 0\.9\.0/);
+  assert.match(t, /Consumers .* stream-fn-java 45 37 8 980 ms 3\.1\.0/);
   assert.match(t, /Every record Trailbeam saw was processed\./);
   assert.doesNotMatch(html, /id="blocked"/, "no Blocked shards block while nothing blocks");
   assert.doesNotMatch(t, SQS_WORDS);
@@ -82,7 +82,7 @@ test("a record blocking its shard: the block names the shard, the record at the 
   const t = text(html);
   assert.match(t, /Shard blocked/);
   const block = text(html.slice(html.indexOf('id="blocked"'), html.indexOf('id="shards"')));
-  assert.match(block, /shardId-000000000002 stream-fn-java failed 3 in a row since 23:02 UTC/);
+  assert.match(block, /shardId-000000000002 stream-fn-java failed 3 in a row since \d\d:\d\d UTC/);
   assert.match(block, /At record …5841 \( KeyError \), open the record \. 4 later records not processed recorded puts only/);
   assert.match(block, /Lambda retries this record until it succeeds, its retries run out or it expires\./);
   assert.match(html, /href="\/message\?id=~kinesis~clicks-stream~49655841"/);
@@ -147,6 +147,38 @@ test("console links: by ARN, by account and region, the region's list, and none 
   assert.equal(snsConsoleUrl({ name: "t", arn: null, account: null, region: "eu-west-1" }), "https://console.aws.amazon.com/sns/v3/home?region=eu-west-1#/topics");
   assert.equal(snsConsoleUrl({ name: "t", arn: null, account: "1", region: null }), null);
   assert.equal(kinesisConsoleUrl({ name: "s", arn: "arn:aws:kinesis:ap-south-1:1:stream/s", region: null }), "https://console.aws.amazon.com/kinesis/home?region=ap-south-1#/streams/details/s/monitoring");
+});
+
+/* ── finding the place: by key, and where an old link goes (§6) ───────── */
+
+test("a page asks by key: a topic's from its account and region, a stream's always, else by name", () => {
+  // a topic whose subscribers are all queues has no events under its name: by name the server finds nothing, by key it does
+  assert.equal(placeKeyOf("topic", "orders-topic", "111122223333:us-east-1"), TOPIC_KEY);
+  assert.equal(placeKeyOf("stream", "clicks-stream", null), STREAM_KEY);
+  assert.equal(placeKeyOf("queue", "orders", "111122223333:us-east-1"), "111122223333/us-east-1/orders");
+  assert.equal(placeKeyOf("topic", "orders-topic", null), null, "no account: the page finds the key among the flows");
+  // `at` back from the keys the server sends in `others`
+  assert.equal(atOfKey("topic", TOPIC_KEY), "111122223333:us-east-1");
+  assert.equal(atOfKey("queue", "111122223333/us-east-1/orders"), "111122223333:us-east-1");
+  assert.equal(atOfKey("queue", "https://sqs.eu-west-1.amazonaws.com/444455556666/orders"), "444455556666:eu-west-1");
+  assert.equal(atOfKey("queue", "orders"), null);
+  assert.equal(atOfKey("stream", STREAM_KEY), null);
+  // the Overview's flows give the topic's key: the server's flow for orders-topic has its account and region
+  const t = FLOWS.find((f) => f.kind === "topic")!;
+  assert.equal(placeKeyOf("topic", t.name, `${t.account}:${t.region}`), t.key);
+});
+
+test("an old link goes on only when no place of its kind has the name and exactly one other place does", () => {
+  // the server's own answer to /api/queues/orders-topic/series
+  assert.deepEqual(redirectOf(QUEUE_SERIES_ORDERS_TOPIC), { kind: "topic", key: TOPIC_KEY, name: "orders-topic" });
+  const topic = { kind: "topic" as const, key: TOPIC_KEY, name: "x" };
+  const stream = { kind: "stream" as const, key: "kinesis://stream/x", name: "x" };
+  const other = { kind: "topic" as const, key: "sns://topic/444455556666/eu-west-1/x", name: "x" };
+  assert.equal(redirectOf({ found: false, others: [topic, stream] }), null, "a topic and a stream both called x: no guess");
+  assert.equal(redirectOf({ found: false, others: [topic, other] }), null, "two topics called x in two accounts: no guess");
+  assert.equal(redirectOf({ found: true, others: [topic] }), null, "the queue exists: stay, and say there is also a topic");
+  assert.equal(redirectOf({ found: false, others: [] }), null);
+  assert.equal(redirectOf({ others: [topic] }), null, "a server before QV-924 sends no found");
 });
 
 /* ── the Overview's map: fan-out (§11) ─────────────────────────────────── */

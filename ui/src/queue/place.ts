@@ -7,7 +7,7 @@
   GET /api/streams/{stream}/series as contract/openapi.yaml has them (QV-924). With a server from before QV-924 they
   take no series and draw the page from the place's flow alone (/api/flows), so a topic or stream always has its page.
 */
-import { NOW_MS, streamHealth, topicHealth, type StreamFigures, type TopicSubscription, type Verdict } from "./model.ts";
+import { NOW_MS, streamHealth, topicHealth, type PlaceKind, type StreamFigures, type TopicSubscription, type Verdict } from "./model.ts";
 import type { QueuePageData, Tone } from "./types.ts";
 import type { Flow } from "./selfhosted.ts";
 
@@ -110,7 +110,7 @@ export type PlacePageData = (QueuePageData & { kind?: "queue" }) | TopicPageData
 /* ── self-hosted answers (contract/openapi.yaml, QV-924) ───────────── */
 
 type ApiByVersion = { version: string | null; processed: number; p95_handler_ms: number | null; handler_samples: number }[];
-type ApiPlaceHead = { found?: boolean; others?: { kind: "queue" | "topic" | "stream"; key: string; name: string }[]; from_ms: number; to_ms: number; step_s: number; versions: { service: string; version: string; first_ms: number }[] };
+type ApiPlaceHead = { found?: boolean; others?: OtherPlace[]; from_ms: number; to_ms: number; step_s: number; versions: { service: string; version: string; first_ms: number }[] };
 export type TopicSeriesResponse = ApiPlaceHead & {
   kind: "topic";
   topic: TopicPageData["topic"];
@@ -139,6 +139,41 @@ const sum = <T>(xs: T[], f: (x: T) => number) => xs.reduce((n, x) => n + f(x), 0
 const recent = <T extends { t: number }>(xs: T[], toMs: number) => xs.filter((b) => b.t >= toMs - NOW_MS);
 
 /** A range for a page drawn from its flow alone: the flow's window, one step. */
+/** A place the server names in `others`: another kind's place of the asked name (QV-924). */
+export type OtherPlace = { kind: PlaceKind; key: string; name: string };
+
+/**
+ * The key a place's page asks the server for, from the name and `at` (<account>:<region>) in its URL (QV-922 §6).
+ * Asking by key finds a topic whose subscribers are all queues, which has no events under its name. A stream's key is
+ * its name; a topic's or queue's needs `at`. Null: ask by name.
+ */
+export function placeKeyOf(kind: PlaceKind, name: string, at: string | null | undefined): string | null {
+  if (kind === "stream") return `kinesis://stream/${name}`;
+  if (!at) return null;
+  const [account, region = ""] = at.split(":");
+  return kind === "topic" ? `sns://topic/${account}/${region}/${name}` : `${account}/${region}/${name}`;
+}
+
+/** `at` (<account>:<region>) for a key the server sent, so a link to it opens that one place; null when the key names neither. */
+export function atOfKey(kind: PlaceKind, key: string): string | null {
+  let account: string | undefined, region: string | undefined;
+  if (kind === "topic") [, account, region] = /^sns:\/\/topic\/([^/]*)\/([^/]*)\//.exec(key) ?? [];
+  else if (kind === "queue") {
+    const own = /^(\d{12})\/([^/]*)\//.exec(key);
+    const url = /^https?:\/\/sqs\.([^./]+)\.[^/]+\/(\d{12})\//.exec(key);
+    [account, region] = own ? [own[1], own[2]] : url ? [url[2], url[1]] : [];
+  }
+  return account ? `${account}:${region ?? ""}` : null;
+}
+
+/**
+ * Where an old link goes (QV-922 §6, the rule agreed with QV-924): to the one place of another kind with the asked
+ * name, when the server found none of the asked kind. With none, or more than one, the page stays and lists them.
+ */
+export function redirectOf(r: { found?: boolean; others?: OtherPlace[] }): OtherPlace | null {
+  return r.found === false && r.others?.length === 1 ? r.others[0] : null;
+}
+
 export type PlaceWindow = { fromMs: number; toMs: number; stepS: number; endsNow: boolean };
 
 /**
@@ -200,7 +235,8 @@ export function fromStreamSeries(o: { series: StreamSeriesResponse | null; flow:
   const figures: StreamFigures = f?.stream ?? {
     put: sum(series, (b) => b.put), putFailed: sum(series, (b) => b.putFailed), putFailedNow: sum(now, (b) => b.putFailed), putOkNow: sum(now, (b) => b.put),
     putErrors: putErrors.map((e) => ({ code: e.code, n: e.n, lastMs: e.lastMs })), attempts: sum(series, (b) => b.attempts), retries: sum(series, (b) => b.retries),
-    processed: sum(series, (b) => b.processed), willBeRetried: shards.filter((x) => x.state === "retrying").length, blocking: blocked.length,
+        // the series counts no records that will be retried (a retrying shard may hold several): without the flow, none is claimed
+    processed: sum(series, (b) => b.processed), willBeRetried: 0, blocking: blocked.length,
     notDeliveredOld: s?.not_delivered_old ?? 0, shardsSeen: new Set(shards.map((x) => x.shard)).size,
   };
   return {

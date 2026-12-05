@@ -244,6 +244,12 @@ export type OverviewFlowsProps = {
   fresh?: Fresh;
 };
 
+/** What a subscription's "4 failed" counts: deliveries that didn't finish, with the attempts and drops behind them. */
+function subNote(x: NonNullable<Queue["subs"]>[number]): string {
+  const n = (v: number, one: string, many: string) => `${fmtNum(v)} ${v === 1 ? one : many}`;
+  return `${n(x.unfinished, "delivery", "deliveries")} didn't finish: ${n(x.failed, "attempt", "attempts")} failed${x.probablyDropped ? `, ${fmtNum(x.probablyDropped)} probably dropped (inferred)` : ""}.`;
+}
+
 /** A flagged row's reason line (QV-922 §3.3): its verdict's word and the figure behind it, dashed "inferred" when worked out. */
 function ReasonLine({ a, className = "" }: { a: Attention; className?: string }) {
   return (
@@ -408,7 +414,8 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
   const subOf = (name: string) => q.subs?.find((x) => x.name === name);
   const isFlow = (name: string) => flows.some((f) => f.name === name);
   const wireTone = (name: string): Tone => {
-    if (kind === "topic") { const x = subOf(name); return x && (x.failed > 0 || x.probablyDropped > 0) ? "bad" : "receive"; }
+    // a subscription with deliveries that didn't finish is red; one whose failed attempts a later attempt put right is amber
+    if (kind === "topic") { const x = subOf(name); return x && x.unfinished > 0 ? "bad" : x && x.failed > 0 ? "warn" : "receive"; }
     if (kind === "stream") return (q.blocking ?? 0) > 0 ? "bad" : (q.willBeRetried ?? 0) > 0 ? "warn" : "receive";
     return conTone === "ok" ? "receive" : conTone;
   };
@@ -434,13 +441,13 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
       {extra}
     </span>
   );
-  /* a subscription's trouble on its node: "4 failed", "1 dropped?" */
+  /* a subscription's trouble on its node: its deliveries that didn't finish, "4 failed", counted per delivery, not per attempt */
   const subExtra = (name: string) => {
     const x = kind === "topic" ? subOf(name) : undefined;
-    if (!x || !(x.failed || x.probablyDropped)) return undefined;
+    if (!x || !x.unfinished) return undefined;
     return (
-      <Tooltip content={`${fmtNum(x.failed)} failed ${x.failed === 1 ? "attempt" : "attempts"}${x.probablyDropped ? `, ${fmtNum(x.probablyDropped)} probably dropped (inferred)` : ""}`} className="shrink-0 text-right font-mono text-[13px] font-medium text-critical-text tabular-nums">
-        <span data-sub-failed="">{fmtNum(x.failed + x.probablyDropped)}</span><span className="block font-sans text-micro font-normal text-ink-3">failed</span>
+      <Tooltip content={subNote(x)} className="shrink-0 text-right font-mono text-[13px] font-medium text-critical-text tabular-nums">
+        <span data-sub-failed="">{fmtNum(x.unfinished)}</span><span className="block font-sans text-micro font-normal text-ink-3">failed</span>
       </Tooltip>
     );
   };
@@ -610,7 +617,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                           <span className="text-ink">{c.name}</span>
                           {kind === "topic" && <span className="text-xs text-ink-3"> {x?.kind ?? "function"}</span>}
                         </span>
-                        {x && (x.failed + x.probablyDropped) > 0 && <span className="font-mono text-[13px] text-critical-text tabular-nums">{fmtNum(x.failed + x.probablyDropped)} failed</span>}
+                        {x && x.unfinished > 0 && <Tooltip content={subNote(x)} className="font-mono text-[13px] text-critical-text tabular-nums">{fmtNum(x.unfinished)} failed</Tooltip>}
                         {!x && bad && <span className="text-xs text-critical-text">blocked</span>}
                         <span className="font-mono text-[13px] text-ink-2 tabular-nums">{fmtRate(rate(outOf(c.name).perMin))}/min</span>
                       </button>
@@ -767,7 +774,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                       <Fact k="Delivered">{fmtNum(x.delivered)}</Fact>
                       <Fact k="Attempts">{fmtNum(x.attempts)}</Fact>
                       <Fact k="Processed">{x.kind === "queue" ? <Word>On the queue&apos;s page</Word> : fmtNum(x.processed)}</Fact>
-                      <Fact k="Failed">{x.kind === "queue" ? <Word>On the queue&apos;s page</Word> : <span className={x.failed ? "text-critical-text" : ""}>{fmtNum(x.failed)}</span>}</Fact>
+                      <Fact k="Failed attempts">{x.kind === "queue" ? <Word>On the queue&apos;s page</Word> : <span className={x.failed ? "text-critical-text" : ""}>{fmtNum(x.failed)}</span>}</Fact>
                       <Fact k="Probably dropped">{x.kind === "queue" ? <Word>None</Word> : <Tooltip content="Deliveries whose 3rd attempt, the latest, failed: inferred, since Trailbeam doesn't read the function's retry setting." className={x.probablyDropped ? "text-critical-text" : ""}>{fmtNum(x.probablyDropped)}</Tooltip>}</Fact>
                     </dl>
                   ) : <p className="mt-3 text-sm text-ink-3">No delivery from {q.name} to {con.name} was reported in {range.long}.</p>}

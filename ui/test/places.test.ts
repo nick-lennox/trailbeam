@@ -73,6 +73,8 @@ test("a topic's unfinished deliveries are counted per delivery, not per failed a
   // never below the probably dropped, and never negative when a delivery started before the range
   assert.equal(unfinishedDeliveries(sub({ delivered: 0, processed: 3, probablyDropped: 1 })), 1);
   assert.equal(unfinishedDeliveries(sub({ delivered: 0, processed: 3 })), 0);
+  // a queue subscription's messages are the queue's: delivered and not "processed" here, but nothing unfinished
+  assert.equal(unfinishedDeliveries(sub({ kind: "queue", delivered: 30, processed: 0 })), 0);
   const d = data([{ ...SERVED_FLOWS.find((f) => f.kind === "topic")!, topic: { published: 1, publishers: [], failedNow: false, subscriptions: [dropped] } }]);
   assert.equal(d.queues[0].unfinished, 1);
 });

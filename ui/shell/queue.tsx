@@ -9,8 +9,8 @@
 */
 import { useEffect, useState } from "react";
 import {
-  QUEUE_PRESETS, flowFor, fromSelfHosted, queueQuery, queueWindow, readQueueUrl, utc,
-  type Flow, type FlowsResponse, type PlaceKind, type QueueHrefs, type QueuePageData, type QueueRange, type QueueUrl, type SeriesResponse,
+  QUEUE_PRESETS, flowFor, fromSelfHosted, queueQuery, queueWindow, readQueueUrl, redirectOf, utc,
+  type Flow, type FlowsResponse, type OtherPlace, type QueueHrefs, type QueuePageData, type QueueRange, type QueueUrl, type SeriesResponse,
 } from "../src/index.ts";
 import { QueueNowLive, QueuePage, TopBar } from "../src/design/index.ts";
 import type { QueueNowResponse } from "../src/index.ts";
@@ -19,7 +19,7 @@ import { custom, flowKind, preset, type TimeRange } from "../src/model/index.ts"
 import type { QueueAwsView } from "../src/queue/types.ts";
 import { ApiError, getHealth, getJSON, useMe } from "./chrome.tsx";
 import { eventsHref } from "./events.tsx";
-import { ShellFrame, ShellSearch, shellPlaceHref } from "./frame.tsx";
+import { ShellFrame, ShellSearch, shellOtherHref } from "./frame.tsx";
 
 export const queueHref = (name: string, at?: string | null) => `/queue?${queueQuery({ name, at: at ?? null })}`;
 const atOf = (f: Pick<Flow, "account" | "region">) => (f.account ? `${f.account}:${f.region ?? ""}` : null);
@@ -36,7 +36,7 @@ export const daysText = (ms: number) => (ms % 86_400_000 === 0 ? `${ms / 86_400_
 
 type Loaded =
   | { kind: "loading" }
-  | { kind: "ok"; data: QueuePageData; now: QueueNowResponse | null; consumer: string; others: { kind: PlaceKind; name: string }[] }
+  | { kind: "ok"; data: QueuePageData; now: QueueNowResponse | null; consumer: string; others: OtherPlace[] }
   | { kind: "unknown" }
   | { kind: "ambiguous"; flows: Flow[] }
   | { kind: "error"; message: string };
@@ -92,16 +92,17 @@ export function QueueShellPage() {
       getJSON<FlowsResponse>(`/api/flows?${win}`).catch(() => null),
       getJSON<{ messages: unknown[]; next_cursor: string | null }>(`/api/stuck?queue=${encodeURIComponent(u0.name)}&limit=${STUCK_LIMIT}`).catch(() => null),
     ]).then(async ([series, flows, stuck]) => {
-      // an old link to a name only a topic or stream has goes to that page, replacing this one (QV-922 §6)
-      const other = series.others?.find((o) => o.kind !== "queue");
-      if (series.found === false && other) return live && location.replace(shellPlaceHref(other.kind, other.name));
+      // an old link to a name only a topic or stream has goes to that page, replacing this one (QV-922 §6): when no
+      // queue has the name and exactly one other place does (the rule agreed with QV-924), by that place's key
+      const go = redirectOf(series);
+      if (go) return live && location.replace(shellOtherHref(go));
       const flow = flows ? flowFor(flows.flows, series.queue) : null;
       if (series.series.length === 0 && !flow) {
         // never seen at all, or only outside the range? /api/flows reads an hourly rollup, so a long window is cheap
         const ever = await getJSON<FlowsResponse>(`/api/flows?since_s=${400 * 86_400}`).catch(() => null);
-        // a server before QV-924 sends no `others`: a topic or stream of that name is found among the flows
-        const place = ever?.flows.find((f) => f.name === series.queue.name && flowKind(f) !== "queue");
-        if (place) return live && location.replace(shellPlaceHref(flowKind(place), place.name));
+        // a server before QV-924 sends no `others`: the one topic or stream of that name among the flows, by the same rule
+        const places = series.others ? [] : (ever?.flows ?? []).filter((f) => f.name === series.queue.name && flowKind(f) !== "queue");
+        if (places.length === 1) return live && location.replace(shellOtherHref({ kind: flowKind(places[0]), key: places[0].key, name: places[0].name }));
         if (ever && !flowFor(ever.flows, series.queue)) return live && setState({ kind: "unknown" });
       }
       // "In ‹queue› now" for a queue AWS was read for, as the hosted page draws it; the page still draws without it
@@ -202,7 +203,7 @@ export function QueueShellPage() {
           </div>
         )}
         also={state.kind === "ok" && state.others.length > 0 && <>{state.others.map((o, i) => (
-          <span key={`${o.kind}:${o.name}`}>{i > 0 && " "}There is also a {o.kind} called <a className="text-brand hover:underline" href={shellPlaceHref(o.kind, o.name)}>{o.name}</a>.</span>
+          <span key={`${o.kind}:${o.name}`}>{i > 0 && " "}There is also a {o.kind} called <a className="text-brand hover:underline" href={shellOtherHref(o)}>{o.name}</a>.</span>
         ))}</>}
         footer={<>Times are in UTC. The same data as JSON: <a className="font-mono text-caption text-brand hover:underline" href={json}>{json}</a></>}
       />
