@@ -19,6 +19,7 @@ import { readFileSync } from "node:fs";
 import type { Flow, FlowsResponse } from "../src/queue/selfhosted.ts";
 import type { CausePage } from "../src/causes/types.ts";
 import type { InQueueView } from "../src/model/in-queue.ts";
+import type { StreamSeriesResponse, TopicSeriesResponse } from "../src/queue/place.ts";
 
 const json = <T,>(name: string): T => JSON.parse(readFileSync(new URL(`./fixtures/places/${name}`, import.meta.url), "utf8")) as T;
 
@@ -74,6 +75,17 @@ export const NOW_VIEWS: Record<string, InQueueView> = {
   [`${RMQ}rmq-orders-dlq`]: empty(),
 };
 
-export const TOPIC_SERIES = json<unknown>("topic-series.json");
-export const STREAM_SERIES = json<unknown>("stream-series.json");
-export const QUEUE_SERIES_ORDERS_TOPIC = json<unknown>("queue-series-orders-topic.json");
+export const TOPIC_SERIES = json<TopicSeriesResponse>("topic-series.json");
+export const STREAM_SERIES = json<StreamSeriesResponse>("stream-series.json");
+/** GET /api/queues/orders-topic/series: an old /queue link to the topic. found false, the topic in `others`. */
+export const QUEUE_SERIES_ORDERS_TOPIC = json<{ found: boolean; others: { kind: "queue" | "topic" | "stream"; key: string; name: string }[] }>("queue-series-orders-topic.json");
+
+/* The mix blocks no shard. clicks-stream with a record blocking a second shard, in the server's shapes, for the stream
+   page's Blocked shards: the one part of this fixture written by hand. */
+const shard0 = STREAM_SERIES.shards[0];
+export const STREAM_BLOCKED: StreamSeriesResponse = {
+  ...STREAM_SERIES,
+  series: STREAM_SERIES.series.map((b, i, all) => (i === all.length - 4 ? { ...b, newly_blocked: 1 } : b)),
+  shards: [...STREAM_SERIES.shards, { ...shard0, shard: "shardId-000000000002", put: 6, processed: 2, retries: 3, last_ms: NOW - 30_000, state: "blocked" }],
+  blocked: [{ shard: "shardId-000000000002", function: shard0.function, message_id: "~kinesis~clicks-stream~49655841", sequence_number: "49655000000000000000000000000000000005841", failed_in_a_row: 3, since_ms: NOW - 13 * 60_000, error_type: "KeyError", later_not_processed: 4 }],
+};

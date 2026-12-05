@@ -29,6 +29,9 @@ export type SeriesResponse = {
   versions: { service: string; version: string; first_ms: number }[];
   /** what AWS says about the queue over the range; a server before QV-589 part 3 sends none */
   aws?: QueueAws;
+  /** QV-924: whether a queue of this name was seen, and the topics and streams that share its name (QV-922 §6) */
+  found?: boolean;
+  others?: { kind: PlaceKind; key: string; name: string }[];
 };
 /** One flow of /api/flows: the hosted app's Flow (lib/app/flows.ts), field for field. */
 export type Flow = {
@@ -46,8 +49,8 @@ export type Flow = {
   dlqOf?: string | null;
   /** queue: first receives that came through a topic and have no send */
   arrived?: number;
-  /** queue: per topic its arrivals came through, with that topic's publishers */
-  via?: { topic: string; key: string; n: number; publishers: { name: string; n: number }[] }[];
+  /** queue: per topic its arrivals came through, with that topic's publishers; topic and key null for arrivals by raw delivery whose topic isn't known */
+  via?: { topic: string | null; key: string | null; n: number; publishers: { name: string; n: number }[] }[];
   /** kind "topic": its publishes and the subscriptions that reported a delivery */
   topic?: { published: number; publishers: { name: string; n: number }[]; subscriptions: TopicSubscription[]; failedNow: boolean };
   /** kind "stream": its puts, attempts and records */

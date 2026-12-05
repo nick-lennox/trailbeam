@@ -29,10 +29,15 @@ export type Queue = {
   dlqOf?: string;
   /** the other sources this dead-letter queue serves, by label */
   dlqAlsoOf?: string[];
-  /** a queue fed by topics: each topic's label and its publishers */
-  via?: { topic: string; publishers: string[] }[];
+  /** a queue fed by topics: each topic's label (null: arrived from SNS by a topic not known, raw delivery without a publish ID), its publishers and its arrivals per minute */
+  via?: { topic: string | null; publishers: string[]; perMin?: number }[];
   /** a topic's subscriptions that reported a delivery, by name */
   subscriptions?: string[];
+  /** a topic's subscriptions with their figures, for the flow map's fan-out (QV-922 §11) */
+  subs?: { name: string; kind: "queue" | "function"; delivered: number; attempts: number; processed: number; failed: number; probablyDropped: number; unfinished: number }[];
+  /** a stream's records blocking their shard, and those that will be retried: the map's wires to its functions (QV-922 §11) */
+  blocking?: number;
+  willBeRetried?: number;
   /** a queue's deletes in the range: a dead-letter queue's row says how many were handled. Left out when a Lambda reads it and nothing was deleted: its successes aren't counted */
   handled?: number;
 };
@@ -286,8 +291,12 @@ export function overviewData<T = unknown, V extends InQueueLike = InQueueLike>(w
       ...(f.deleted > 0 || !f.consumers.some((c) => c.lambda) ? { handled: f.deleted } : {}),
       ...(unfinished !== undefined ? { unfinished } : {}),
       ...(sources.length ? { dlqOf: sources[0].queue, ...(sources.length > 1 ? { dlqAlsoOf: sources.slice(1).map((x) => x.queue) } : {}) } : {}),
-      ...(f.via?.length ? { via: f.via.map((v) => ({ topic: labelOf.get(v.key) ?? v.topic, publishers: v.publishers.map((p) => p.name) })) } : {}),
-      ...(f.topic ? { subscriptions: f.topic.subscriptions.map((x) => x.name) } : {}) });
+      ...(f.via?.length ? { via: f.via.map((v) => ({ topic: (v.key && labelOf.get(v.key)) || v.topic, publishers: v.publishers.map((p) => p.name), perMin: perMin(v.n) })) } : {}),
+      ...(f.topic ? {
+        subscriptions: f.topic.subscriptions.map((x) => x.name),
+        subs: f.topic.subscriptions.map((x) => ({ name: x.name, kind: x.kind, delivered: x.delivered, attempts: x.attempts, processed: x.processed, failed: x.failed, probablyDropped: x.probablyDropped, unfinished: unfinishedDeliveries(x) })),
+      } : {}),
+      ...(f.stream ? { blocking: f.stream.blocking, willBeRetried: f.stream.willBeRetried } : {}) });
     // a topic's publishers and subscriptions are its senders and receivers on the map (QV-922 §11)
     const senders = kind === "topic" && f.topic ? f.topic.publishers.map((p) => ({ ...p, lambda: false })) : f.producers;
     for (const p of senders) {

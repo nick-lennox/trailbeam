@@ -30,6 +30,8 @@ export {
   type TenantsPageProps, type TenantsTableProps,
 } from "../tenants/TenantsPage.tsx";
 export { QueuePage, type QueuePageProps } from "../queue/QueuePage.tsx";
+// the place page (QV-922 §6–§9): a queue, topic or stream page by kind
+export { BlindSpots, PlacePage, type PlaceHrefs, type PlaceMessagesView, type PlacePageProps } from "../queue/PlacePage.tsx";
 export {
   Node, NoticeText, Notices, Reached, TimelineView, SourceTag as StepSourceTag, stepTitles, type TimelineViewProps,
 } from "../timeline/Timeline.tsx";

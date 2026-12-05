@@ -79,6 +79,11 @@ export {
 } from "./queue/model.ts";
 export { bucketOf, flowFor, fromSelfHosted, type ApiBucket, type Flow, type FlowsResponse, type SeriesResponse } from "./queue/selfhosted.ts";
 export type * from "./queue/types.ts";
+export {
+  fromStreamSeries, fromTopicSeries, kinesisConsoleUrl, snsConsoleUrl,
+  type PlaceCause, type PlacePageData, type PlaceWindow, type StreamBucket, type StreamPageData, type StreamSeriesResponse, type StreamShard, type StreamBlocked,
+  type ShardState, type TopicBucket, type TopicPageData, type TopicSeriesResponse, type TopicSubscriptionRow,
+} from "./queue/place.ts";
 export { fmtBytes, lambdaDeletes, LAMBDA_DELETES_HINT } from "./overview/derive.ts";
 export {
   flowOfGroup, flowsHref, flowsWindow, overviewRangeOf, pinnedFlowsHref, queueRangeOf, readFlowsUrl, selfHostedFlowsData, spanOnlyLive, timeKey, overviewNowPath, overviewNowPaths, NOW_BATCH, anyAwsRead, type FlowsUrl, type QueueNowResponse, type QueuesNowResponse, type QueueNowAnswer, type SelfHostedFlowsInput,

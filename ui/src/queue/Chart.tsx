@@ -22,8 +22,11 @@ export type ChartLine = {
   /** left out of the tooltip and the summary (an older version's line) */
   quiet?: boolean;
 };
-/** A DLQ move along the bottom edge: seen (filled diamond, recorded) or worked out (hollow dashed, inferred). */
-export type ChartMark = { i: number; kind: "seen" | "inferred"; n: number };
+/**
+ * A mark along the bottom edge: a DLQ move seen (filled diamond, recorded) or worked out (hollow dashed, inferred). A topic's or
+ * stream's page (QV-922 §7, §8) sets `shape`: "square" for a record that began blocking its shard, "cross" for failed puts.
+ */
+export type ChartMark = { i: number; kind: "seen" | "inferred"; n: number; shape?: "diamond" | "square" | "cross" };
 /* A rule's label in words with its figures in mono: "visibility timeout 30 s", "90% of retention". */
 const FIGURE = /(\d[\d.,]*%?(?:\s(?:ms|s|min|h|d)\b)?)/;
 const ruleText = (label: string) => label.split(FIGURE).map((part, i) => (part ? <tspan key={i} className={i % 2 ? "font-mono" : undefined}>{part}</tspan> : null));
@@ -33,7 +36,7 @@ export type ChartRule = { value: number; label: string };
 /** A vertical hairline at a time, e.g. a deploy. */
 /** `title` is the hover note: the hover box shows it for the step the marker is in. */
 export type ChartMarker = { t: number; label: string; title: string };
-export type LegendItem = { label: string; color: string; shape?: "square" | "diamond" | "diamond-dashed" | "rule" | "marker" };
+export type LegendItem = { label: string; color: string; shape?: "square" | "diamond" | "diamond-dashed" | "rule" | "marker" | "cross" };
 
 export type ChartProps = {
   title: string;
@@ -84,6 +87,7 @@ export function Key({ item }: { item: LegendItem }) {
       {s === "square" && <rect x="1" y="1" width="10" height="10" rx="2" style={{ fill: item.color }} />}
       {s === "diamond" && <polygon points={diamond(6, 6, 5)} style={{ fill: item.color }} />}
       {s === "diamond-dashed" && <polygon points={diamond(6, 6, 4.5)} fill="none" strokeDasharray="2 1.5" strokeWidth="1.2" style={{ stroke: item.color }} />}
+      {s === "cross" && <path d="M2.5 2.5 9.5 9.5M9.5 2.5 2.5 9.5" strokeWidth="1.8" strokeLinecap="round" style={{ stroke: item.color }} />}
       {s === "rule" && <line x1="0" y1="6" x2="12" y2="6" strokeWidth="1.5" style={{ stroke: item.color }} />}
       {s === "marker" && <line x1="6" y1="0" x2="6" y2="12" strokeWidth="1" style={{ stroke: item.color }} />}
     </svg>
@@ -281,6 +285,8 @@ export function Chart(p: ChartProps) {
             {(p.marks ?? []).map((m) => {
               const cy = pad.t + ph - 6;
               const cx = x(m.i) + (m.kind === "inferred" ? 3 : -3);
+              if (m.shape === "square") return <rect key={`q${m.i}`} x={cx - 4} y={cy - 4} width="8" height="8" style={{ fill: "var(--color-flow-lost)" }} />;
+              if (m.shape === "cross") return <path key={`x${m.i}`} d={`M${cx - 3.5} ${cy - 3.5} ${cx + 3.5} ${cy + 3.5}M${cx + 3.5} ${cy - 3.5} ${cx - 3.5} ${cy + 3.5}`} strokeWidth="1.8" strokeLinecap="round" style={{ stroke: "var(--color-flow-lost)" }} />;
               return m.kind === "seen"
                 ? <polygon key={`s${m.i}`} points={diamond(cx, cy, 4.5)} style={{ fill: "var(--color-flow-lost)" }} />
                 : <polygon key={`i${m.i}`} points={diamond(cx, cy, 4)} fill="none" strokeDasharray="2 1.5" strokeWidth="1.2" style={{ stroke: "var(--color-flow-lost)" }} />;

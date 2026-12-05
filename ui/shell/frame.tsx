@@ -47,11 +47,8 @@ export function shellItems(me: Me | null, path: string, dashboards = false, aler
 export const featureOn = (me: Me | null, name: keyof NonNullable<Me["features"]>) => me?.features?.[name] ?? false;
 
 export const shellQueueHref = (name: string) => `/queue?name=${encodeURIComponent(name)}`;
-/**
- * A queue's, topic's or stream's page on this server (QV-922 §6). Until the topic and stream pages land (QV-925 part 2),
- * a topic or stream opens the Overview with it selected, so no link leads to a queue page in SQS words.
- */
-export const shellPlaceHref = (kind: PlaceKind, name: string) => (kind === "queue" ? shellQueueHref(name) : `/overview?${new URLSearchParams({ flow: name })}`);
+/** A queue's, topic's or stream's page on this server (QV-922 §6): /queue, /topic or /stream with its name. */
+export const shellPlaceHref = (kind: PlaceKind, name: string) => `/${kind}?name=${encodeURIComponent(name)}`;
 
 /** Who is signed in, and Sign out: nothing on a server without a token or accounts (chrome.tsx Account). */
 const signedIn = (me: Me | null): me is Me => !!me && (me.via === "session" || me.via === "shared_cookie" || me.via === "proxy");
