@@ -36,7 +36,7 @@ from typing import Callable, Iterable, Iterator, Optional
 
 from . import body_table, eventbridge, migrations, purge, queues, rollup, s3, sns, summary_table
 from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split, service_sql as events_service_sql
-from .otlp import AMQP_KINDS, RECORD_FIELDS
+from .otlp import AMQP_KINDS, INT64_MAX, RECORD_FIELDS
 from .store import (MAX_CANCELS, next_seq, SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, PurgeStep, Store, StoreFull,
                     StuckCandidate, TenantActivity, WriterBusy)
 
@@ -816,9 +816,27 @@ class SqliteStore(Store):
         out: list = []
         with self.reader() as c, _snapshot(c):
             for k in keys:
-                out += c.execute("SELECT at_ms, kind, value, service, version FROM queue_events WHERE queue_key = ? "
-                                 "AND at_ms BETWEEN ? AND ?", (k, from_ms, to_ms)).fetchall()
+                out += c.execute("SELECT at_ms, kind, value, service, version, peer, mid FROM queue_events "
+                                 "WHERE queue_key = ? AND at_ms BETWEEN ? AND ?", (k, from_ms, to_ms)).fetchall()
         return [tuple(r) for r in out]
+
+    def place_entries(self, from_ms: int, to_ms: int, name: Optional[str] = None) -> list[tuple]:
+        """The publishes by spans_kind_time, the failed puts by spans_put_failed (schema 37): each a range of its
+        index, the rows' own columns read for each entry. One read transaction."""
+        # a time past 2262 is no 64-bit integer (QV-904): the range is cut there
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        on = " AND queue = ?" if name is not None else ""
+        p = (lo, hi) + ((name,) if name is not None else ())
+        with self.reader() as c, _snapshot(c):
+            # no service.version for a publish: Postgres's sns_publishes doesn't keep it, and both stores answer alike
+            pubs = c.execute("SELECT time_ns / 1000000, 'publish', json_extract(attributes, '$.\"aws.sns.topic.arn\"'), "
+                             "service_name, NULL, NULL FROM spans INDEXED BY spans_kind_time "
+                             f"WHERE kind = 'publish' AND time_ns BETWEEN ? AND ?{on}", p).fetchall()
+            puts = c.execute("SELECT time_ns / 1000000, 'put_failed', queue_url, service_name, service_version, "
+                             "error_code FROM spans INDEXED BY spans_put_failed WHERE kind = 'send' AND mid IS NULL "
+                             f"AND time_ns BETWEEN ? AND ? AND result = 'failed' AND queue_url LIKE 'kinesis://%'{on}",
+                             p).fetchall()
+        return [tuple(r) for r in pubs + puts]
 
     def queue_flows(self, from_ms: int, to_ms: int, now_ms: Optional[int] = None) -> tuple:
         """queue_rollup for the hours ``rollup.plan`` says, plus or minus the queue events of the parts of hours it

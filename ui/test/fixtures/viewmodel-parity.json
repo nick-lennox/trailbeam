@@ -2477,7 +2477,11 @@
       }
      ],
      "avgBytes": 110,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/payments",
@@ -2509,7 +2513,11 @@
      "dlq": {
       "name": "payments-dlq",
       "received": 1
-     }
+     },
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/billing",
@@ -2532,7 +2540,11 @@
       }
      ],
      "avgBytes": null,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/orders.fifo",
@@ -2561,7 +2573,11 @@
       }
      ],
      "avgBytes": 5.5,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/payments-dlq",
@@ -2584,7 +2600,11 @@
       }
      ],
      "avgBytes": null,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": "123456789012/us-east-1/payments",
+     "arrived": 0,
+     "via": []
     }
    ],
    "causes": [

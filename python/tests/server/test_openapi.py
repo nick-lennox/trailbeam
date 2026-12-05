@@ -631,6 +631,8 @@ def test_every_status_the_file_lists_is_answered_and_matches_it(db, record_api_r
         mp.setattr(db, "queue_keys", not_yet)
         request(base, "GET", "/api/flows")
         request(base, "GET", "/api/queues/orders/series")
+        request(base, "GET", "/api/topics/orders/series")
+        request(base, "GET", "/api/streams/orders/series")
         request(base, "GET", "/api/queues/orders/now")
         request(base, "GET", "/api/queues/now?keys=orders")
         request(base, "GET", "/api/timeline-events?queue=orders")

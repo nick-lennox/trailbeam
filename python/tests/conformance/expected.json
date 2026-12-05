@@ -7362,6 +7362,7 @@
    "all": [
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 110.0,
      "consumers": [
       {
@@ -7377,7 +7378,9 @@
      ],
      "deleted": 4,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1794852337716,
      "name": "orders",
      "producers": [
@@ -7397,10 +7400,12 @@
      "region": "us-east-1",
      "sent": 3,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 40.0,
      "consumers": [
       {
@@ -7414,7 +7419,9 @@
       "name": "payments-dlq",
       "received": 1
      },
+     "dlqOf": null,
      "key": "123456789012/us-east-1/payments",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments",
      "producers": [
@@ -7429,10 +7436,12 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -7443,7 +7452,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/billing",
+     "kind": "queue",
      "lastSeen": 1794852337528,
      "name": "billing",
      "producers": [],
@@ -7452,10 +7463,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 5.5,
      "consumers": [
       {
@@ -7466,7 +7479,9 @@
      ],
      "deleted": 2,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders.fifo",
+     "kind": "queue",
      "lastSeen": 1794852337427,
      "name": "orders.fifo",
      "producers": [
@@ -7481,10 +7496,12 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -7495,7 +7512,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": "123456789012/us-east-1/payments",
      "key": "123456789012/us-east-1/payments-dlq",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments-dlq",
      "producers": [],
@@ -7504,12 +7523,14 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ],
    "first half": [
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 110.0,
      "consumers": [
       {
@@ -7520,7 +7541,9 @@
      ],
      "deleted": 3,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1794852337716,
      "name": "orders",
      "producers": [
@@ -7535,15 +7558,19 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 5.5,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders.fifo",
+     "kind": "queue",
      "lastSeen": 1794852337427,
      "name": "orders.fifo",
      "producers": [
@@ -7558,10 +7585,12 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 40.0,
      "consumers": [],
      "deleted": 0,
@@ -7569,7 +7598,9 @@
       "name": "payments-dlq",
       "received": 0
      },
+     "dlqOf": null,
      "key": "123456789012/us-east-1/payments",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments",
      "producers": [
@@ -7584,15 +7615,19 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/billing",
+     "kind": "queue",
      "lastSeen": 1794852337528,
      "name": "billing",
      "producers": [],
@@ -7601,15 +7636,19 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": "123456789012/us-east-1/payments",
      "key": "123456789012/us-east-1/payments-dlq",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments-dlq",
      "producers": [],
@@ -7618,12 +7657,14 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ],
    "second half": [
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -7634,7 +7675,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/billing",
+     "kind": "queue",
      "lastSeen": 1794852337528,
      "name": "billing",
      "producers": [],
@@ -7643,10 +7686,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -7660,7 +7705,9 @@
       "name": "payments-dlq",
       "received": 1
      },
+     "dlqOf": null,
      "key": "123456789012/us-east-1/payments",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments",
      "producers": [],
@@ -7669,10 +7716,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -7683,7 +7732,9 @@
      ],
      "deleted": 1,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1794852337716,
      "name": "orders",
      "producers": [
@@ -7698,10 +7749,12 @@
      "region": "us-east-1",
      "sent": 1,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -7712,7 +7765,9 @@
      ],
      "deleted": 2,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders.fifo",
+     "kind": "queue",
      "lastSeen": 1794852337427,
      "name": "orders.fifo",
      "producers": [],
@@ -7721,10 +7776,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -7735,7 +7792,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": "123456789012/us-east-1/payments",
      "key": "123456789012/us-east-1/payments-dlq",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments-dlq",
      "producers": [],
@@ -7744,6 +7803,7 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ]
@@ -10466,6 +10526,7 @@
    "m-bill-1"
   ],
   "missing_message": null,
+  "place_entries": [],
   "queue_keys": [
    "123456789012/us-east-1/billing",
    "123456789012/us-east-1/orders",
@@ -18207,6 +18268,7 @@
    "all": [
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 110.0,
      "consumers": [
       {
@@ -18222,7 +18284,9 @@
      ],
      "deleted": 4,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1794852337716,
      "name": "orders",
      "producers": [
@@ -18242,10 +18306,12 @@
      "region": "us-east-1",
      "sent": 3,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 40.0,
      "consumers": [
       {
@@ -18259,7 +18325,9 @@
       "name": "payments-dlq",
       "received": 1
      },
+     "dlqOf": null,
      "key": "123456789012/us-east-1/payments",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments",
      "producers": [
@@ -18274,10 +18342,12 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -18288,7 +18358,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/billing",
+     "kind": "queue",
      "lastSeen": 1794852337528,
      "name": "billing",
      "producers": [],
@@ -18297,10 +18369,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 5.5,
      "consumers": [
       {
@@ -18311,7 +18385,9 @@
      ],
      "deleted": 2,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders.fifo",
+     "kind": "queue",
      "lastSeen": 1794852337427,
      "name": "orders.fifo",
      "producers": [
@@ -18326,10 +18402,12 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -18340,7 +18418,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": "123456789012/us-east-1/payments",
      "key": "123456789012/us-east-1/payments-dlq",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments-dlq",
      "producers": [],
@@ -18349,12 +18429,14 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ],
    "first half": [
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 110.0,
      "consumers": [
       {
@@ -18365,7 +18447,9 @@
      ],
      "deleted": 3,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1794852337716,
      "name": "orders",
      "producers": [
@@ -18380,15 +18464,19 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 5.5,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders.fifo",
+     "kind": "queue",
      "lastSeen": 1794852337427,
      "name": "orders.fifo",
      "producers": [
@@ -18403,10 +18491,12 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": 40.0,
      "consumers": [],
      "deleted": 0,
@@ -18414,7 +18504,9 @@
       "name": "payments-dlq",
       "received": 0
      },
+     "dlqOf": null,
      "key": "123456789012/us-east-1/payments",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments",
      "producers": [
@@ -18429,15 +18521,19 @@
      "region": "us-east-1",
      "sent": 2,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/billing",
+     "kind": "queue",
      "lastSeen": 1794852337528,
      "name": "billing",
      "producers": [],
@@ -18446,15 +18542,19 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": "123456789012/us-east-1/payments",
      "key": "123456789012/us-east-1/payments-dlq",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments-dlq",
      "producers": [],
@@ -18463,12 +18563,14 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ],
    "second half": [
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -18479,7 +18581,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/billing",
+     "kind": "queue",
      "lastSeen": 1794852337528,
      "name": "billing",
      "producers": [],
@@ -18488,10 +18592,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -18505,7 +18611,9 @@
       "name": "payments-dlq",
       "received": 1
      },
+     "dlqOf": null,
      "key": "123456789012/us-east-1/payments",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments",
      "producers": [],
@@ -18514,10 +18622,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -18528,7 +18638,9 @@
      ],
      "deleted": 1,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1794852337716,
      "name": "orders",
      "producers": [
@@ -18543,10 +18655,12 @@
      "region": "us-east-1",
      "sent": 1,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -18557,7 +18671,9 @@
      ],
      "deleted": 2,
      "dlq": null,
+     "dlqOf": null,
      "key": "123456789012/us-east-1/orders.fifo",
+     "kind": "queue",
      "lastSeen": 1794852337427,
      "name": "orders.fifo",
      "producers": [],
@@ -18566,10 +18682,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "123456789012",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -18580,7 +18698,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": "123456789012/us-east-1/payments",
      "key": "123456789012/us-east-1/payments-dlq",
+     "kind": "queue",
      "lastSeen": 1794852337425,
      "name": "payments-dlq",
      "producers": [],
@@ -18589,6 +18709,7 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ]
@@ -21311,6 +21432,7 @@
    "m-bill-1"
   ],
   "missing_message": null,
+  "place_entries": [],
   "queue_keys": [
    "123456789012/us-east-1/billing",
    "123456789012/us-east-1/orders",
@@ -29186,6 +29308,7 @@
    "all": [
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": 31.0,
      "consumers": [
       {
@@ -29199,7 +29322,9 @@
       "name": "orders-dlq",
       "received": 1
      },
+     "dlqOf": null,
      "key": "000000000000/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1763080190000,
      "name": "orders",
      "producers": [
@@ -29214,10 +29339,12 @@
      "region": "us-east-1",
      "sent": 3,
      "url": null,
+     "via": [],
      "visibilityChanges": 1
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": 13.0,
      "consumers": [
       {
@@ -29228,7 +29355,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "000000000000//billing",
+     "kind": "queue",
      "lastSeen": 1763080043000,
      "name": "billing",
      "producers": [
@@ -29243,10 +29372,12 @@
      "region": null,
      "sent": 1,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -29257,7 +29388,9 @@
      ],
      "deleted": 1,
      "dlq": null,
+     "dlqOf": "000000000000/us-east-1/orders",
      "key": "000000000000//orders-dlq",
+     "kind": "queue",
      "lastSeen": 1763080200000,
      "name": "orders-dlq",
      "producers": [],
@@ -29266,15 +29399,19 @@
      "region": null,
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": 21.0,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "000000000000//payments",
+     "kind": "queue",
      "lastSeen": 1763080004000,
      "name": "payments",
      "producers": [
@@ -29289,12 +29426,14 @@
      "region": null,
      "sent": 1,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ],
    "first half": [
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": 31.0,
      "consumers": [
       {
@@ -29308,7 +29447,9 @@
       "name": "orders-dlq",
       "received": 0
      },
+     "dlqOf": null,
      "key": "000000000000/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1763080190000,
      "name": "orders",
      "producers": [
@@ -29323,10 +29464,12 @@
      "region": "us-east-1",
      "sent": 3,
      "url": null,
+     "via": [],
      "visibilityChanges": 1
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": 13.0,
      "consumers": [
       {
@@ -29337,7 +29480,9 @@
      ],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "000000000000//billing",
+     "kind": "queue",
      "lastSeen": 1763080043000,
      "name": "billing",
      "producers": [
@@ -29352,15 +29497,19 @@
      "region": null,
      "sent": 1,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": 21.0,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "000000000000//payments",
+     "kind": "queue",
      "lastSeen": 1763080004000,
      "name": "payments",
      "producers": [
@@ -29375,15 +29524,19 @@
      "region": null,
      "sent": 1,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": "000000000000/us-east-1/orders",
      "key": "000000000000//orders-dlq",
+     "kind": "queue",
      "lastSeen": 1763080200000,
      "name": "orders-dlq",
      "producers": [],
@@ -29392,12 +29545,14 @@
      "region": null,
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ],
    "second half": [
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -29411,7 +29566,9 @@
       "name": "orders-dlq",
       "received": 1
      },
+     "dlqOf": null,
      "key": "000000000000/us-east-1/orders",
+     "kind": "queue",
      "lastSeen": 1763080190000,
      "name": "orders",
      "producers": [],
@@ -29420,10 +29577,12 @@
      "region": "us-east-1",
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [
       {
@@ -29434,7 +29593,9 @@
      ],
      "deleted": 1,
      "dlq": null,
+     "dlqOf": "000000000000/us-east-1/orders",
      "key": "000000000000//orders-dlq",
+     "kind": "queue",
      "lastSeen": 1763080200000,
      "name": "orders-dlq",
      "producers": [],
@@ -29443,15 +29604,19 @@
      "region": null,
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "000000000000//billing",
+     "kind": "queue",
      "lastSeen": 1763080043000,
      "name": "billing",
      "producers": [],
@@ -29460,15 +29625,19 @@
      "region": null,
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     },
     {
      "account": "000000000000",
+     "arrived": 0,
      "avgBytes": null,
      "consumers": [],
      "deleted": 0,
      "dlq": null,
+     "dlqOf": null,
      "key": "000000000000//payments",
+     "kind": "queue",
      "lastSeen": 1763080004000,
      "name": "payments",
      "producers": [],
@@ -29477,6 +29646,7 @@
      "region": null,
      "sent": 0,
      "url": null,
+     "via": [],
      "visibilityChanges": 0
     }
    ]
@@ -31450,6 +31620,7 @@
    "m-a"
   ],
   "missing_message": null,
+  "place_entries": [],
   "queue_keys": [
    "000000000000//billing",
    "000000000000//orders",

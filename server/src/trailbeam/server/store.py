@@ -411,9 +411,18 @@ class Store(abc.ABC):
         raise NotImplementedError("flows are not available on this store yet")
 
     def queue_events(self, keys: list[str], from_ms: int, to_ms: int) -> list[tuple]:
-        """(at_ms, kind, value, service, version) of the queue events (queues.py) of the queues ``keys`` in
+        """(at_ms, kind, value, service, version, peer, mid) of the queue events (queues.py) of the queues ``keys`` in
         [from_ms, to_ms], both included, any order."""
         raise NotImplementedError("per-queue series are not available on this store yet")
+
+    def place_entries(self, from_ms: int, to_ms: int, name: Optional[str] = None) -> list[tuple]:
+        """The entries that belong to no message (QV-924), in [from_ms, to_ms], both included, any order, as
+        (at_ms, kind, where, service, version, code): every SNS publish (kind ``publish``, ``where`` its topic ARN, no
+        code) and every Kinesis put that failed (kind ``put_failed``, ``where`` the stream's place, ``kinesis://stream/
+        <name>``, ``code`` its error code). A publish has no ``version`` (Postgres keeps none for it). ``name``: only
+        the topic's or stream's of that name. Read from the spans by
+        time: a store keeps no rollup of them (queues.py, "Entries with no message")."""
+        raise NotImplementedError("topics and streams are not available on this store yet")
 
     @abc.abstractmethod
     def find_tenants(self, text: str, limit: int, *, from_ns: Optional[int] = None, to_ns: Optional[int] = None,

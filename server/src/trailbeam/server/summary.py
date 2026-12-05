@@ -237,7 +237,7 @@ def summarize(rows, publishes=()) -> dict:
         "queues": sorted({r["queue"] for r in rows}),
         "tenants": named,
         "tenant_events": events,
-        "queue_events": queues.events(rows, deduplicated),
+        "queue_events": queues.events(rows, deduplicated, publishes),
     }
 
 

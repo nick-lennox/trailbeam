@@ -21,6 +21,7 @@ from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTrace
 from . import __version__
 from . import github as github_mod
 from . import queues as queues_mod
+from . import kinesis as kinesis_mod, sns as sns_mod
 from . import queue_now as queue_now_mod
 from . import alerts_api, aws_api, redrive_api, triage_api, queue_data, dashboards_api, access as access_mod, auth as auth_mod, causes as causes_mod, proxy_auth as proxy_auth_mod, bodies, csrf, first_admin, \
     logo, metrics, oidc as oidc_mod, passkeys as passkeys_mod, passwords, people_api, queries, \
@@ -50,6 +51,8 @@ MAX_WINDOW_S = 400 * 86_400
 #: as many services as there are spans. Past MAX_SERVICES, or once the rows hold SERVICES_BYTES of JSON (a
 #: service.name has no length limit), the busiest are kept and the answer says ``capped``
 MAX_SERVICES = 200
+# A stream page's blocked records whose own spans are read for their error type and since when (server.streams)
+BLOCKED_DETAILS = 20
 SERVICES_BYTES = 1024 * 1024
 STUCK_COUNT_CAP = 1000  # trailbeam_stuck_messages counts up to this many
 DEAD_LETTER_WINDOW_S = 900  # trailbeam_dead_lettered_messages_recent: moves in the last 15 minutes
@@ -103,8 +106,12 @@ class App:
                  oidc: Optional[oidc_mod.Settings] = None, oidc_provider=None,
                  github: Optional[github_mod.Settings] = None, github_provider=None, alerts="auto",
                  public_url: Optional[str] = None, mailer=None, dashboards="auto",
-                 passkeys="auto", alert_check=None, aws="auto", triage="auto"):
+                 passkeys="auto", alert_check=None, aws="auto", triage="auto",
+                 stream_not_read_s: int = queues_mod.STREAM_NOT_READ_MS // 1000):
         self.db = db
+        # TRAILBEAM_STREAM_NOT_READ_S: a stream record put this long ago with no attempt seen is "not read yet"
+        # (queues.stream_series; QV-922 design 14.3)
+        self.stream_not_read_s = stream_not_read_s
         # --public-url: where links in emails and invites point (else the request's address); None: not set
         self.public_url = public_url.rstrip("/") if public_url else None
         # the operator's mail server (mail.py, TRAILBEAM_SMTP_HOST): invite and reset emails; None: links only
@@ -171,7 +178,8 @@ class App:
             "health": self.health, "stats": self.stats_counts, "messages": self.messages, "duplicates": self.duplicates,
             "stuck": self.stuck, "causes": self.causes, "events": self.events, "tenants": self.tenants, "probes": self.probes,
             "me": self.me, "users": self._not_a_route, "tokens": self._not_a_route,
-            "queues": self.queues, "flows": self.flows, "timeline-events": self.timeline_events,
+            "queues": self.queues, "flows": self.flows, "topics": self.topics, "streams": self.streams,
+            "timeline-events": self.timeline_events,
             "trace-messages": self.trace_messages, "services": self.services}
         # /api/alerts (alerts_api.py): rules, channels and alert state; None (404) while the alert check is off
         self.alerts: alerts_api.AlertsApi | None = alerts_api.for_app(self) if alerts == "auto" else alerts
@@ -685,7 +693,21 @@ class App:
                                                     from_ms=from_ms, to_ms=to_ms, queue=q.get("queue") or None),
                     "from_ms": from_ms, "to_ms": to_ms}
         # the server's Lambda timeout, not a lambda_timeout_s parameter: it doesn't change what the page counts
-        return queries.tenants(self.db, now, self.lambda_timeout_s, from_ms, to_ms, self.max_receive_counts)
+        out = queries.tenants(self.db, now, self.lambda_timeout_s, from_ms, to_ms, self.max_receive_counts)
+        out["entries"] = self._entries(from_ms, to_ms, out["total_sent"])
+        return out
+
+    def _entries(self, from_ms: int, to_ms: int, total_sent: int) -> Optional[dict]:
+        """The Tenants page's "‹n› messages were sent" split by kind (QV-922 design 10): every send span the page
+        counts (``total_sent``) less the successful Kinesis puts among them, the SNS publishes (which no tenant
+        event counts) and those puts. None on a store without flows."""
+        try:
+            keys, _last, counts, _links = self.db.queue_flows(from_ms, to_ms, self.now() // 1_000_000)
+            published = sum(1 for e in self.db.place_entries(from_ms, to_ms) if e[1] == "publish")
+        except NotImplementedError:
+            return None
+        put = sum(int(c[5]) for c in counts if c[1] == queues_mod.SEND and queues_mod.kind_of(c[0]) == queues_mod.STREAM)
+        return {"sent": max(0, total_sent - put), "published": published, "put": put}
 
     def trace_messages(self, q: dict, rest: list[str]) -> dict:
         """``/api/trace-messages?trace_id=``: the messages with a span in the trace, ended in [from_ms, to_ms] or
@@ -764,6 +786,7 @@ class App:
         if split not in ("", "version"):
             raise ApiError(400, "split must be version, or left out")
         want, place = self._queue_keys(rest[0], keys)
+        others = self._others(rest[0], keys, queues_mod.QUEUE)
         now_ms = self.now() // 1_000_000
         # what AWS says about the queue over the page's range (queue_data.py); no AWS call while reads are off
         ref = queue_data.ref_of(want[0], place, _url_of(want[0]))
@@ -776,6 +799,7 @@ class App:
         rows = self.db.queue_events(want, from_ms, to_ms)
         return {"queue": {"key": want[0], "name": place.name, "account": place.account, "region": place.region,
                           "fifo": place.name.endswith(".fifo")},
+                "kind": queues_mod.QUEUE, "found": any(k in keys for k in want), "others": others,
                 "from_ms": from_ms, "to_ms": to_ms, "step_s": step,
                 "max_receive_count": mrc,
                 "series": queues_mod.series(rows, step, mrc, by_version=split == "version"),
@@ -854,17 +878,144 @@ class App:
         return out
 
     def flows(self, q: dict, rest: list[str]) -> dict:
-        """``/api/flows``: the overview's flows over [from_ms, to_ms] (default: the last day): per queue, who sends to
-        it and who receives from it, and its dead-letter queue (queues.flows). Each flow is the hosted app's
-        ``Flow`` (trailbeam-app lib/app/flows.ts), field for field, so the shared overview reads either."""
+        """``/api/flows``: the overview's flows over [from_ms, to_ms] (default: the last day): per queue, topic and
+        stream, who sends to it and who receives from it, and its dead-letter queue (queues.flows). Each flow is the
+        hosted app's ``Flow`` (trailbeam-app lib/app/flows.ts), field for field, so the shared overview reads either,
+        with its ``kind`` and the topic and stream figures of QV-922 design 12.1. ``entries``: the messages that
+        entered queues, topics and streams in the range (sends, publishes, successful puts; design 10)."""
         if rest:
             raise ApiError(404, "no such endpoint")
         from_ms, to_ms = self._window(q)
         try:
-            keys, last, counts, links = self.db.queue_flows(from_ms, to_ms, self.now() // 1_000_000)
+            flows = self._flows(from_ms, to_ms)
         except NotImplementedError as e:
             raise ApiError(501, str(e)) from None
-        return {"from_ms": from_ms, "to_ms": to_ms, "flows": queues_mod.flows(keys, last, counts, links)}
+        return {"from_ms": from_ms, "to_ms": to_ms, "flows": flows, "entries": queues_mod.entries_of(flows)}
+
+    def _flows(self, from_ms: int, to_ms: int) -> list:
+        """queues.flows over [from_ms, to_ms], with what a topic or stream's "now" needs: the queue events of the last
+        queues.NOW_MS and of the records put less than TRAILBEAM_STREAM_NOT_READ_S ago, each read only when the range
+        reaches it and the range has a stream or topic."""
+        now_ms = self.now() // 1_000_000
+        keys, last, counts, links = self.db.queue_flows(from_ms, to_ms, now_ms)
+        entries = self.db.place_entries(from_ms, to_ms)
+        placed = any(queues_mod.kind_of(k) != queues_mod.QUEUE for k in keys) or bool(entries)
+        now_counts, fresh = None, None
+
+        def recent(since_ms: int) -> list:
+            lo = max(from_ms, since_ms)
+            return list(self.db.queue_flows(lo, to_ms, now_ms)[2]) if lo <= to_ms else []
+        if placed and to_ms >= now_ms - queues_mod.NOW_MS:
+            now_counts = recent(now_ms - queues_mod.NOW_MS)
+        if any(c[1] == queues_mod.UNREAD for c in counts):
+            fresh = {}
+            for k, kind, *_x, n, _vn, _vs in recent(now_ms - self.stream_not_read_s * 1000):
+                if kind == queues_mod.UNREAD:
+                    fresh[k] = fresh.get(k, 0) + int(n)
+        return queues_mod.flows(keys, last, counts, links, entries, now_counts, fresh, now_ms)
+
+    def _others(self, asked: str, keys: list, kind: str) -> list:
+        """The places of the other kinds called ``asked`` (a name, or the name a key says), as {kind, key, name}: a
+        page for one kind links to them, and an old ``/queue?name=<topic>`` link is sent on to the topic's page
+        (QV-922 design 6)."""
+        name = queues_mod.place_of_key(asked).name
+        out = []
+        for k in keys:
+            p = queues_mod.place_of_key(k)
+            if p.kind != kind and p.name == name:
+                out.append({"kind": p.kind, "key": k, "name": p.name})
+        return sorted(out, key=lambda o: (queues_mod.PLACE_KINDS.index(o["kind"]), o["key"]))
+
+    def _place(self, q: dict, rest: list[str], kind: str) -> tuple:
+        """What a topic or stream page's series needs: the window, the step, the keys and place of the asked one
+        (a key, or a name only one of that kind has; 400 for a key of another kind), the store's keys and others."""
+        if len(rest) != 2 or rest[1] != "series":
+            raise ApiError(404, "no such endpoint")
+        from_ms, to_ms = self._window(q)
+        step = (_int(q, "step_s", -1, queues_mod.STEPS_S[0], queues_mod.STEPS_S[-1]) if "step_s" in q
+                else queues_mod.default_step(from_ms, to_ms))
+        split = q.get("split", "")
+        if split not in ("", "version"):
+            raise ApiError(400, "split must be version, or left out")
+        try:
+            if "step_s" in q:
+                queues_mod.check_step(step, from_ms, to_ms)
+            keys = self.db.queue_keys()
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+        except NotImplementedError as e:
+            raise ApiError(501, str(e)) from None
+        if "://" in rest[0] and queues_mod.kind_of(rest[0]) != kind:
+            raise ApiError(400, f"{rest[0]} is not a {kind} key")
+        try:
+            want, place = queues_mod.resolve(rest[0], keys, kind)
+        except ValueError as e:
+            raise ApiError(400, str(e)) from None
+        if place.kind != kind:  # a name no stored key has: the one of this kind it would be
+            place = queues_mod.Place(place.name, None, None, kind)
+        return from_ms, to_ms, step, split == "version", want, place, keys
+
+    def _arn_of(self, mids: list, attribute: str) -> Optional[str]:
+        """The ARN a span of the first of these messages carries in ``attribute``; None if none does."""
+        for mid in mids[:3]:
+            for r in self.db.message_rows(mid):
+                v = sns_mod.attributes(r).get(attribute)
+                if isinstance(v, str) and v.startswith("arn:"):
+                    return v
+        return None
+
+    def topics(self, q: dict, rest: list[str]) -> dict:
+        """``/api/topics/{topic}/series``: an SNS topic's page (QV-922 design 7, 12.2), per bucket of ``step_s``
+        over [from_ms, to_ms], as for a queue. ``{topic}`` is a topic key (``sns://topic/<account>/<region>/<name>``,
+        URL-encoded) or a topic's name, when one topic has it. queues.topic_series says what each figure counts.
+        Why its deliveries didn't finish is ``/api/causes?queue=<name>``."""
+        from_ms, to_ms, step, by_version, want, place, keys = self._place(q, rest, queues_mod.TOPIC)
+        now_ms = self.now() // 1_000_000
+        rows = self.db.queue_events(want, from_ms, to_ms)
+        _k, _l, counts, _links = self.db.queue_flows(from_ms, to_ms, now_ms)
+        fed = sorted({c[0] for c in counts if c[1] == queues_mod.ARRIVED and c[4] in want})
+        arrivals = [(e[0], k, e[3], e[4]) for k in fed for e in self.db.queue_events([k], from_ms, to_ms)
+                    if e[1] == queues_mod.ARRIVED and e[5] in want]
+        entries = [e for e in self.db.place_entries(from_ms, to_ms, place.name)
+                   if queues_mod.entry_place(e[2]) in want]
+        shown = queues_mod.labels({k: queues_mod.place_of_key(k) for k in keys if queues_mod.kind_of(k) == "queue"})
+        t = queues_mod.topic_series(rows, arrivals, entries, step, by_version, now_ms, shown)
+        arn = self._arn_of(sorted({e[6] for e in rows if e[6]}), sns_mod.TOPIC_ARN) or next(
+            (e[2] for e in entries if e[2]), None)
+        return {"topic": {"key": want[0], "name": place.name, "arn": arn, "account": place.account,
+                          "region": place.region, "fifo": place.name.endswith(".fifo")},
+                "kind": queues_mod.TOPIC, "found": any(k in keys for k in want) or bool(entries),
+                "others": self._others(rest[0], keys, queues_mod.TOPIC),
+                "from_ms": from_ms, "to_ms": to_ms, "step_s": step, **t}
+
+    def streams(self, q: dict, rest: list[str]) -> dict:
+        """``/api/streams/{stream}/series``: a Kinesis stream's page (QV-922 design 8, 12.2), per bucket of ``step_s``
+        over [from_ms, to_ms], as for a queue. ``{stream}`` is a stream key (``kinesis://stream/<name>``, URL-encoded)
+        or its name. queues.stream_series says what each figure counts; each blocked record gets its latest error
+        type and when its failures in a row began from its own spans."""
+        from_ms, to_ms, step, by_version, want, place, keys = self._place(q, rest, queues_mod.STREAM)
+        now_ms = self.now() // 1_000_000
+        rows = self.db.queue_events(want, from_ms, to_ms)
+        entries = [e for e in self.db.place_entries(from_ms, to_ms, place.name)
+                   if e[1] == "put_failed" and queues_mod.entry_place(e[2]) in want]
+        st = queues_mod.stream_series(rows, entries, step, by_version, now_ms, self.stream_not_read_s * 1000)
+        for b in st["blocked"][:BLOCKED_DETAILS]:
+            spans = sorted(self.db.message_rows(b["message_id"]), key=lambda r: (r["time_ns"], r["row"]))
+            f = kinesis_mod.facts(spans) if spans else None
+            if f is None or f["latest"] is None:
+                continue
+            out = f["attempt_out"].get(f["latest"]["row"])
+            b["error_type"] = out["error_type"] if out is not None else None
+            streak = [r for r in spans if r["kind"] == "receive" and kinesis_mod._lane(r) == kinesis_mod._lane(
+                f["latest"])][-f["failed_in_a_row"]:] if f["failed_in_a_row"] else []
+            if streak:
+                b["since_ms"] = streak[0]["time_ns"] // 1_000_000
+        arn = self._arn_of(sorted({e[6] for e in rows if e[6]}), kinesis_mod.STREAM_ARN)
+        acct, region = (arn.split(":")[4] or None, arn.split(":")[3] or None) if arn else (None, None)
+        return {"stream": {"key": want[0], "name": place.name, "arn": arn, "account": acct, "region": region},
+                "kind": queues_mod.STREAM, "found": any(k in keys for k in want) or bool(entries),
+                "others": self._others(rest[0], keys, queues_mod.STREAM),
+                "from_ms": from_ms, "to_ms": to_ms, "step_s": step, "entries_dropped": None, **st}
 
     @staticmethod
     def _queue_keys(asked: str, keys: list[str]) -> tuple:

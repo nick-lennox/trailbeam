@@ -156,7 +156,7 @@ from . import body_table, eventbridge, pg_schema, purge, queues, rollup, s3, sns
 from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split, service_sql as events_service_sql
 from .lookup_filter import LookupFilter, hash_key, mid_key
 from .db import gate_record
-from .otlp import RECORD_FIELDS
+from .otlp import INT64_MAX, RECORD_FIELDS
 from .store import (next_seq, SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, ExportAbandoned, PurgeStep, Store,
                     StoreFull, StoreTimeout, StoreUnavailable, StuckCandidate, TenantActivity, WriterBusy)
 from .summary_table import COLUMNS, FIELDS, LISTS, ascii_lower
@@ -2407,10 +2407,30 @@ class PostgresStore(Store):
         place's events are no newer than its bucket's end), a batch a statement."""
         if not keys:
             return []
-        return [(r["at_ms"], r["kind"], r["value"], r["service"], r["version"]) for r in self._walk_all(
-            "SELECT at_ms, kind, value, service, version FROM queue_events "
-            "WHERE {p} AND queue_key = ANY(%s) AND at_ms BETWEEN %s AND %s",
-            [list(keys), from_ms, to_ms], from_ms * 10 ** 6)]
+        return [(r["at_ms"], r["kind"], r["value"], r["service"], r["version"], r["peer"], r["mid"])
+                for r in self._walk_all(
+                    "SELECT at_ms, kind, value, service, version, peer, mid FROM queue_events "
+                    "WHERE {p} AND queue_key = ANY(%s) AND at_ms BETWEEN %s AND %s",
+                    [list(keys), from_ms, to_ms], from_ms * 10 ** 6)]
+
+    def place_entries(self, from_ms: int, to_ms: int, name: Optional[str] = None) -> list[tuple]:
+        """The publishes from sns_publishes by sns_publishes_time (not partitioned; no service.version kept, so
+        None); the failed puts from the spans of no message (spans_loose) in the places that can hold the range, a
+        batch a statement."""
+        # a time past 2262 is no 64-bit integer (QV-904): the range is cut there
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        on = " AND queue = %s" if name is not None else ""
+        p = [lo, hi] + ([name] if name is not None else [])
+        with self._reading() as c:
+            pubs = [(r["time_ns"] // 1_000_000, "publish", r["topic_arn"], r["service_name"], None, None)
+                    for r in c.execute("SELECT time_ns, topic_arn, service_name FROM sns_publishes "
+                                       f"WHERE time_ns BETWEEN %s AND %s{on}", p).fetchall()]
+        puts = [(r["time_ns"] // 1_000_000, "put_failed", r["queue_url"], r["service_name"], r["service_version"],
+                 r["error_code"]) for r in self._walk_all(
+            "SELECT time_ns, queue_url, service_name, service_version, error_code FROM spans WHERE {p} "
+            "AND mid IS NULL AND receive_row IS NULL AND kind = 'send' AND result = 'failed' "
+            f"AND queue_url LIKE 'kinesis://%%' AND time_ns BETWEEN %s AND %s{on}", p, lo)]
+        return pubs + puts
 
     def queue_flows(self, from_ms: int, to_ms: int, now_ms: Optional[int] = None) -> tuple:
         """As SqliteStore.queue_flows: queue_rollup for the hours ``rollup.plan`` says, plus or minus the queue
