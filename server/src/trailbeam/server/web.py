@@ -258,6 +258,8 @@ SHELL_ONLY = {
     "/overview": ("Overview", "<code>/api/flows</code> and <code>/api/causes</code>"),
     "/queues": ("Queues", "<code>/api/queues</code>"),
     "/queue": ("Queue", "<code>/api/queues/{queue}/now</code> and <code>/api/queues/{queue}/series</code>"),
+    "/topic": ("Topic", "<code>/api/topics/{topic}/series</code>"),
+    "/stream": ("Stream", "<code>/api/streams/{stream}/series</code>"),
     "/events": ("Events", "<code>/api/events</code>"),
     "/services": ("Services", "<code>/api/services</code>"),
     "/dashboards": ("Dashboards", "<code>/api/dashboards</code>"),
