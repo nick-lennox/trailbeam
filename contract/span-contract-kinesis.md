@@ -219,7 +219,10 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
 - The timeline has a `kinesis` object: the stream, its ARN (the deciding ARN when there are several), the shard, the sequence number, `shard_blocked` (the state
   is `blocking_shard`), `failed_in_a_row`, the deciding `function`, and `functions`: per stream ARN and function, its
   state, attempts and failures in a row.
-- Such a record is on no queue: it is never on the Stuck list, no purge applies to it, and no delete is inferred.
+- Such a record is on no queue: no purge applies to it and no delete is inferred. Until it is `processed` it is on
+  the Stuck list and in Issues (`GET /api/causes`, QV-919): `shard_blocked` while it is `blocking_shard`,
+  `behind_failure` when it was handled but an earlier record of its batch failed, `never_received` when it was put
+  and never delivered, else its latest attempt's failure. Only the latest attempt decides.
 
 In the API (`GET /api/messages/{message_id}`, [`openapi.yaml`](openapi.yaml)) the new states are values of `State` and
 the new notices of `Notice`. Each store keeps the spans as message rows (no schema change).

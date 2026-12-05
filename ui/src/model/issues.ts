@@ -27,7 +27,7 @@ export const STAGES: { id: Stage; label: string; means: string }[] = [
 export const STAGE_OF: Record<CauseKind, Stage> = {
   never_received: "queue", fifo_blocked: "queue", filter: "receive",
   fn_timeout: "handler", fn_oom: "handler", exc: "handler", invalid_batch_response: "handler", reported_failure: "handler", no_outcome: "handler", in_flight: "handler",
-  delete_failed: "delete", not_deleted: "delete",
+  delete_failed: "delete", not_deleted: "delete", shard_blocked: "handler", behind_failure: "handler",
 };
 
 /* One thing an issue's messages can share, and how they split over its values. `base` is the
@@ -120,6 +120,8 @@ export const EVIDENCE: Record<CauseKind, string> = {
   in_flight: "A receive was recorded over 5 minutes ago and no delete has followed yet. The consumer may still be working, may have stopped, or may have returned without deleting the message.",
   fifo_blocked: "SQS returns a FIFO message group's messages in order, and an earlier message of the same group has not finished, so this one waits behind it. Inferred.",
   never_received: "A send was recorded and no instrumented consumer has reported a receive since. Either nothing is consuming the queue, or its consumer does not have the Trailbeam package.",
+  shard_blocked: "The function failed this Kinesis record at its shard's checkpoint again and again. Lambda processes a shard in order, so no later record of the shard is processed until this one succeeds, its retries run out or it expires.",
+  behind_failure: "The function handled this Kinesis record, but an earlier record of its batch failed. Lambda checkpoints a batch at its lowest failed record and delivers every record from there again.",
 };
 
 /* What to look at first for each kind of cause: how SQS and Lambda behave, not advice about your code. */
@@ -136,6 +138,8 @@ export const CHECKS: Record<CauseKind, string[]> = {
   in_flight: ["Whether the consumer is still running. A worker stopped mid-message leaves it in flight until the visibility timeout expires.", "Whether the consumer deletes after handling."],
   fifo_blocked: ["The earlier message in the same message group. Until it is deleted or moved to a dead-letter queue, SQS holds back the rest of its group."],
   never_received: ["Whether anything consumes this queue, and whether that consumer has the Trailbeam package.", "For a Lambda trigger, whether the event source mapping is enabled."],
+  shard_blocked: ["Why the handler fails this record every time. Until it succeeds, the later records of its shard wait.", "The event source mapping's MaximumRetryAttempts, MaximumRecordAgeInSeconds and BisectBatchOnFunctionError, and whether it has an on-failure destination. By default Lambda retries until the record expires, then discards it."],
+  behind_failure: ["The earlier record of the batch that failed. This record is delivered again once Lambda retries from it.", "Whether the function reports batch item failures, so that Lambda retries from the failed record rather than the whole batch."],
 };
 
 /* What issueOf reads of a cause group: the fields both products' groups have. */
@@ -174,8 +178,13 @@ function tally(label: string, values: string[], mono = false): Breakdown {
   for (const v of values) n.set(v, (n.get(v) ?? 0) + 1);
   return { label, mono, rows: [...n.entries()].map(([value, k]) => ({ value, n: k })).sort((a, b) => b.n - a.n || a.value.localeCompare(b.value)).slice(0, 6) };
 }
+/* an SNS delivery to Lambda's or a Kinesis record's own state (QV-919): it has no queue to be deleted from */
+const VIA_STATE: Record<string, string> = {
+  failed: "Failed, may be retried", probably_dropped: "Probably dropped", blocking_shard: "Blocking its shard",
+  will_be_retried: "Will be retried", not_delivered: "Not delivered",
+};
 const stateWord = (m: Item) =>
-  stillInDlq(m) ? "In the DLQ" : leftDlq(m) ? (m.state === "purged" ? "Purged from the DLQ" : "Deleted from the DLQ") : m.state === "deleted" ? "Deleted" : m.state === "deleted_inferred" ? "Deleted by Lambda" : Number(m.deliveries) === 0 ? "Not received" : "Not deleted";
+  VIA_STATE[m.state] ?? (stillInDlq(m) ? "In the DLQ" : leftDlq(m) ? (m.state === "purged" ? "Purged from the DLQ" : "Deleted from the DLQ") : m.state === "deleted" ? "Deleted" : m.state === "deleted_inferred" ? "Deleted by Lambda" : Number(m.deliveries) === 0 ? "Not received" : "Not deleted");
 const consumersOf = (m: Item) => [...new Set(((m.consumers as ItemConsumer[] | undefined) ?? []).flatMap((c) => c.service_name ?? []))];
 
 /** A cause group as an issue, with the messages of it that were read (u.items whose cause is this group). */

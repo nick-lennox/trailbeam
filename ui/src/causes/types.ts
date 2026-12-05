@@ -7,7 +7,10 @@
 import type { MessageSummary } from "../messages/Messages.tsx";
 
 export type CauseKind = "filter" | "fn_timeout" | "fn_oom" | "exc" | "invalid_batch_response" | "reported_failure" | "no_outcome"
-  | "delete_failed" | "not_deleted" | "in_flight" | "fifo_blocked" | "never_received";
+  | "delete_failed" | "not_deleted" | "in_flight" | "fifo_blocked" | "never_received"
+  /* a Kinesis record failing at its shard's checkpoint, holding back the shard; one handled but held back behind an
+     earlier failed record of its batch (QV-919) */
+  | "shard_blocked" | "behind_failure";
 /** what a cause rests on: Trailbeam's spans, a function's log, CloudTrail, or an inference from what is missing */
 export type Basis = "spans" | "function logs" | "CloudTrail" | "inferred";
 export type CauseOutcome = "dead_lettered" | "stuck" | "filtered";

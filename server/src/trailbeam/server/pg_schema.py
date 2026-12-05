@@ -789,6 +789,18 @@ def _current_key_place(conn, rclass: int, bucket: int) -> None:
         conn.row_factory = was
 
 
+def _open_until_processed_place(conn, rclass: int, bucket: int) -> None:
+    """Version 30, one place: ``stuck_open`` of every SNS delivery straight to Lambda and Kinesis record placed here is
+    ``NOT lambda_ok`` (summary.summarize, QV-919). Safe to run again."""
+    from . import systems  # noqa: PLC0415
+
+    for system in (systems.SNS, systems.KINESIS):
+        lo = systems.message_key(system, "x")[:-1]
+        hi = lo[:-1] + chr(ord(lo[-1]) + 1)
+        conn.execute("UPDATE messages SET stuck_open = CASE WHEN lambda_ok <> 0 THEN 0 ELSE 1 END "
+                     "WHERE rclass = %s AND bucket = %s AND mid >= %s AND mid < %s", (rclass, bucket, lo, hi))
+
+
 def _sns_first_seen_place(conn, rclass: int, bucket: int) -> None:
     """Version 29, one place: the first seen (messages.first_ns, first_clock) of every SNS delivery straight to Lambda
     placed here whose publish was recorded is that publish's time, as its timeline's and as an export's refresh works
@@ -985,8 +997,13 @@ MIGRATIONS: tuple = (
     # Version 29 (QV-894): an SNS delivery straight to Lambda whose publish was recorded lists the publish as its first
     # seen, as its timeline does. Only those messages are read, by their keys' range in each place; no span changes.
     Migration(29, "SNS to Lambda: first seen is the publish (QV-894)", (), per_place=(_sns_first_seen_place,)),
+    # Version 30 (QV-919): SNS deliveries straight to Lambda and Kinesis records are on the Stuck list (and so in
+    # Issues and the alerts) until processed: their stuck_open is NOT lambda_ok, as summary.summarize now works it out.
+    # Only those messages are touched, by their keys' range in each place; no span is read.
+    Migration(30, "SNS to Lambda and Kinesis: stuck until processed (QV-919)", (),
+              per_place=(_open_until_processed_place,)),
 )
-LATEST = 29
+LATEST = 30
 MIGRATION_LOCK = 0x7472_6169_6c62_6d01  # pg_advisory_lock key: "trailbm" + 1, held while the schema is opened
 
 

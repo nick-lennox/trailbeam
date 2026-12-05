@@ -39,7 +39,9 @@ The fields (every one is a column of the SQLite ``messages`` table, migrations.C
   and ``stuck_open`` when a copy is still open (rabbitmq.done: a refused copy, or an unroutable message, is not).
 - Stuck: ``stuck_first_ns`` and ``stuck_sqs_clock`` (first seen as Store.stuck_messages defines it; NULL for a
   message with neither a send nor a receive, which is never stuck), ``stuck_open`` (no final delete and no
-  success for the latest receive's invocation).
+  success for the latest receive's invocation). An SNS delivery straight to Lambda or a Kinesis record is on no
+  queue and has no delete: it is open until it is ``processed`` (``lambda_ok``), so a failed delivery, a record
+  blocking its shard, being retried or never delivered is on the Stuck list and in Issues (QV-919).
 
 And these lists, kept in their own tables so they can be indexed:
 
@@ -162,8 +164,8 @@ def summarize(rows, publishes=()) -> dict:
         stuck_first, on_sqs = None, False
     latest_inv = latest["faas_invocation_id"] if latest is not None else None
     stuck_open = not final_delete and not (latest_inv is not None and latest_inv in ok_invocations)
-    if sns_delivery or stream_record:  # on no queue: a failed delivery shows in its state, not as stuck
-        stuck_open = False
+    if sns_delivery or stream_record:  # on no queue, no delete: open until processed (QV-919)
+        stuck_open = not lambda_ok
     dup_received = len(receives) > 1
     dup_succeeded = len(ok_deliveries) + len(ok_invocations) > 1
     if systems.system_of(rows[0]["mid"]) == systems.RABBITMQ:

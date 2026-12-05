@@ -86,3 +86,16 @@ test("an age goes back into a link in its largest whole unit, and reads back the
   assert.equal(withAge("/issues?cause=abc&range=4h", 3600), "/issues?cause=abc&range=4h&age=1h");
   assert.equal(withAge("/issues?age=1h&cause=abc", 300), "/issues?cause=abc");
 });
+
+test("issueOf: a blocked Kinesis shard and failed SNS deliveries to Lambda read by their own state, not SQS's (QV-919)", () => {
+  const why = "The function failed this record at its shard's checkpoint again and again.";
+  const kin = issueOf(group({ kind: "shard_blocked", label: "Kinesis shard blocked by stream-fn", why, queue: "orders-stream",
+    counts: { dead_lettered: 0, stuck: 1, filtered: 0 }, count: 1 }), [{ ...item("K", 1, false), current_queue: "orders-stream", state: "blocking_shard" }], NOW);
+  assert.equal(kin.stage, "handler");
+  assert.equal(kin.evidence, why);
+  assert.deepEqual(kin.breakdowns.find((b) => b.label === "State now")?.rows, [{ value: "Blocking its shard", n: 1 }]);
+  const sns = issueOf(group({ queue: "orders-topic", counts: { dead_lettered: 0, stuck: 2, filtered: 0 } }),
+    [{ ...item("S1", 1, false), state: "failed" }, { ...item("S2", 2, false), state: "probably_dropped" }], NOW);
+  assert.deepEqual(sns.breakdowns.find((b) => b.label === "State now")?.rows, [{ value: "Failed, may be retried", n: 1 }, { value: "Probably dropped", n: 1 }]);
+  assert.equal(sns.lifespans.every((l) => l.state === "open"), true);
+});

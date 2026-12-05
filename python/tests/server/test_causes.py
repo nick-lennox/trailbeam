@@ -2,6 +2,7 @@
 fingerprint, and GET /api/causes over stored spans."""
 import json
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -152,3 +153,64 @@ def test_causes_capped(db, ingest, monkeypatch):
     read = causes.read_unfinished(db, T0 + 3600 * SEC, 900, None, 300, limit=3)
     assert read["capped"] is True and len(read["classified"]) == 3
     assert [i["message_id"] for i in read["items"]] == ["c-0", "c-1", "c-2"]  # oldest first
+
+
+# ---- SNS delivered straight to Lambda and Kinesis records (QV-919) ----------------------------------------------
+
+SNS_SUB = "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:"
+BLOCKED = "~aws.kinesis~orders-stream:shardId-000000000000:111"
+
+
+def sns_and_kinesis_spans() -> list:
+    """Four SNS deliveries to notify-fn failing with TimeoutError (one of them three times: probably dropped), one
+    processed; a Kinesis record failing twice in a row at the checkpoint (blocking its shard), one processed."""
+    from spans import kinesis_outcome, kinesis_put, kinesis_receive  # noqa: PLC0415
+    f, k = Consumer("f", service="notify-fn"), Consumer("k", service="stream-fn")
+    out = []
+    for i in range(4):
+        attempts = 3 if i == 3 else 1
+        for a in range(attempts):
+            t = T0 + i * SEC + a * 60 * SEC
+            out += [f.sns_deliver(t, f"sns-{i}", f"inv-{i}-{a}", function="notify-fn"),
+                    f.sns_outcome(t + SEC // 2, f"sns-{i}", "failed_exception", f"inv-{i}-{a}", error_type="TimeoutError",
+                                  function="notify-fn")]
+    out += [f.sns_deliver(T0, "sns-ok", "inv-ok", function="notify-fn"),
+            f.sns_outcome(T0 + SEC, "sns-ok", "success", "inv-ok", function="notify-fn")]
+    out.append(kinesis_put(k, T0, "111"))
+    for n in (1, 2):
+        out += [kinesis_receive(k, T0 + n * 10 * SEC, "111", f"r-{n}", function="stream-fn"),
+                kinesis_outcome(k, T0 + n * 10 * SEC + SEC, "111", "failed_exception", "from_this_record", f"r-{n}",
+                                error_type="KeyError", function="stream-fn")]
+    out += [kinesis_put(k, T0, "222"), kinesis_receive(k, T0 + 30 * SEC, "222", "r-3", function="stream-fn"),
+            kinesis_outcome(k, T0 + 31 * SEC, "222", "success", "none", "r-3", function="stream-fn")]
+    return out
+
+
+def test_sns_to_lambda_failures_and_a_blocked_kinesis_shard_are_causes(server):
+    """QV-919: the failed SNS deliveries are one cause, the record blocking its shard another, each with its count;
+    the processed ones are in neither. Both are on the Stuck list, the server-rendered Issues page links each to its
+    timeline, and the timeline's state is the one the cause was made from."""
+    post(server, sns_and_kinesis_spans())
+    status, d = get(server, "/api/causes")
+    assert status == 200
+    by = {g["queue"]: g for g in d["groups"]}
+    assert set(by) == {"orders-topic", "orders-stream"} and d["total"] == 5
+    sns_g, kin = by["orders-topic"], by["orders-stream"]
+    assert (sns_g["kind"], sns_g["count"], sns_g["consumer"]) == ("exc", 4, "notify-fn")
+    assert sns_g["label"] == "notify-fn raised TimeoutError (SNS delivery, 1 probably dropped, the rest Lambda may retry)"
+    assert sorted(sns_g["examples"]) == [f"{SNS_SUB}sns-{i}" for i in range(4)]
+    assert "Lambda retries a failed attempt" in sns_g["why"]
+    assert (kin["kind"], kin["count"], kin["examples"]) == ("shard_blocked", 1, [BLOCKED])
+    assert kin["label"] == "Kinesis shard blocked by stream-fn, which raised KeyError"
+    assert kin["queueKey"] == "kinesis://stream/orders-stream" and kin["basis"] == "spans"
+    assert {m["message_id"]: (m["state"], m["cause"]) for m in d["messages"]} == {
+        **{f"{SNS_SUB}sns-{i}": ("failed", sns_g["id"]) for i in range(3)},
+        f"{SNS_SUB}sns-3": ("probably_dropped", sns_g["id"]), BLOCKED: ("blocking_shard", kin["id"])}
+    _, stuck = get(server, "/api/stuck")
+    assert {m["message_id"] for m in stuck["messages"]} == {m["message_id"] for m in d["messages"]}
+    _, t = get(server, "/api/messages/" + urllib.parse.quote(BLOCKED, safe=""))
+    assert t["state"] == "blocking_shard"
+    with urllib.request.urlopen(server + "/issues", timeout=5) as r:
+        page = r.read().decode()
+    assert f'href="/message?{urllib.parse.urlencode({"id": BLOCKED})}"' in page
+    assert "sns-ok" not in page and ":222" not in page

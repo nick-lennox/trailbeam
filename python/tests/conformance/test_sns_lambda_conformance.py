@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from trailbeam.server import queries, timeline
+from trailbeam.server import causes, queries, timeline
 from trailbeam.server.otlp import decode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -141,7 +141,12 @@ def test_three_failed_attempts_are_probably_dropped(new_store):
     [n] = [n for n in t["notices"] if n["code"] == "sns_probably_dropped"]
     assert "on-failure destination or a dead-letter queue" in n["message"]
     assert listed(s)["state"] == "probably_dropped"
-    assert queries.stuck(s, NOW, LT, 1, 100) == []  # on no queue: its state says it, not the Stuck list
+    # on no queue, and not processed: on the Stuck list, and its cause in Issues (QV-919)
+    assert [i["state"] for i in queries.stuck(s, NOW, LT, 1, 100)] == ["probably_dropped"]
+    r = causes.read_unfinished(s, NOW, LT, None, 1)
+    [g] = causes.group(r["classified"], r["first_seen"])
+    assert (g["kind"], g["count"], g["examples"], g["queue"]) == ("exc", 1, [KEY], "orders-topic")
+    assert g["label"] == "orders-fn raised RuntimeError (SNS delivery, probably dropped)"
 
 
 def test_one_failed_attempt_may_still_be_retried(new_store):
