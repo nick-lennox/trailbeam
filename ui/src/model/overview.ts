@@ -1,6 +1,6 @@
 import { RABBITMQ, systemOfQueueUrl } from "../systems.ts";
 import type { Flow } from "../queue/selfhosted.ts";
-import { FAILING_NOW, spanHealth } from "../queue/model.ts";
+import { FAILING_NOW, kindOfKey, spanHealth, streamHealth, topicHealth, type PlaceKind, type Verdict } from "../queue/model.ts";
 import { dlqChange, health as healthWhy, type QueueLive, type Tone } from "./queue-live.ts";
 import type { Cause } from "./causes.ts";
 import type { Ev } from "./events.ts";
@@ -18,6 +18,23 @@ export type Queue = {
   spark: number[];
   /** a RabbitMQ queue's (QV-308), from its flow's URL; an SQS queue leaves it out */
   system?: "rabbitmq";
+  /* QV-922: recorded data fills these; the sample leaves them out, and every place in it is a queue */
+  /** queue, topic or stream */
+  kind?: PlaceKind;
+  /** what comes in per minute: a queue's sends and arrivals through a topic, a topic's publishes, a stream's successful puts */
+  inPerMin?: number;
+  /** a topic's or stream's unfinished: failed and probably dropped deliveries to functions, or records that will be retried or block a shard. A queue's is the sum of its causes. */
+  unfinished?: number;
+  /** the label of the queue this is the dead-letter queue of: the Overview lists it under that queue */
+  dlqOf?: string;
+  /** the other sources this dead-letter queue serves, by label */
+  dlqAlsoOf?: string[];
+  /** a queue fed by topics: each topic's label and its publishers */
+  via?: { topic: string; publishers: string[] }[];
+  /** a topic's subscriptions that reported a delivery, by name */
+  subscriptions?: string[];
+  /** a queue's deletes and Lambda successes in the range: a dead-letter queue's row says how many were handled */
+  handled?: number;
 };
 /** Sends from a producer to a queue, or receives from a queue by a consumer, per minute. */
 export type Edge = { from: string; to: string; perMin: number };
@@ -161,7 +178,31 @@ export type QueueInfo<T = unknown, V extends InQueueLike = InQueueLike> = {
   dlqReceives: number;
   /* the dead-letter queue's depth change over the range, from CloudWatch */
   dlqChange: number | null;
+  /* the figure behind the verdict, for the Overview's reason line and the sidebar's hover (QV-922 §3.3) */
+  figure?: string | null;
+  /* the verdict is inferred (a dashed tag): "probably dropped", "no delivery seen", "not read yet" */
+  inferred?: boolean;
 };
+
+/** A topic's or stream's figures when no AWS was read: Trailbeam reads neither (QV-922 decision 8). */
+const NO_LIVE: QueueLive = {
+  status: "not_configured", detail: null, readAt: null, visibilityTimeoutS: null, retentionS: null, maxReceiveCount: null, dlq: null, fifo: null,
+  visible: null, inFlight: null, oldestS: null, dlqDepth: null, oldestAsOf: null, dlqAsOf: null, oldestUnpublished: false, dlqUnpublished: false,
+  windows: [], stuck: null, nearDlq: null,
+};
+
+/** The kind of a flow: the server's, else its key's (a server before QV-924 sends none). */
+export const flowKind = (f: Pick<Flow, "key" | "kind">): PlaceKind => f.kind ?? kindOfKey(f.key);
+
+/**
+ * The flow a dead-letter queue belongs under (QV-922 §3.1): the server's dlqOf, else every queue in the same account
+ * and region whose own `dlq` names it. A queue that is its own source, or a source that isn't listed, has none.
+ */
+export function dlqSources(flows: Flow[], f: Flow): Flow[] {
+  if (f.dlqOf) { const s = flows.find((g) => g.key === f.dlqOf && g !== f); if (s) return [s]; }
+  return flows.filter((g) => g !== f && g.dlq?.name === f.name && g.account === f.account && g.region === f.region)
+    .sort((a, b) => a.name.localeCompare(b.name));
+}
 
 /* the order "In ‹queue› now" lists messages in: closest to the dead-letter queue first */
 const closest = (a: InQueueLike["held"][number], b: InQueueLike["held"][number]) =>
@@ -176,18 +217,30 @@ export function overviewData<T = unknown, V extends InQueueLike = InQueueLike>(w
     causes: (extras.causes ?? []).map((c) => c.row), causesCapped: !!extras.causesCapped };
   const services = new Map((extras.services ?? []).map((s) => [s.name, s]));
   const p95 = queueP95(extras.events ?? [], flows, since, now);
+  const labelOf = new Map(flows.map((f) => [f.key, f.queue]));
   for (const f of flows) {
+    const kind = flowKind(f);
     const qd = queueData[f.key];
     let health: Tone | null = null;
-    if (qd) {
+    if (kind !== "queue") {
+      // a topic or stream is judged from its own failures, always from spans: there is no AWS verdict to wait for (QV-922 §5)
+      const v: Verdict | null = kind === "topic" ? (f.topic ? topicHealth(f.topic) : null) : f.stream ? streamHealth(f.stream) : null;
+      health = v?.tone ?? null;
+      data.info[f.queue] = {
+        live: NO_LIVE, health, why: v?.why ?? null, healthBasis: v ? "spans" : null, triggers: null, inQueue: null, heldTotal: 0, moved: 0, dlqReceives: 0, dlqChange: null,
+        figure: v?.figure || null, ...(v?.inferred ? { inferred: true } : {}),
+      };
+    } else if (qd) {
       const view = qd.inQueue;
       const moved = view ? view.notSeenOnDlq.filter((m) => m.timedOutMs >= since).length : 0;
       const mine = (extras.causes ?? []).filter((c) => c.row.queue === f.queue);
       const aws = healthWhy(qd.live, p95.get(f) ?? null);
+      const failing = mine.filter((c) => c.row.count >= FAILING_NOW.messages && now - c.lastMs <= FAILING_NOW.withinMs).sort((a, b) => b.row.count - a.row.count)[0];
       const h = aws ?? (extras.spanHealth ? spanHealth({
         seenOnDlq: view?.seenOnDlq ?? 0, moved, stuck: qd.live.stuck ?? 0,
-        failingNow: mine.some((c) => c.row.count >= FAILING_NOW.messages && now - c.lastMs <= FAILING_NOW.withinMs),
-        retrying: mine.some((c) => c.retrying > 0), active: f.sent > 0 || f.consumers.some((c) => c.n > 0),
+        failingNow: !!failing,
+        retrying: mine.some((c) => c.retrying > 0), active: f.sent > 0 || (f.arrived ?? 0) > 0 || f.consumers.some((c) => c.n > 0),
+        dlq: f.dlq?.name ?? qd.live.dlq, failing: failing && `${failing.row.count.toLocaleString("en-US")} ${failing.row.title}`, retried: mine.reduce((a, c) => a + c.retrying, 0),
       }) : null);
       health = h?.tone ?? null;
       const w = qd.live.windows[0];
@@ -198,22 +251,41 @@ export function overviewData<T = unknown, V extends InQueueLike = InQueueLike>(w
         moved,
         dlqReceives: f.dlq?.received ?? 0,
         dlqChange: w ? dlqChange(w, since) : null,
+        figure: h?.figure || null,
       };
     }
     const fifo = qd?.live.fifo ?? f.queue.endsWith(".fifo");
+    const sources = kind === "queue" ? dlqSources(flows, f) : [];
+    const inN = kind === "topic" ? f.topic?.published ?? f.sent : kind === "stream" ? f.stream?.put ?? f.sent : f.sent + (f.arrived ?? 0);
+    const fns = f.topic?.subscriptions.filter((x) => x.kind === "function") ?? [];
+    const unfinished = kind === "topic" ? fns.reduce((a, x) => a + x.failed + x.probablyDropped, 0) : kind === "stream" && f.stream ? f.stream.willBeRetried + f.stream.blocking : undefined;
     data.queues.push({ name: f.queue, type: fifo ? "FIFO" : "Standard", consumer: f.consumers[0]?.name ?? "", sentPerMin: perMin(f.sent), p95WaitMs: 0,
       stuck: qd?.live.stuck ?? 0, dlq: qd?.live.dlqDepth ?? 0, health: health ?? "good", spark: [],
-      ...(systemOfQueueUrl(f.url ?? f.key) === RABBITMQ ? { system: "rabbitmq" as const } : {}) });
-    for (const p of f.producers) {
+      ...(systemOfQueueUrl(f.url ?? f.key) === RABBITMQ ? { system: "rabbitmq" as const } : {}),
+      kind, inPerMin: perMin(inN), handled: f.deleted,
+      ...(unfinished !== undefined ? { unfinished } : {}),
+      ...(sources.length ? { dlqOf: sources[0].queue, ...(sources.length > 1 ? { dlqAlsoOf: sources.slice(1).map((x) => x.queue) } : {}) } : {}),
+      ...(f.via?.length ? { via: f.via.map((v) => ({ topic: labelOf.get(v.key) ?? v.topic, publishers: v.publishers.map((p) => p.name) })) } : {}),
+      ...(f.topic ? { subscriptions: f.topic.subscriptions.map((x) => x.name) } : {}) });
+    // a topic's publishers and subscriptions are its senders and receivers on the map (QV-922 §11)
+    const senders = kind === "topic" && f.topic ? f.topic.publishers.map((p) => ({ ...p, lambda: false })) : f.producers;
+    for (const p of senders) {
       data.sends.push({ from: p.name, to: f.queue, perMin: perMin(p.n) });
       if (p.lambda) data.producerPlatform[p.name] = "Lambda";
     }
     if (f.avgBytes !== null) data.avgBytes[f.queue] = f.avgBytes;
-    // every consumer, each with its own receives
-    for (const c of f.consumers) {
-      const svc = services.get(c.name);
-      data.consumers.push({ name: c.name, runtime: c.lambda ? "Lambda" : svc?.platform ?? "", queue: f.queue, ...(svc?.runsOn ? { runsOn: svc.runsOn } : {}) });
-      data.receives.push({ from: f.queue, to: c.name, perMin: perMin(c.n) });
+    if (kind === "topic" && f.topic) {
+      for (const x of f.topic.subscriptions) {
+        data.consumers.push({ name: x.name, runtime: x.kind === "function" ? "Lambda" : "", queue: f.queue });
+        data.receives.push({ from: f.queue, to: x.name, perMin: perMin(x.delivered) });
+      }
+    } else {
+      // every consumer, each with its own receives
+      for (const c of f.consumers) {
+        const svc = services.get(c.name);
+        data.consumers.push({ name: c.name, runtime: c.lambda ? "Lambda" : svc?.platform ?? "", queue: f.queue, ...(svc?.runsOn ? { runsOn: svc.runsOn } : {}) });
+        data.receives.push({ from: f.queue, to: c.name, perMin: perMin(c.n) });
+      }
     }
     if (f.dlq) data.dlq[f.queue] = f.dlq;
     data.places[f.queue] = { account: f.account, region: f.region };

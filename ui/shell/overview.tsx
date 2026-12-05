@@ -16,14 +16,15 @@ import {
   readFlowsUrl, selfHostedFlowsData, timeKey, storeIsEmpty, overviewNowPaths, anyAwsRead, type CausePage, type Flow, type FlowsResponse, type FlowsUrl, type QueuesNowResponse,
   type QueueNowAnswer,
 } from "../src/index.ts";
-import { fmtNum, partMessagesOf, phrase, preset, type Ev, type QueueLive, type TimeRange } from "../src/model/index.ts";
+import { attentionOf, attentionText } from "../src/now/places.tsx";
+import { fmtNum, flowKind, partMessagesOf, phrase, preset, type Ev, type QueueLive, type TimeRange } from "../src/model/index.ts";
 import {
   OverviewFlows, PartMessages, Since, TopBar, Tooltip, UiLink, type OverviewCopy, type OverviewFlowsData, type OverviewFlowsHrefs, type PartMessagesAt,
 } from "../src/design/index.ts";
 import { ApiError, CopyLink, getHealth, getJSON } from "./chrome.tsx";
 import { eventsHref, timelineEventsQuery } from "./events.tsx";
 import { qs } from "./lists.tsx";
-import { ShellFrame, ShellSearch } from "./frame.tsx";
+import { ShellFrame, ShellSearch, shellPlaceHref } from "./frame.tsx";
 import { issuesHref } from "./issues.tsx";
 import { RABBITMQ, systemOfQueueUrl } from "../src/systems.ts";
 
@@ -68,8 +69,12 @@ type State =
   | { kind: "unsupported" }
   | { kind: "error"; message: string };
 
-/** Each flow's "In ‹queue› now" and AWS parts over the past `minutes`, by its key, or null when it couldn't be read: the rest of the page still draws. */
-async function nowOf(flows: Flow[], minutes: number): Promise<Record<string, QueueNowAnswer | null>> {
+/**
+ * Each queue's "In ‹queue› now" and AWS parts over the past `minutes`, by its key, or null when it couldn't be read: the
+ * rest of the page still draws. A topic or stream has neither (QV-922 §5), so none is asked for.
+ */
+async function nowOf(all: Flow[], minutes: number): Promise<Record<string, QueueNowAnswer | null>> {
+  const flows = all.filter((f) => flowKind(f) === "queue");
   const got: Record<string, QueueNowAnswer | null> = Object.fromEntries(flows.map((f) => [f.key, null]));
   await Promise.all(overviewNowPaths(flows.map((f) => f.key), minutes).map((p) =>
     getJSON<QueuesNowResponse>(p).then((r) => { for (const [k, v] of Object.entries(r.queues)) if (k in got) got[k] = v; }, () => undefined)));
@@ -246,13 +251,20 @@ export function OverviewPage() {
       const f = byLabel.get(name);
       return `/queue?${queueQuery({ name: f?.name ?? name, at: f ? atOf(f) : null, range: queueRangeOf(u.time, asked) })}`;
     },
+    place: ({ kind, name }) => shellPlaceHref(kind, byLabel.get(name)?.name ?? name),
     issues: (queue) => overviewIssuesHref(u.time, nameOf(queue)),
     cause: (c) => c.href ?? overviewIssuesHref(u.time, null),
     events: (query) => eventsHref(query, u.time),
     deadLettered: ({ queue }) => overviewIssuesHref(u.time, nameOf(queue)),
     message: (id) => `/message?id=${encodeURIComponent(id)}`,
   };
-  const sidebar = flows.map((f) => ({ name: f.queue, health: state.kind === "ok" ? state.got.data.info[f.queue]?.health ?? null : null }));
+  /* each place with its verdict and why (the reason line's text on the dot's hover), each dead-letter queue under its source (QV-922 §4) */
+  const sidebar = flows.map((f) => {
+    const d = state.kind === "ok" ? state.got.data : null;
+    const i = d?.info[f.queue];
+    const a = attentionOf(i && { health: i.health, why: i.why, figure: i.figure, inferred: i.inferred });
+    return { name: f.queue, kind: flowKind(f), health: i?.health ?? null, why: a ? attentionText(a) : i?.why ?? null, dlqOf: d?.queues.find((q) => q.name === f.queue)?.dlqOf ?? null };
+  });
 
   if (state.kind !== "ok" && state.kind !== "empty-store") {
     return (

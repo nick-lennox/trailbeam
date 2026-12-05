@@ -6,7 +6,7 @@
   page's range (`aws`, the server's "page" window): a queue it read has its settings, CloudWatch, Lambda triggers and
   health from SQS and CloudWatch, as in the hosted app; one it didn't has the server's reason.
 */
-import { spanFiguresOf, spanHealth } from "./model.ts";
+import { spanFiguresOf, spanHealth, type PlaceKind, type StreamFigures, type TopicSubscription } from "./model.ts";
 import { liveOf, pageTrigger, queueAwsView, type QueueAws } from "../model/aws.ts";
 import { health as awsHealth } from "../model/queue-live.ts";
 import type { Bucket, QueuePageData, Trigger } from "./types.ts";
@@ -38,6 +38,20 @@ export type Flow = {
   consumers: { name: string; n: number; lambda: boolean }[];
   avgBytes: number | null;
   dlq: { name: string; received: number } | null;
+  /* QV-922 §12.1: what a server from QV-924 on adds. Absent from an older server: then the kind is the key's
+     (kindOfKey), a dead-letter queue is found by its source's `dlq`, and a queue has no arrivals through a topic. */
+  /** queue, topic or stream: from the server, never guessed from a name */
+  kind?: PlaceKind;
+  /** the key of the source queue, when this queue is only seen as its dead-letter queue */
+  dlqOf?: string | null;
+  /** queue: first receives that came through a topic and have no send */
+  arrived?: number;
+  /** queue: per topic its arrivals came through, with that topic's publishers */
+  via?: { topic: string; key: string; n: number; publishers: { name: string; n: number }[] }[];
+  /** kind "topic": its publishes and the subscriptions that reported a delivery */
+  topic?: { published: number; publishers: { name: string; n: number }[]; subscriptions: TopicSubscription[]; failedNow: boolean };
+  /** kind "stream": its puts, attempts and records */
+  stream?: StreamFigures;
 };
 export type FlowsResponse = { from_ms: number; to_ms: number; flows: Flow[] };
 

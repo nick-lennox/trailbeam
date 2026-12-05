@@ -8946,7 +8946,10 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 4
     },
     {
      "name": "payments",
@@ -8957,7 +8960,10 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 1
     },
     {
      "name": "billing",
@@ -8968,7 +8974,10 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 0
     },
     {
      "name": "orders.fifo",
@@ -8979,7 +8988,10 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 2
     },
     {
      "name": "payments-dlq",
@@ -8990,7 +9002,11 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 0,
+     "dlqOf": "payments"
     }
    ],
    "sends": [

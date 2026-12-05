@@ -20,6 +20,7 @@ import { SPAN_HEALTH_NOTE, fmtMs as fmtDuration } from "../queue/model.ts";
 import type { Trigger } from "../queue/types.ts";
 import { QueueNowLive } from "./QueueNowLive.tsx";
 import { NothingReporting } from "./Watching.tsx";
+import { KindIcon, KindTag, attentionOf, attentionText, orderPlaces, placesHeading, type Attention, type PlaceKind } from "./places.tsx";
 
 /* The Overview, one flow at a time. A flow is a queue with the services that send to it
    and the consumer that receives from it. The list on the left is every flow, worst
@@ -97,6 +98,8 @@ export type OverviewFlowsHrefs = {
   range: (id: OverviewRangeId) => string;
   /** a queue's own page at the Overview's range */
   queue: (o: { name: string; range: OverviewRangeId; real: boolean }) => string;
+  /** a topic's or stream's own page at the Overview's range (QV-922 §6); without it, queue() is used for every kind */
+  place?: (o: { kind: PlaceKind; name: string; range: OverviewRangeId; real: boolean }) => string;
   /** the Issues page for one queue */
   issues: (queue: string) => string;
   /** a cause's own page */
@@ -108,17 +111,16 @@ export type OverviewFlowsHrefs = {
   /** a message's own page */
   message: (id: string) => string;
 };
+/* the list's columns: name, In/min, Unfinished, the chevron; at phone width In/min joins the path line (QV-922 §3.2) */
+const ROW_COLS = "grid-cols-[minmax(0,1fr)_4.75rem_1rem] sm:grid-cols-[minmax(0,1fr)_3.5rem_4.75rem_1rem]";
 const NO_SAMPLE: OverviewSample = { queues: [], causes: [], sends: [], receives: [], consumers: [], producerPlatform: {}, settings: {}, stats: {}, consumerStats: {}, avgBytes: {}, rangeScale: {} };
 
-/** The list's heading, in counts that agree with their nouns: "The queue is healthy", not "All 1 queues are healthy". */
-export function healthHeading(queues: number, judged: number, troubled: number): string {
-  const unjudged = queues - judged;
-  if (troubled) {
-    const head = queues === 1 ? "The queue needs attention" : `${fmtNum(troubled)} of ${fmtNum(queues)} queues ${troubled === 1 ? "needs" : "need"} attention`;
-    return unjudged ? `${head}; ${fmtNum(unjudged)} ${unjudged === 1 ? "has" : "have"} no health data` : head;
-  }
-  if (judged === queues) return queues === 1 ? "The queue is healthy" : queues === 2 ? "Both queues are healthy" : `All ${fmtNum(queues)} queues are healthy`;
-  return judged === 1 ? `1 of ${fmtNum(queues)} queues has health data, and it is healthy` : `${fmtNum(judged)} of ${fmtNum(queues)} queues have health data, and they are healthy`;
+/**
+ * The list's heading, in counts that agree with their nouns: "The queue is healthy", not "All 1 queues are healthy".
+ * With topics or streams listed (`kinds`), the noun goes and the flagged rows are split by kind (QV-922 §3.1).
+ */
+export function healthHeading(queues: number, judged: number, troubled: number, kinds?: Parameters<typeof placesHeading>[3]): string {
+  return placesHeading(queues, judged, troubled, kinds);
 }
 
 /**
@@ -268,17 +270,49 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
   /* what did not finish on each flow, by outcome */
   const failed = (name: string) => causes.filter((c) => c.queue === name).map((c) => ({ ...c, n: count(c.count) })).filter((c) => c.n > 0).sort((a, b) => ORDER.indexOf(a.outcome) - ORDER.indexOf(b.outcome) || b.n - a.n);
   /* a flow's not finished is the sum of its causes, so the row and its causes can't disagree */
-  const flows = queues
-    .map((q) => ({ q, bad: failed(q.name), n: failed(q.name).reduce((a, c) => a + c.n, 0) }))
-    .sort((a, b) => b.n - a.n || b.q.sentPerMin - a.q.sentPerMin);
   const healthOf = (name: string) => (data ? data.info[name]?.health ?? null : queues.find((x) => x.name === name)?.health ?? null);
-  const judged = queues.filter((q) => healthOf(q.name) !== null);
+  /* why a row needs attention (QV-922 §3.3): on recorded data the verdict and the figure behind it; on the sample, its verdict and worst cause */
+  const attOf = (q: Queue, bad: ReturnType<typeof failed>): Attention | null => {
+    if (data) { const i = data.info[q.name]; return i ? attentionOf({ health: i.health, why: i.why, figure: i.figure, inferred: i.inferred }) : null; }
+    const worst = bad[0];
+    return attentionOf({ health: q.health, why: worst ? OUTCOME_LABEL[worst.outcome] : null, figure: worst ? `${fmtNum(worst.n)} ${worst.title}` : null });
+  };
+  const flows = queues.map((q) => {
+    const bad = failed(q.name);
+    /* a queue's not finished is the sum of its causes, so the row and its causes can't disagree; a topic's or stream's is its own (QV-922 §3.1) */
+    const n = q.unfinished ?? bad.reduce((a, c) => a + c.n, 0);
+    return { q, bad, n, name: q.name, kind: (q.kind ?? "queue") as PlaceKind, inPerMin: q.inPerMin ?? q.sentPerMin, dlqOf: q.dlqOf, attention: attOf(q, bad) };
+  });
+  /* worst first, each dead-letter queue under its source; the heading counts the rows that stand on their own, each of which says why when flagged */
+  const ordered = orderPlaces(flows);
+  const top = ordered.map((o) => o.row);
+  const judged = top.filter((f) => healthOf(f.name) !== null);
   const fromSpans = data ? queues.some((q) => data.info[q.name]?.healthBasis === "spans") : false;
-  const troubled = queues.filter((q) => { const h = healthOf(q.name); return h !== null && h !== "good"; });
+  const troubled = top.filter((f) => f.attention);
+  const byKind = (xs: typeof top) => Object.fromEntries((["queue", "topic", "stream"] as const).map((k) => [k, xs.filter((f) => f.kind === k).length]));
+  const kinds = { all: byKind(top), troubled: byKind(troubled) };
+  const mixed = top.some((f) => f.kind !== "queue");
 
-  const [name, setName] = useState(flows.find((f) => f.q.name === initialFlow)?.q.name ?? flows[0]?.q.name ?? "");
+  const [name, setName] = useState(flows.find((f) => f.q.name === initialFlow)?.q.name ?? top[0]?.q.name ?? "");
   const [part, setPart] = useState<Part>({ kind: "queue" });
   const pick = (n: string) => { setName(n); setPart({ kind: "queue" }); onFlow?.(n); };
+  /* who sends to a row and who takes from it, by kind (QV-922 §3.1) */
+  const pathLine = (f: Queue): string => {
+    const senders = sends.filter((e) => e.to === f.name).map((e) => e.from);
+    const takers = consumers.filter((c) => c.queue === f.name).map((c) => c.name);
+    if (f.kind === "topic") {
+      const subs = f.subscriptions ?? takers;
+      return `${senders.join(", ") || "No publisher reported"} to ${subs.length === 1 ? subs[0] : subs.length ? `${fmtNum(subs.length)} subscriptions` : "no subscription reported"}`;
+    }
+    if (f.kind === "stream") return `${senders.join(", ") || "No putter reported"} to ${takers.join(", ") || "no function reported"}`;
+    const consumer = takers[0] ?? "no consumer reported";
+    if (f.via?.length) {
+      const pubs = [...new Set(f.via.flatMap((v) => v.publishers))];
+      const from = [...senders, ...pubs].filter((x, i, xs) => xs.indexOf(x) === i);
+      return `${from.join(", ") || "No publisher reported"} through ${f.via.map((v) => v.topic).join(", ")} to ${consumer}`;
+    }
+    return [senders.join(", ") || "No producer reported", consumer].join(" to ");
+  };
   const seg = (active: boolean) => `rounded-md px-3 py-1 ${active ? "bg-sunken font-medium text-ink" : "text-ink-2 hover:text-ink"}`;
 
   /* a workspace nothing has reported to: one message, with its two ways forward. No empty flows
@@ -296,12 +330,20 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
     );
   }
 
-  const flow = flows.find((f) => f.q.name === name) ?? flows[0];
+  const flow = flows.find((f) => f.q.name === name) ?? top[0];
   const q: Queue = flow.q;
   const seenDlq = data?.dlq[q.name];
   const place = data?.places?.[q.name];
-  // the queue's own page, at the Overview's range
-  const queuePage = hrefs.queue({ name: q.name, range: rangeId, real });
+  const kind: PlaceKind = q.kind ?? "queue";
+  const isQueue = kind === "queue";
+  // the place's own page, at the Overview's range: a topic's and a stream's at their own route (QV-922 §6)
+  const queuePage = !isQueue && hrefs.place ? hrefs.place({ kind, name: q.name, range: rangeId, real }) : hrefs.queue({ name: q.name, range: rangeId, real });
+  /* each kind's words for the card and the map (QV-922 §2) */
+  const words = kind === "topic"
+    ? { in: "Published", out: "Delivered", producer: "Publisher", consumer: "Subscription", page: "Topic page", none: "No data. No service reported a publish to this topic.", what: "Who publishes to it, and each subscription that reported a delivery. Select a part to see more." }
+    : kind === "stream"
+    ? { in: "Put", out: "Attempts", producer: "Putter", consumer: "Function", page: "Stream page", none: "No data. No service reported a put to this stream.", what: "What puts records on it, and each function that reads them. Select a part to see more." }
+    : { in: q.via?.length ? (q.sentPerMin ? "In" : "Arrived") : "Sent", out: "Received", producer: "Producer", consumer: "Consumer", page: "Queue page", none: "No data. No service reported a send to this queue.", what: "What sends to it, what receives from it, and where messages go when they fail. Select a part to see more." };
   const info = data?.info[q.name];
   const lv = info?.live;
   const aws = lv?.status === "ok";
@@ -390,30 +432,73 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
       <div className="grid items-start gap-5 px-6 pt-5 pb-10 min-[1480px]:grid-cols-[22.5rem_minmax(0,1fr)]">
         {/* ── every flow, worst first ── */}
         <div className="grid gap-4">
-          <section className={`${panel} overflow-hidden`} aria-label="Queues">
+          <section className={`${panel} overflow-hidden`} aria-label={mixed ? "Queues, topics and streams" : "Queues"}>
             <div className="flex items-center gap-2.5 px-4 pt-3.5 pb-3">
               {real && !judged.length && <span aria-hidden data-mark="neutral" className="size-2 shrink-0 rounded-[2px] bg-ink-3" />}
               {(!real || judged.length > 0) && <Verdict size={17} className={`shrink-0 ${troubled.length ? "text-critical" : "text-good"}`} aria-hidden />}
-              <h2 className="text-sm font-medium text-ink">{real && !judged.length ? copy.noHealth(queues.length) : healthHeading(queues.length, judged.length, troubled.length)}{fromSpans && copy.spansOnly}</h2>
+              <h2 data-attention={troubled.length} className="text-sm font-medium text-ink">{real && !judged.length ? copy.noHealth(top.length) : healthHeading(top.length, judged.length, troubled.length, kinds)}{fromSpans && copy.spansOnly}</h2>
             </div>
-            <div className="grid grid-cols-[minmax(0,1fr)_3.5rem_4.75rem_1rem] gap-x-3 border-y border-line bg-sunken/50 px-4 py-1.5 text-xs font-medium text-ink-3">
-              <span>Queue</span><span className="text-right">Sent/min</span><span className="text-right">Not finished</span><span />
+            <div className={`grid ${ROW_COLS} gap-x-3 border-y border-line bg-sunken/50 px-4 py-1.5 text-xs font-medium text-ink-3`}>
+              <span>{mixed ? "Name" : "Queue"}</span>
+              <Tooltip content="Sent to a queue, published to a topic or put to a stream, per minute." className="hidden text-right sm:block">In/min</Tooltip>
+              <span className="text-right">Unfinished</span><span />
             </div>
             <ul className="divide-y divide-line">
-              {flows.map(({ q: f, n }) => {
+              {ordered.map(({ row: f, dlqs }) => {
                 const on = f.name === q.name;
-                const worst = failed(f.name)[0]?.outcome;
+                const worst = f.bad[0]?.outcome;
+                const a = f.attention;
                 return (
-                  <li key={f.name}>
-                    <button type="button" aria-pressed={on} onClick={() => pick(f.name)} className={`grid w-full grid-cols-[minmax(0,1fr)_3.5rem_4.75rem_1rem] items-center gap-x-3 px-4 py-3 text-left ${on ? "bg-sunken" : "hover:bg-sunken/60"}`}>
+                  <li key={f.name} data-place={f.kind}>
+                    <button type="button" aria-pressed={on} onClick={() => pick(f.name)} className={`grid w-full ${ROW_COLS} items-start gap-x-3 px-4 py-3 text-left ${on ? "bg-sunken" : "hover:bg-sunken/60"}`}>
                       <span className="min-w-0">
-                        <span className="block truncate text-sm font-medium text-ink">{f.name}</span>
-                        <span className="mt-0.5 block truncate text-xs text-ink-3">{[sends.filter((e) => e.to === f.name).map((e) => e.from).join(", ") || "No producer reported", consumers.find((c) => c.queue === f.name)?.name ?? "no consumer reported"].join(" to ")}</span>
+                        <span className="flex min-w-0 items-baseline gap-1.5">
+                          {mixed && <KindIcon kind={f.kind} className="relative top-0.5" />}
+                          <span className="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere]">{f.name}</span>
+                          {f.kind !== "queue" && <KindTag>{f.kind}</KindTag>}
+                        </span>
+                        <span className={`mt-0.5 block text-xs text-ink-3 line-clamp-2 [overflow-wrap:anywhere] ${mixed ? "sm:pl-5" : ""}`}>
+                          {pathLine(f.q)}<span className="sm:hidden">, <span className="font-mono tabular-nums">{fmtRate(rate(f.inPerMin))}</span>/min</span>
+                        </span>
+                        {a && (
+                          <span data-reason="" className={`mt-1 flex items-baseline gap-1.5 text-xs text-ink-2 ${mixed ? "sm:pl-5" : ""}`}>
+                            <span aria-hidden className={`relative top-px size-2 shrink-0 rounded-full ${a.tone === "critical" ? "bg-critical" : "bg-warning"}`} />
+                            <span className="min-w-0 [overflow-wrap:anywhere]">
+                              <span className="font-medium text-ink">{a.why}</span>{a.figure && <>: {a.figure}</>}
+                              {a.inferred && <> <Tooltip content="Worked out from what the spans don't show, not recorded" className="inline-flex align-middle"><KindTag dashed>inferred</KindTag></Tooltip></>}
+                            </span>
+                          </span>
+                        )}
                       </span>
-                      <span className="text-right font-mono text-[13px] text-ink tabular-nums">{fmtRate(rate(f.sentPerMin))}</span>
-                      <Tooltip content={n ? `Worst outcome: ${OUTCOME_LABEL[worst!]}` : undefined} className={`text-right font-mono text-[13px] tabular-nums ${n ? OUTCOME_TEXT[worst!] : "text-ink-3"}`}>{fmtNum(n)}</Tooltip>
-                      <ChevronRight size={15} className={on ? "text-ink" : "text-ink-3"} aria-hidden />
+                      <span className="hidden text-right font-mono text-[13px] text-ink tabular-nums sm:block">{fmtRate(rate(f.inPerMin))}</span>
+                      <Tooltip content={f.n ? (worst ? `Worst outcome: ${OUTCOME_LABEL[worst]}` : a ? attentionText(a) : undefined) : undefined} className={`text-right font-mono text-[13px] tabular-nums ${f.n ? (worst ? OUTCOME_TEXT[worst] : a?.tone === "critical" ? "text-critical-text" : "text-serious-text") : "text-ink-3"}`}>{fmtNum(f.n)}</Tooltip>
+                      <ChevronRight size={15} className={`mt-0.5 ${on ? "text-ink" : "text-ink-3"}`} aria-hidden />
                     </button>
+                    {dlqs.length > 0 && (
+                      <ul>
+                        {dlqs.map((d) => {
+                          const src = data?.info[f.name];
+                          const movedIn = src ? src.dlqReceives + src.moved : f.bad.filter((c) => c.outcome === "dead_lettered").reduce((n, c) => n + c.n, 0);
+                          const handled = d.q.handled;
+                          return (
+                            <li key={d.name} data-dlq-of={f.name}>
+                              <button type="button" aria-pressed={d.name === q.name} onClick={() => pick(d.name)} aria-label={`${d.name}, the dead-letter queue of ${f.name}`}
+                                className={`grid min-h-11 w-full ${ROW_COLS} items-center gap-x-3 py-2 pr-4 pl-10 text-left ${d.name === q.name ? "bg-sunken" : "hover:bg-sunken/60"}`}>
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                                  <Tooltip content={`Dead-letter queue of ${f.name}`} className="truncate text-[13px] text-ink">{d.name}</Tooltip>
+                                  <KindTag>DLQ</KindTag>
+                                  <span className="text-ink-3">{fmtNum(movedIn)} moved in{handled !== undefined && <>, {fmtNum(handled)} handled</>}</span>
+                                  {d.q.dlqAlsoOf?.length ? <span className="text-ink-3">Also the DLQ of {d.q.dlqAlsoOf.join(", ")}.</span> : null}
+                                </span>
+                                <span className="hidden sm:block" />
+                                <span className={`text-right font-mono text-[13px] tabular-nums ${d.n ? "text-critical-text" : "text-ink-3"}`}>{fmtNum(d.n)}</span>
+                                <ChevronRight size={15} className={d.name === q.name ? "text-ink" : "text-ink-3"} aria-hidden />
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    )}
                   </li>
                 );
               })}
@@ -456,20 +541,22 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
         {/* ── the selected flow ── */}
         <div className="grid min-w-0 gap-4">
           <section
-            aria-label={`Queue ${q.name}`}
+            aria-label={`${isQueue ? "Queue" : kind === "topic" ? "Topic" : "Stream"} ${q.name}`}
             className="overflow-x-auto rounded-card border border-line bg-canvas/60"
             style={{ backgroundImage: "radial-gradient(color-mix(in srgb, var(--color-ink-3) 26%, transparent) 1px, transparent 1px)", backgroundSize: "16px 16px", backgroundPosition: "8px 8px" }}
           >
             <div className="min-w-[904px] px-6 pt-5">
               <h2 className="text-[15px] font-medium text-ink">Messages through {q.name}</h2>
-              <p className="mt-0.5 text-sm text-ink-2">What sends to it, what receives from it, and where messages go when they fail. Select a part to see more.</p>
+              <p className="mt-0.5 text-sm text-ink-2">{words.what}</p>
             </div>
             <div className="grid min-w-[904px] grid-cols-[minmax(160px,210px)_minmax(118px,1fr)_minmax(340px,440px)_minmax(118px,1fr)_minmax(160px,220px)] px-6 pt-2 pb-6">
               <div className="relative self-center" style={{ height: H }}>
-                {ins.length === 0 && <p className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-sm leading-relaxed text-ink-3">No data. No service reported a send to this queue.</p>}
+                {ins.length === 0 && (q.via?.length
+                  ? <p className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-sm leading-relaxed text-ink-2">Arrives through {q.via.map((v, i) => <span key={v.topic}>{i > 0 && ", "}<button type="button" onClick={() => pick(v.topic)} className="font-medium text-brand hover:underline">{v.topic}</button></span>)}{q.via.some((v) => v.publishers.length) && <>, published by {[...new Set(q.via.flatMap((v) => v.publishers))].join(", ")}</>}.</p>
+                  : <p className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-sm leading-relaxed text-ink-3">{words.none}</p>)}
                 {ins.map((e, i) => (
                   <button key={e.from} {...node({ kind: "producer", name: e.from })} style={{ top: y(i, ins.length) }}>
-                    {face(producerPlatform[e.from] ?? (real ? "" : "EKS"), "Producer", e.from, SEND)}
+                    {face(producerPlatform[e.from] ?? (real ? "" : "EKS"), words.producer, e.from, SEND)}
                   </button>
                 ))}
               </div>
@@ -483,9 +570,10 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                   className={`w-full cursor-pointer rounded-card border bg-surface shadow-raised transition-[border-color,box-shadow] duration-150 ${part.kind === "queue" ? "border-accent shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]" : "border-line-strong hover:border-ink-3"}`}
                 >
                   <div className="flex items-center gap-2.5 px-4 pt-3.5">
-                    {!rabbit && <PlatformIcon platform="SQS" size={18} />}
+                    {!isQueue ? <KindIcon kind={kind} size={18} /> : !rabbit && <PlatformIcon platform="SQS" size={18} />}
                     <h3 className="min-w-0 truncate text-[15px] font-medium text-ink"><Tooltip content={q.name}><UiLink href={queuePage} onClick={(e) => e.stopPropagation()} className="hover:underline">{q.name}</UiLink></Tooltip></h3>
                     {rabbit && <SystemBadge system="rabbitmq" />}
+                    {!isQueue && <KindTag>{kind}</KindTag>}
                     <span className="ml-auto shrink-0">{real ? (info?.health ? (info.healthBasis === "spans"
                       ? <span className="inline-flex items-center gap-1.5"><HealthPill health={info.health} label={info.why ?? undefined} /><Tooltip content={SPAN_HEALTH_NOTE} className="rounded border border-line px-1 text-micro text-ink-3">spans</Tooltip></span>
                       : <HealthPill health={info.health} label={info.why ?? undefined} />) : <span className="text-xs text-ink-3">No health data</span>) : <HealthPill health={q.health} />}</span>
@@ -494,21 +582,25 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                   {place && (place.account || place.region) && <p className="mt-0.5 truncate pr-4 pl-[44px] font-mono text-micro text-ink-3"><Tooltip content="Account and region, from the queue URL">{[place.account, place.region].filter(Boolean).join(" / ")}</Tooltip></p>}
                   <div className="mt-3.5 grid grid-cols-3 gap-x-4 px-4">
                     <div>
-                      <p className="text-xs text-ink-3"><Key color={SEND} />Sent</p>
-                      <p className="mt-0.5 font-mono text-[17px] font-medium text-ink tabular-nums">{fmtRate(rate(q.sentPerMin))}<span className="text-xs font-normal text-ink-3">/min</span></p>
+                      <p className="text-xs text-ink-3"><Key color={SEND} />{words.in}</p>
+                      <p className="mt-0.5 font-mono text-[17px] font-medium text-ink tabular-nums">{fmtRate(rate(q.inPerMin ?? q.sentPerMin))}<span className="text-xs font-normal text-ink-3">/min</span></p>
                     </div>
                     <div>
-                      <p className="text-xs text-ink-3"><Key color={RECEIVE} />Received</p>
+                      <p className="text-xs text-ink-3"><Key color={RECEIVE} />{words.out}</p>
                       <p className="mt-0.5 font-mono text-[17px] font-medium text-ink tabular-nums">{fmtRate(rate(receivedPerMin))}<span className="text-xs font-normal text-ink-3">/min</span></p>
                     </div>
                     <div>
-                      <p className="text-xs text-ink-3">Not finished</p>
-                      <p className={`mt-0.5 font-mono text-[17px] font-medium tabular-nums ${flow.n ? OUTCOME_TEXT[flow.bad[0].outcome] : "text-ink"}`}>{real
-                        ? <Tooltip content={`Messages from your services first seen over 5 minutes ago with no final ${rabbit ? "ack" : "delete"}, including those moved to the dead-letter queue: the sum of the causes listed for this queue`} className="cursor-default">{fmtNum(flow.n)}</Tooltip>
+                      <p className="text-xs text-ink-3">{isQueue ? "Not finished" : "Unfinished"}</p>
+                      <p className={`mt-0.5 font-mono text-[17px] font-medium tabular-nums ${flow.n ? (flow.bad[0] ? OUTCOME_TEXT[flow.bad[0].outcome] : "text-critical-text") : "text-ink"}`}>{real
+                        ? <Tooltip content={kind === "topic" ? "Deliveries to functions that failed or were probably dropped. Deliveries to queues are counted on each queue." : kind === "stream" ? "Records that will be retried, and records that block their shard." : `Messages from your services first seen over 5 minutes ago with no final ${rabbit ? "ack" : "delete"}, including those moved to the dead-letter queue: the sum of the causes listed for this queue`} className="cursor-default">{fmtNum(flow.n)}</Tooltip>
                         : fmtNum(flow.n)}</p>
                     </div>
                   </div>
-                  {st ? (
+                  {!isQueue ? (
+                    <p className="mt-4 border-t border-line px-4 py-3.5 text-xs leading-relaxed text-ink-3">{kind === "topic"
+                      ? "Trailbeam makes no AWS calls, so it can't see this topic's subscriptions or what SNS refused. Its figures here are from your services' spans."
+                      : "Trailbeam makes no AWS calls, so it can't see this stream's shards or how far behind each consumer is. Its figures here are from your services' spans."}</p>
+                  ) : st ? (
                   <dl className="mt-4 grid grid-cols-2 gap-x-5 gap-y-2 whitespace-nowrap border-t border-line px-4 py-3.5 text-xs">
                     {([["Visible", st.visible === null ? <NoData /> : fmtNum(st.visible)], ["In flight", st.notVisible === null ? <NoData /> : fmtNum(st.notVisible)],
                       ["Oldest message", st.oldestS === null ? (aws && lv!.oldestUnpublished ? <NotPublished what="this queue's ApproximateAgeOfOldestMessage" /> : <NoData />) : <>{st.oldestS < 60 ? `${st.oldestS} s` : fmtDuration(st.oldestS * 1000)}{aws && <AsOf ms={lv!.oldestAsOf} />}</>],
@@ -531,9 +623,9 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                       )}
                     </div>
                   )}
-                  {real && slots.queueFacts?.(q.name)}
+                  {real && isQueue && slots.queueFacts?.(q.name)}
                   <div className="border-t border-line px-4 py-2.5 text-right">
-                    <UiLink href={queuePage} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline">Queue page</UiLink>
+                    <UiLink href={queuePage} onClick={(e) => e.stopPropagation()} className="inline-flex items-center gap-1 text-xs font-medium text-brand hover:underline">{words.page}</UiLink>
                   </div>
                 </div>
               </div>
@@ -543,7 +635,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                 {rights.map((k, i) =>
                   k.kind === "consumer" ? (
                     <button key={`c:${k.name}`} {...node(k)} style={{ top: y(i, rights.length) }}>
-                      {face(conList.find((c) => c.name === k.name)?.runtime ?? "", "Consumer", k.name, HANDLE)}
+                      {face(conList.find((c) => c.name === k.name)?.runtime ?? "", words.consumer, k.name, HANDLE)}
                     </button>
                   ) : (
                     <button key="dlq" {...node({ kind: "dlq" }, dlqBad ? "bad" : "ok")} style={{ top: y(i, rights.length) }}>
@@ -690,7 +782,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
         </div>
 
         {/* ── what is in the queue now: opens under the flow, across the page like the event explorer, when the queue itself is the selected part ── */}
-        {part.kind === "queue" && (real ? (
+        {part.kind === "queue" && isQueue && (real ? (
           <div className="min-w-0 min-[1480px]:col-span-2">
             <QueueNowLive key={q.name} queue={q.name} view={info?.inQueue ?? null} live={lv ?? null} heldTotal={info?.heldTotal ?? 0} consumer={conList.length === 1 ? found[0]?.name ?? "" : ""} fifo={q.type === "FIFO"} triggers={info?.triggers ?? null} seenDlq={seenDlq?.name ?? null} hrefs={hrefs} system={rabbit ? "rabbitmq" : undefined} />
           </div>

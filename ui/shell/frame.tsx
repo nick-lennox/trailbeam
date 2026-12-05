@@ -11,7 +11,8 @@
 */
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Bell, CircleAlert, Copy, KeyRound, LayoutDashboard, ListFilter, LogOut, Search, Server, Settings, Users, UserCog, Workflow } from "lucide-react";
-import { AppThemeProvider, MessageSearch, Sidebar, Tooltip, UiLink, tenantText, type SidebarItem, type SidebarQueue } from "../src/design/index.ts";
+import { AppThemeProvider, MessageSearch, Sidebar, Tooltip, UiLink, tenantText, type SidebarItem, type SidebarPlace } from "../src/design/index.ts";
+import type { PlaceKind } from "../src/index.ts";
 import { traceIdOf } from "../src/index.ts";
 import { messageHref, suggestTenants, tenantHref, useMe, useTenantSeen, type Me } from "./chrome.tsx";
 
@@ -46,6 +47,11 @@ export function shellItems(me: Me | null, path: string, dashboards = false, aler
 export const featureOn = (me: Me | null, name: keyof NonNullable<Me["features"]>) => me?.features?.[name] ?? false;
 
 export const shellQueueHref = (name: string) => `/queue?name=${encodeURIComponent(name)}`;
+/**
+ * A queue's, topic's or stream's page on this server (QV-922 §6). Until the topic and stream pages land (QV-925 part 2),
+ * a topic or stream opens the Overview with it selected, so no link leads to a queue page in SQS words.
+ */
+export const shellPlaceHref = (kind: PlaceKind, name: string) => (kind === "queue" ? shellQueueHref(name) : `/overview?${new URLSearchParams({ flow: name })}`);
 
 /** Who is signed in, and Sign out: nothing on a server without a token or accounts (chrome.tsx Account). */
 const signedIn = (me: Me | null): me is Me => !!me && (me.via === "session" || me.via === "shared_cookie" || me.via === "proxy");
@@ -79,15 +85,15 @@ export function ShellAccount({ me }: { me: Me | null }) {
   );
 }
 
-export function ShellFrame({ path, queues, children }: { path: string; queues?: { name: string; health?: string | null }[]; children: ReactNode }) {
+export function ShellFrame({ path, queues, children }: { path: string; queues?: { name: string; health?: string | null; why?: string | null; kind?: PlaceKind; dlqOf?: string | null }[]; children: ReactNode }) {
   const me = useMe();
   // on the Dashboards or Alerts page itself the item shows at once
   const dashboards = featureOn(me, "dashboards") || path === "/dashboards";
   const alerts = featureOn(me, "alerts") || path === "/alerts";
-  const list: SidebarQueue[] | undefined = queues?.map((q) => ({ ...q, href: shellQueueHref(q.name) }));
+  const list: SidebarPlace[] | undefined = queues?.map((q) => ({ ...q, href: shellPlaceHref(q.kind ?? "queue", q.name) }));
   return (
     <AppThemeProvider className="flex min-h-screen bg-canvas font-sans text-ink">
-      <Sidebar home="/overview" groups={shellItems(me, path, dashboards, alerts)} queues={list} account={signedIn(me) ? <ShellAccount me={me} /> : undefined} />
+      <Sidebar home="/overview" groups={shellItems(me, path, dashboards, alerts)} places={list} account={signedIn(me) ? <ShellAccount me={me} /> : undefined} />
       <main className="flex min-h-screen min-w-0 flex-1 flex-col">{children}</main>
     </AppThemeProvider>
   );
