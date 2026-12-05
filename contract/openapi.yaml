@@ -4812,14 +4812,14 @@ components:
         key: {type: string, description: 'v1|source queue key|consumer|signature.'}
         kind:
           type: string
-          description: What went wrong. `filter`, `fn_timeout` and `fn_oom` come from the AWS account's records and appear only in the hosted app; `fifo_blocked` needs FIFO message groups, which the server doesn't store.
-          enum: [filter, fn_timeout, fn_oom, exc, invalid_batch_response, reported_failure, no_outcome, delete_failed, not_deleted, in_flight, fifo_blocked, never_received]
+          description: What went wrong. `filter`, `fn_timeout` and `fn_oom` come from the AWS account's records and appear only in the hosted app; `fifo_blocked` needs FIFO message groups, which the server doesn't store. A Kinesis record (QV-919) is `shard_blocked` when it keeps failing at its shard's checkpoint (state `blocking_shard`), `behind_failure` when it was handled but an earlier record of its batch failed, `never_received` when it was put and never delivered, and otherwise its latest attempt's failure. An SNS delivery straight to Lambda is its failure's kind; its `label` says it is an SNS delivery and whether Lambda may retry it or it was probably dropped.
+          enum: [filter, fn_timeout, fn_oom, exc, invalid_batch_response, reported_failure, no_outcome, delete_failed, not_deleted, in_flight, fifo_blocked, never_received, shard_blocked, behind_failure]
         signature: {type: string, description: The kind plus what tells two of a kind apart (exception class and error-text fingerprint, error code).}
         label: {type: string, description: The cause in words. Inferred ones say so.}
         basis: {type: string, enum: [spans, function logs, CloudTrail, inferred]}
         inferred: {type: boolean}
-        why: {type: [string, 'null'], description: Why an inferred cause is thought so.}
-        queue: {type: string, description: The source queue.}
+        why: {type: [string, 'null'], description: 'Why an inferred cause is thought so. For an SNS topic''s deliveries to Lambda or a Kinesis stream''s records, what Lambda does next.'}
+        queue: {type: string, description: 'The source queue: for an SNS delivery straight to Lambda its topic, for a Kinesis record its stream.'}
         queueKey: {type: string, description: 'The source queue''s account/region/name, from its URL, else its URL or name.'}
         consumer: {type: string, description: The consumer's service name; empty when there is none.}
         outcome: {type: string, enum: [dead_lettered, stuck, filtered], description: The worst outcome among the group's messages.}

@@ -409,6 +409,19 @@ def _to_35(conn: sqlite3.Connection) -> None:
         summary_table.refresh(conn, again)
 
 
+def _to_36(conn: sqlite3.Connection) -> None:
+    """SNS deliveries straight to Lambda and Kinesis records (keys ``~aws.sns~...`` and ``~aws.kinesis~...``, by the
+    messages primary key) are open on the Stuck list until processed, as summary.summarize now works it out (QV-919):
+    ``stuck_open`` is ``NOT lambda_ok``. No other column changes, so no span is read."""
+    from . import systems  # noqa: PLC0415
+
+    for system in (systems.SNS, systems.KINESIS):
+        lo = systems.message_key(system, "x")[:-1]
+        hi = lo[:-1] + chr(ord(lo[-1]) + 1)
+        conn.execute("UPDATE messages SET stuck_open = CASE WHEN lambda_ok THEN 0 ELSE 1 END "
+                     "WHERE mid >= ? AND mid < ?", (lo, hi))
+
+
 MIGRATIONS = (
     Migration(2, "spans.start_ns", ("ALTER TABLE spans ADD COLUMN start_ns INTEGER",)),
     Migration(3, "spans call order", ("ALTER TABLE spans ADD COLUMN order_scope TEXT",
@@ -459,6 +472,7 @@ MIGRATIONS = (
     Migration(33, "redrive log", tuple(statements(redrive_log.SQLITE_CREATE))),
     Migration(34, "triage of causes and their threads", tuple(statements(triage_store.SQLITE_CREATE))),
     Migration(35, "SNS to Lambda: first seen is the publish (QV-894)", (), run=_to_35),
+    Migration(36, "SNS to Lambda and Kinesis: stuck until processed (QV-919)", (), run=_to_36),
 )
 LATEST = MIGRATIONS[-1].version
 VERSION_TABLE_FROM = 6  # the first version with the schema_version table

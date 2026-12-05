@@ -43,9 +43,9 @@ def tl(mid: str, events: list, queue="orders", sent=True, **extra) -> dict:
             "first_seen": iso(T0), "events": head + events, **extra}
 
 
-def exc(d: int, ms: int, typ: str, text=None) -> dict:
+def exc(d: int, ms: int, typ: str, text=None, **extra) -> dict:
     return {"type": "lambda_outcome", "delivery": d, "outcome": "failed_exception", "error_type": typ,
-            **({"error_message": text} if text else {}), **end(ms)}
+            **({"error_message": text} if text else {}), **end(ms), **extra}
 
 
 def case(name: str, t: dict, queue_url=URL + "orders", tenant=None, group=None, visibility_s=None) -> dict:
@@ -54,6 +54,9 @@ def case(name: str, t: dict, queue_url=URL + "orders", tenant=None, group=None, 
 
 
 S = 1000
+SNS = "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:"  # one subscription's deliveries (sns.delivery_key)
+KIN = "~aws.kinesis~orders-stream:shardId-000000000000:"  # a stream record's key, but its sequence number
+KIN_URL = "kinesis://stream/orders-stream"  # the place a stream's rows have (kinesis.place)
 CASES = [
     case("rule 1: an event filter's drop (CloudTrail) is filtered, whatever else happened",
          tl("m-filter", [recv(1, T0 + S), {"type": "aws_step", "aws_kind": "filter_drop", "function_name": "thumbs",
@@ -116,6 +119,32 @@ CASES = [
          queue_url=URL + "orders"),
     case("an error text of \"*\" is written <*>, so it is not the class's merged group",
          tl("m-exc-star", [recv(1, T0 + 3 * S), exc(1, T0 + 4 * S, "TimeoutError", "*")])),
+    # QV-919: SNS delivered straight to Lambda (keys ~aws.sns~...) and Kinesis records (~aws.kinesis~...): on no queue,
+    # unfinished until processed. One group of a delivery Lambda may retry and one probably dropped after 3 attempts.
+    case("SNS to Lambda: the latest attempt failed, Lambda may retry",
+         tl(f"{SNS}sns-1", [recv(1, T0 + S, service="notify-fn", queue="orders-topic"),
+                            exc(1, T0 + 2 * S, "TimeoutError")], queue="orders-topic", sent=False, state="failed"),
+         queue_url=None),
+    case("SNS to Lambda: 3 attempts failed, probably dropped; the same cause, so the same group",
+         tl(f"{SNS}sns-2", [x for d in (1, 2, 3) for x in (recv(d, T0 + d * 60 * S, service="notify-fn", queue="orders-topic"),
+                                                           exc(d, T0 + d * 60 * S + S, "TimeoutError"))],
+            queue="orders-topic", sent=False, state="probably_dropped"), queue_url=None),
+    case("Kinesis: failed at the checkpoint twice in a row, blocking its shard; the earlier failure is not the cause",
+         tl(f"{KIN}111", [recv(1, T0 + 10 * S, service="stream-fn", queue="orders-stream"),
+                          exc(1, T0 + 11 * S, "KeyError", retry="from_this_record"),
+                          recv(2, T0 + 20 * S, service="stream-fn", queue="orders-stream"),
+                          exc(2, T0 + 21 * S, "KeyError", retry="from_this_record")],
+            queue="orders-stream", state="blocking_shard"), queue_url=KIN_URL),
+    case("Kinesis: the latest attempt failed once, Lambda will retry",
+         tl(f"{KIN}112", [recv(1, T0 + 10 * S, service="stream-fn", queue="orders-stream"),
+                          exc(1, T0 + 11 * S, "ValueError", "bad amount", retry="from_this_record")],
+            queue="orders-stream", state="will_be_retried"), queue_url=KIN_URL),
+    case("Kinesis: handled, but an earlier record of its batch failed: held back, Lambda will retry",
+         tl(f"{KIN}113", [recv(1, T0 + 10 * S, service="stream-fn", queue="orders-stream"),
+                          {"type": "lambda_outcome", "delivery": 1, "outcome": "success", "retry": "after_earlier_failure",
+                           **end(T0 + 11 * S)}], queue="orders-stream", state="will_be_retried"), queue_url=KIN_URL),
+    case("Kinesis: put, never delivered",
+         tl(f"{KIN}114", [], queue="orders-stream", state="not_delivered"), queue_url=KIN_URL),
 ] + [
     # more than MAX_FINGERPRINTS error texts for one exception class: one group for the class
     case(f"merged: error text {i}", tl(f"m-many-{i:02}", [recv(1, T0 + i * S, service="search"),

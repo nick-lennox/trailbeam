@@ -21,6 +21,15 @@ which the group's ``why`` says.
 
 Nothing is stored: :func:`read_unfinished` works the groups out at read time from the stuck messages.
 
+An SNS delivery straight to a Lambda function (sns.py, contract section 29) and a Kinesis record (kinesis.py) are on
+no queue and have no delete: they are unfinished until ``processed`` (QV-919). Each classified one carries ``via``
+(``sns`` or ``kinesis``; an SQS item has no such field, so it keeps the app's shape). A delivery's failure is
+classified by the rules above, its title saying it is an SNS delivery that Lambda may retry, or probably dropped
+after DEFAULT_ATTEMPTS attempts. A record is decided by its latest attempt only, as Lambda retries a shard from its
+checkpoint: ``shard_blocked`` when it keeps failing there (``blocking_shard``), its failure when it will be retried,
+``behind_failure`` when it succeeded but an earlier record of its batch failed, and ``never_received`` (put, never
+delivered) when no attempt was seen.
+
 Triage (triage.py) needs to know when each message's failure reached the server: a classified message carries the
 ``seq`` of the span that decided its cause (store.next_seq; NaN when not known: a span stored before the server kept
 it, or AWS-side evidence it has no time of storing for), and a group its ``arrivals``, one ``{mid, seq, ms, version}``
@@ -51,6 +60,7 @@ BASIS = {
     "filter": "CloudTrail", "fn_timeout": "function logs", "fn_oom": "function logs", "exc": "spans",
     "invalid_batch_response": "spans", "reported_failure": "spans", "no_outcome": "inferred", "delete_failed": "spans",
     "not_deleted": "inferred", "in_flight": "spans", "fifo_blocked": "inferred", "never_received": "inferred",
+    "shard_blocked": "spans", "behind_failure": "spans",
 }
 
 WHY = {
@@ -84,6 +94,65 @@ def amqp_cause_label(kind: str, consumer: str) -> Optional[str]:
     return None
 
 
+# SNS to Lambda and Kinesis (QV-919): what Lambda does next, which Trailbeam can't see (it doesn't read the function's
+# or the event source mapping's settings). A group's ``why``, so the Issues page doesn't explain them by SQS.
+SNS_WHY = ("SNS invokes the function asynchronously, so Lambda retries a failed attempt, by default twice (about 1 "
+           "and then 2 minutes later), then discards the event unless the function has an on-failure destination or "
+           "a dead-letter queue. Trailbeam doesn't read those settings.")
+SNS_DROPPED_WHY = (f"Where the function failed {sns.DEFAULT_ATTEMPTS} or more attempts at an SNS message, the "
+                   f"latest included. Lambda tries an asynchronous invocation {sns.DEFAULT_ATTEMPTS} times by default "
+                   f"and then discards the event unless the function has an on-failure destination or a dead-letter "
+                   f"queue, which Trailbeam doesn't read: probably dropped.")
+KINESIS_WHY = {
+    "shard_blocked": "The function failed this record at its shard's checkpoint again and again. Lambda processes a "
+                     "shard in order, so no later record of the shard (with a ParallelizationFactor above 1, of its "
+                     "partition key) is processed until it succeeds, the event source mapping's retries run out or "
+                     "the record expires. Trailbeam doesn't read those settings.",
+    "behind_failure": "The function handled this record, but an earlier record of its batch failed. Lambda checkpoints "
+                      "a batch at its lowest failed record and delivers every record from there again.",
+    "never_received": "The record was put to the stream and no instrumented Lambda function has reported a delivery "
+                      "of it. A consumer without Trailbeam, or none at all, may be reading the stream, or its event "
+                      "source mapping may be behind or disabled.",
+}
+KINESIS_RETRY_WHY = ("Lambda checkpoints a Kinesis batch at its lowest failed record and delivers the record again, "
+                     "until it succeeds, the event source mapping's retries run out or it expires. Trailbeam doesn't "
+                     "read those settings.")
+
+
+def via_label(kind: str, consumer: str, base: str, via: str, dropped: int, count: int,
+              error_type: Optional[str]) -> str:
+    """The title of an SNS-to-Lambda or Kinesis cause (``via``): the SQS one (``base``) said for where it happened.
+    ``dropped``: how many of the group's ``count`` SNS deliveries were probably dropped."""
+    who = _who(consumer)
+    if kind == "in_flight":
+        return f"{who} is still running it (Lambda invocation in progress)"
+    inferred = base.endswith(" (inferred)")
+    base = base[:-len(" (inferred)")] if inferred else base
+    note = "inferred; " if inferred else ""
+    if via == "sns":
+        what = ("probably dropped" if dropped == count else "Lambda may retry" if not dropped
+                else f"{dropped} probably dropped, the rest Lambda may retry")
+        return f"{base} ({note}SNS delivery, {what})"
+    if kind == "shard_blocked":
+        return f"Kinesis shard blocked by {who}" + (f", which raised {error_type}" if error_type else "")
+    if kind == "behind_failure":
+        return f"Held back by an earlier failed record in {who}'s batch (Kinesis, Lambda will retry)"
+    if kind == "never_received":
+        return "Put to the stream, never delivered to an instrumented function (inferred)"
+    return f"{base} ({note}Kinesis, Lambda will retry)"
+
+
+def via_why(kind: str, via: str, dropped: int, count: int, why: Optional[str]) -> Optional[str]:
+    """The ``why`` of an SNS-to-Lambda or Kinesis cause: what Lambda does next, after the SQS one's (``why``) if any."""
+    if kind == "in_flight":
+        return why
+    if via == "sns":
+        extra = SNS_DROPPED_WHY if dropped == count else SNS_WHY if not dropped else f"{SNS_WHY} {SNS_DROPPED_WHY}"
+    else:
+        extra = KINESIS_WHY.get(kind, KINESIS_RETRY_WHY)
+    return f"{why} {extra}" if why and kind not in KINESIS_WHY else extra
+
+
 ASSUMED_VISIBILITY = (f"The queue's visibility timeout wasn't read from AWS, so SQS's default of {DEFAULT_VISIBILITY_S} s "
                       "was assumed for when the message becomes visible again.")
 
@@ -93,7 +162,8 @@ EARLIER = {
     "delete_failed": "delete failed",
 }
 
-FAILED = {"fn_timeout", "fn_oom", "exc", "invalid_batch_response", "reported_failure", "no_outcome", "delete_failed"}
+FAILED = {"fn_timeout", "fn_oom", "exc", "invalid_batch_response", "reported_failure", "no_outcome", "delete_failed",
+          "shard_blocked"}
 RANK = ["dead_lettered", "stuck", "filtered"]
 
 
@@ -223,6 +293,8 @@ def cause_of(t: dict, now_ms: float, *, visibility_s: Optional[dict] = None, que
     for the ``seq`` of the event that decided it (NaN without one)."""
     evs = t["events"]
     source = str(t["source_queue"])
+    mid = str(t["message_id"])
+    via = "sns" if sns.is_delivery(mid) else "kinesis" if kinesis.is_record(mid) else None
     base = {
         "mid": str(t["message_id"]), "queue": source, "queueKey": queue_key(source, queue_url), "tenant": tenant,
         "group": group_id, "errorType": None, "errorCode": None, "fn": None, "error": None, "earlier": [],
@@ -230,6 +302,9 @@ def cause_of(t: dict, now_ms: float, *, visibility_s: Optional[dict] = None, que
         "deliveries": int(t.get("deliveries") or 0), "version": None,
         # only on a RabbitMQ message's, so an SQS item keeps the app's shape (contract fixture)
         **({"amqp": True} if t.get("system") == RABBITMQ else {}),
+        # only on an SNS-to-Lambda delivery's or a Kinesis record's (QV-919), for the same reason
+        **({"via": via} if via else {}),
+        **({"dropped": t.get("state") == sns.PROBABLY_DROPPED} if via == "sns" else {}),
     }
     outcome = "dead_lettered" if t.get("in_dead_letter_queue") or t.get("dead_letter_queue_move") else "stuck"
 
@@ -291,6 +366,19 @@ def cause_of(t: dict, now_ms: float, *, visibility_s: Optional[dict] = None, que
             x["version"] = v
         return out
 
+    if via == "kinesis" and receives and t.get("state") != "processing":
+        # Lambda retries a shard from its checkpoint: the latest attempt decides, an earlier failure is history
+        latest = receives[-1]
+        f = failures(latest)
+        earlier = [g[0]["kind"] for g in (failures(r) for r in receives[:-1]) if g]
+        if t.get("state") == kinesis.BLOCKING_SHARD:
+            at = f[0] if f else make("no_outcome", "", _svc(latest), _end_ms(latest), latest, version=_ver(latest))
+            return {**at, "kind": "shard_blocked", "signature": "shard_blocked", "earlier": earlier}
+        if f:
+            return {**f[0], "earlier": earlier}
+        return {**make("behind_failure", "behind_failure", _svc(latest), _end_ms(latest), latest, version=_ver(latest)),
+                "earlier": earlier}
+
     for i in range(len(receives) - 1, -1, -1):
         f = failures(receives[i])
         if f:
@@ -312,7 +400,7 @@ def cause_of(t: dict, now_ms: float, *, visibility_s: Optional[dict] = None, que
             str(latest.get("queue")))
         vt = DEFAULT_VISIBILITY_S if known is None else known
         # a Lambda invocation still running is in flight whatever the timer says
-        if t.get("state") == "processing" or base.get("amqp"):
+        if t.get("state") == "processing" or base.get("amqp") or via:
             return make("in_flight", "in_flight", c, _end_ms(latest), latest, version=v)
         extra = {"version": v, **({"assumedVisibility": True} if known is None else {})}
         if now_ms < from_ms + vt * 1000:
@@ -423,10 +511,12 @@ def group(items: list, first_seen_ms: Optional[dict] = None, assign: Optional[di
                  "count": 0, "counts": {"dead_lettered": 0, "stuck": 0, "filtered": 0}, "dlqInferred": 0,
                  "firstMs": math.inf, "lastMs": -math.inf, "times": [], "tenants": [], "sampleError": None,
                  "sampleMid": x["mid"], "examples": [], "earlier": [], "retrying": 0, "versions": [], "arrivals": [],
-                 "_first": (math.inf, None), "_x": x, "_earlier": {}, "_versions": {}}
+                 "_first": (math.inf, None), "_x": x, "_earlier": {}, "_versions": {}, "_dropped": 0}
             out[key] = g
         g["count"] += 1
         g["counts"][x["outcome"]] += 1
+        if x.get("dropped"):
+            g["_dropped"] += 1
         if x["dlqInferred"] and x["outcome"] == "dead_lettered":
             g["dlqInferred"] += 1
         if x["outcome"] == "stuck" and x["kind"] in FAILED and x["deliveries"] >= 2:
@@ -471,9 +561,13 @@ def group(items: list, first_seen_ms: Optional[dict] = None, assign: Optional[di
     groups = []
     for g in out.values():
         first, x, earlier, versions = g.pop("_first"), g.pop("_x"), g.pop("_earlier"), g.pop("_versions")
+        dropped = g.pop("_dropped")  # SNS: how many of the group's deliveries were probably dropped
         n = len(prints.get((x["queueKey"], x["consumer"], x["errorType"]), ())) if g["signature"].endswith(":*") else 0
         g["label"] = (x.get("amqp") and amqp_cause_label(g["kind"], g["consumer"])) or cause_label(
             g["kind"], g["consumer"], x["fn"], x["errorType"], None if n else first[1], x["errorCode"], x.get("group"), n)
+        if x.get("via"):
+            g["label"] = via_label(g["kind"], g["consumer"], g["label"], x["via"], dropped, g["count"], x["errorType"])
+            g["why"] = via_why(g["kind"], x["via"], dropped, g["count"], g["why"])
         if not _finite(g["firstMs"]):
             g["firstMs"] = g["lastMs"] = NAN
         # newest evidence first, for the examples
@@ -570,7 +664,7 @@ def read_unfinished(db, now_ns: int, lambda_timeout_s: int, mrc: Optional[dict],
         if not rows or r.message_id not in sums:
             continue
         t = timeline.build(rows, now_ns, lambda_timeout_s, mrc, purges)
-        if t["state"] in ("purged", "deleted", "deleted_inferred", *sns.STATES, *kinesis.STATES):
+        if t["state"] in ("purged", "deleted", "deleted_inferred", sns.PROCESSED, kinesis.PROCESSED):
             continue  # the stuck query leaves these out already; a span stored since can add one
         url = next((x["queue_url"] for x in rows if x["queue"] == t["source_queue"] and x["queue_url"]), None)
         x = cause_of(t, now_ms, queue_url=url, tenant=summary.message_tenant(rows), seq_of=span_seqs(rows).get)

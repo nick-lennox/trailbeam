@@ -9,7 +9,8 @@ the record expires (by default, until it expires). A record that keeps failing a
 records after it in its shard (with a ParallelizationFactor above 1, Lambda keeps the order only per partition key, so
 only the later records with its partition key): Trailbeam flags it ``blocking_shard``.
 
-Such a record is on no queue: no delete is inferred, no purge applies, and it is not on the Stuck list.
+Such a record is on no queue: no delete is inferred and no purge applies. Until it is ``processed`` it is on the Stuck
+list and in Issues (QV-919), with a cause of its own (causes.py).
 """
 from __future__ import annotations
 

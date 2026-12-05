@@ -104,7 +104,8 @@ def test_put_delivery_and_outcome_are_one_record_timeline(sqs_endpoint):
     assert t3["state"] == "will_be_retried" and t3["kinesis"]["shard_blocked"] is False
     assert [n["code"] for n in t3["notices"]] == ["kinesis_will_be_retried"]
 
-    # The list pages say what the timelines say, and none of it is on the Stuck list (on no queue)
+    # The list pages say what the timelines say, and the Stuck list has the records not processed (QV-919)
     states = {i["message_id"]: i["state"] for i in queries.recent(s, 2 ** 62, 900, 10)}
     assert states[k2] == "blocking_shard" and states[k3] == "will_be_retried" and len(states) == 3
-    assert queries.stuck(s, 2 ** 62, 900, 1, 100) == []
+    stuck = {i["message_id"]: i["state"] for i in queries.stuck(s, 2 ** 62, 900, 1, 100)}
+    assert stuck == {k2: "blocking_shard", k3: "will_be_retried"}

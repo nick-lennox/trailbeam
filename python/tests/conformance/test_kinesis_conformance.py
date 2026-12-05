@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from trailbeam.server import queries
+from trailbeam.server import causes, queries
 from trailbeam.server.otlp import decode
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "server"))
@@ -30,6 +30,12 @@ def put(s, *spans):
     d = decode(to_proto(list(spans)).SerializeToString(), "application/x-protobuf")
     assert d.rejected == []
     return s.insert(d.records)
+
+
+def unfinished(s, now=NOW):
+    """The cause groups of the store's unfinished messages, as GET /api/causes makes them."""
+    r = causes.read_unfinished(s, now, LT, None, 1)
+    return causes.group(r["classified"], r["first_seen"])
 
 
 def types(t):
@@ -124,10 +130,15 @@ def test_a_record_that_keeps_failing_at_the_checkpoint_blocks_its_shard(new_stor
     # QV-872: with a ParallelizationFactor above 1 Lambda keeps the order only per partition key
     assert "only the later records with this record's partition key are held back" in n["message"]
     assert listed(s)["state"] == "blocking_shard"
-    assert queries.stuck(s, NOW, LT, 1, 100) == []  # on no queue: its state says it, not the Stuck list
+    # on no queue, and not processed: on the Stuck list, and its cause in Issues (QV-919)
+    assert [i["state"] for i in queries.stuck(s, NOW, LT, 1, 100)] == ["blocking_shard"]
+    [g] = unfinished(s)
+    assert (g["kind"], g["count"], g["examples"]) == ("shard_blocked", 1, [KEY])
+    assert g["label"] == "Kinesis shard blocked by orders-fn, which raised ValueError"
     put(s, *attempt(4, SEQ, "success", "none"))
     t = queries.message(s, KEY, NOW, LT)
     assert t["state"] == "processed" and t["kinesis"]["shard_blocked"] is False
+    assert queries.stuck(s, NOW, LT, 1, 100) == [] and unfinished(s) == []
     assert listed(s)["state"] == "processed"
 
 

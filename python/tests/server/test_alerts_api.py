@@ -596,6 +596,55 @@ def test_the_check_in_the_server_reads_stuck_causes_and_sends_to_the_channels(mo
         s.close()
 
 
+def _post_sns_or_kinesis_failure(url, system, n, at_ns):
+    """QV-919: an SNS delivery to notify-fn failing with TimeoutError, or a Kinesis record failing twice in a row at its
+    shard's checkpoint (blocking it); ``n`` tells this one apart from the others of the same cause."""
+    from spans import SEC, Consumer, kinesis_outcome, kinesis_put, kinesis_receive, to_proto
+    if system == "sns":
+        f = Consumer("f", service="notify-fn")
+        spans = [f.sns_deliver(at_ns, f"sns-{n}", f"inv-{n}"),
+                 f.sns_outcome(at_ns + SEC, f"sns-{n}", "failed_exception", f"inv-{n}", error_type="TimeoutError")]
+    else:
+        k, seq = Consumer("k", service="stream-fn"), str(100 + n)
+        spans = [kinesis_put(k, at_ns, seq)] + [
+            s for a in (1, 2) for s in (
+                kinesis_receive(k, at_ns + a * 10 * SEC, seq, f"r-{n}-{a}"),
+                kinesis_outcome(k, at_ns + a * 10 * SEC + SEC, seq, "failed_exception", "from_this_record", f"r-{n}-{a}",
+                                error_type="KeyError"))]
+    status, _h, _b = request(url, "POST", "/v1/traces", to_proto(spans, service="x").SerializeToString(),
+                             {"Content-Type": "application/x-protobuf"})
+    assert status == 200
+
+
+@pytest.mark.parametrize("system, kind", [("sns", "exc"), ("kinesis", "shard_blocked")])
+def test_a_cause_rule_fires_on_failed_sns_to_lambda_deliveries_and_a_blocked_kinesis_shard(monkeypatch, system, kind):
+    """QV-919: an "Alert me" rule on an SNS-to-Lambda failure's or a blocked Kinesis shard's cause fires at the check
+    after a new message hits that cause, as one on an SQS queue's does."""
+    from spans import SEC
+    s = Server(monkeypatch, accounts=False)
+    try:
+        ten_min_ago = time.time_ns() - 600 * SEC
+        _post_sns_or_kinesis_failure(s.url, system, 1, ten_min_ago)
+        [cause] = s("GET", "/api/causes")[1]["groups"]
+        assert (cause["kind"], cause["count"]) == (kind, 1)
+        ch = s("POST", "/api/alerts/channels", {"kind": "email", "name": "Ops", "target": "ops@example.com"})[1]["channel"]
+        assert s("POST", "/api/alerts/rules", {"causeId": cause["id"], "channels": [ch["id"]], "mode": "every",
+                                               "quietS": 0})[0] == 201
+        deps = api.check_deps(s.app, s.app.alerts)
+        first = run.run_alerts(deps)
+        assert (first["changes"], first["failed"]) == (0, [])
+        assert s("GET", "/api/alerts/rules")[1]["rules"][0]["state"]["tone"] == "good"
+        _post_sns_or_kinesis_failure(s.url, system, 2, ten_min_ago + 5 * SEC)
+        [again] = s("GET", "/api/causes")[1]["groups"]
+        assert (again["id"], again["count"]) == (cause["id"], 2)
+        deps.store.checked("local", 0, None)  # as if the last check were long ago, so this one isn't skipped
+        second = run.run_alerts(deps)
+        assert (second["changes"], second["failed"]) == (1, [])
+        assert s("GET", "/api/alerts/rules")[1]["rules"][0]["state"]["tone"] == "critical"
+    finally:
+        s.close()
+
+
 def test_the_check_in_the_server_holds_an_ignored_causes_rule_and_sends_back_from_ignored_and_regressed(monkeypatch):
     """QV-837, the repro: check_deps reads the triage API's store. While the cause is ignored its rule sends nothing;
     taking the ignore off while it fires sends one "Back from ignored"; a failure after a resolve, one "Regressed"."""
