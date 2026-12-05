@@ -703,7 +703,7 @@ class App:
         event counts) and those puts. None on a store without flows."""
         try:
             keys, _last, counts, _links = self.db.queue_flows(from_ms, to_ms, self.now() // 1_000_000)
-            published = sum(1 for e in self.db.place_entries(from_ms, to_ms) if e[1] == "publish")
+            published = self.db.publish_count(from_ms, to_ms)
         except NotImplementedError:
             return None
         put = sum(int(c[5]) for c in counts if c[1] == queues_mod.SEND and queues_mod.kind_of(c[0]) == queues_mod.STREAM)
@@ -786,7 +786,7 @@ class App:
         if split not in ("", "version"):
             raise ApiError(400, "split must be version, or left out")
         want, place = self._queue_keys(rest[0], keys)
-        others = self._others(rest[0], keys, queues_mod.QUEUE)
+        others = self._others(rest[0], self._known(keys, from_ms, to_ms), queues_mod.QUEUE)
         now_ms = self.now() // 1_000_000
         # what AWS says about the queue over the page's range (queue_data.py); no AWS call while reads are off
         ref = queue_data.ref_of(want[0], place, _url_of(want[0]))
@@ -898,8 +898,9 @@ class App:
         reaches it and the range has a stream or topic."""
         now_ms = self.now() // 1_000_000
         keys, last, counts, links = self.db.queue_flows(from_ms, to_ms, now_ms)
-        entries = self.db.place_entries(from_ms, to_ms)
-        placed = any(queues_mod.kind_of(k) != queues_mod.QUEUE for k in keys) or bool(entries)
+        entries = self.db.place_entry_counts(from_ms, to_ms, now_ms - queues_mod.NOW_MS)
+        placed = (any(queues_mod.kind_of(k) != queues_mod.QUEUE for k in keys) or bool(entries)
+                  or any(c[1] == queues_mod.ARRIVED for c in counts))
         now_counts, fresh = None, None
 
         def recent(since_ms: int) -> list:
@@ -913,6 +914,17 @@ class App:
                 if kind == queues_mod.UNREAD:
                     fresh[k] = fresh.get(k, 0) + int(n)
         return queues_mod.flows(keys, last, counts, links, entries, now_counts, fresh, now_ms)
+
+    def _known(self, keys: list, from_ms: int, to_ms: int, name: Optional[str] = None) -> list:
+        """The store's keys (queue_keys) and the topics that have none of their own: those the queues' arrivals of
+        the range's hours name (an SNS topic that delivers only to SQS queues, every FIFO topic among them) and,
+        given ``name``, those of the publishes to a topic of that name in the range (a topic no subscriber of which
+        is traced). Publishes are read only for a name: the queue page doesn't read them."""
+        found = set(keys) | set(self.db.topic_peers(from_ms, to_ms))
+        if name is not None:
+            found |= {k for e in self.db.place_entries(from_ms, to_ms, name)
+                      if e[1] == "publish" and (k := queues_mod.entry_place(e[2])) is not None}
+        return sorted(found)
 
     def _others(self, asked: str, keys: list, kind: str) -> list:
         """The places of the other kinds called ``asked`` (a name, or the name a key says), as {kind, key, name}: a
@@ -947,6 +959,8 @@ class App:
             raise ApiError(501, str(e)) from None
         if "://" in rest[0] and queues_mod.kind_of(rest[0]) != kind:
             raise ApiError(400, f"{rest[0]} is not a {kind} key")
+        if kind == queues_mod.TOPIC:
+            keys = self._known(keys, from_ms, to_ms, queues_mod.place_of_key(rest[0]).name)
         try:
             want, place = queues_mod.resolve(rest[0], keys, kind)
         except ValueError as e:

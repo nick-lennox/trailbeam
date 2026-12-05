@@ -838,6 +838,32 @@ class SqliteStore(Store):
                              p).fetchall()
         return [tuple(r) for r in pubs + puts]
 
+    def place_entry_counts(self, from_ms: int, to_ms: int, since_ms: Optional[int] = None) -> list[tuple]:
+        """place_entries' two index ranges, added up in SQL per topic ARN or stream, service and error code."""
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        since = INT64_MAX if since_ms is None else min(since_ms * 1_000_000, INT64_MAX)
+        with self.reader() as c, _snapshot(c):
+            pubs = c.execute("SELECT 'publish', json_extract(attributes, '$.\"aws.sns.topic.arn\"') AS arn, service_name, "
+                             "NULL, COUNT(*), SUM(time_ns >= ?), MAX(time_ns) / 1000000 FROM spans INDEXED BY "
+                             "spans_kind_time WHERE kind = 'publish' AND time_ns BETWEEN ? AND ? GROUP BY arn, "
+                             "service_name", (since, lo, hi)).fetchall()
+            puts = c.execute("SELECT 'put_failed', queue_url, service_name, error_code, COUNT(*), SUM(time_ns >= ?), "
+                             "MAX(time_ns) / 1000000 FROM spans INDEXED BY spans_put_failed WHERE kind = 'send' AND "
+                             "mid IS NULL AND time_ns BETWEEN ? AND ? AND result = 'failed' AND queue_url LIKE "
+                             "'kinesis://%' GROUP BY queue_url, service_name, error_code", (since, lo, hi)).fetchall()
+        return [tuple(r) for r in pubs + puts]
+
+    def publish_count(self, from_ms: int, to_ms: int) -> int:
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        return int(self.query("SELECT COUNT(*) AS n FROM spans INDEXED BY spans_kind_time WHERE kind = 'publish' "
+                              "AND time_ns BETWEEN ? AND ?", (lo, hi))[0]["n"])
+
+    def topic_peers(self, from_ms: int, to_ms: int) -> list[str]:
+        """One range of queue_rollup's primary key (hour first); arrived rows are few per queue and hour."""
+        return sorted(r["peer"] for r in self.query(
+            "SELECT DISTINCT peer FROM queue_rollup WHERE hour BETWEEN ? AND ? AND kind = 'arrived' "
+            "AND peer LIKE 'sns://topic/%'", (from_ms // 3_600_000, to_ms // 3_600_000)))
+
     def queue_flows(self, from_ms: int, to_ms: int, now_ms: Optional[int] = None) -> tuple:
         """queue_rollup for the hours ``rollup.plan`` says, plus or minus the queue events of the parts of hours it
         says, added up in SQL; each queue's latest event (one index seek per key); and every (dead-letter queue,

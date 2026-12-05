@@ -160,6 +160,56 @@ def test_the_topic_series(db, ingest):
         ("queue", "orders-from-sns", 2), ("function", "orders-fn", 2)]
 
 
+def sqs_only_spans(publish=True, topic="orders-topic"):
+    """checkout publishes 2 messages to ``topic`` (not traced: ``publish`` False); the SQS queue orders-from-sns gets
+    them through its subscription, and no Lambda subscribes: no event is on the topic's own key."""
+    p, w = Consumer("p", service="checkout"), Consumer("w", service="fulfil")
+    out = []
+    for i, sns_id in enumerate(SNS_IDS[:2]):
+        t = T0 + i * 10 * SEC
+        if publish:
+            out.append(p.publish(t, sns_id, topic=topic, start=t - SEC // 10))
+        out.append(w.sns_receive(t + SEC, f"m-{i}", f"h-{i}", sns_id=sns_id, topic=topic, queue="orders-from-sns"))
+        out.append(w.delete(t + 2 * SEC, f"h-{i}", queue="orders-from-sns"))
+    return out
+
+
+@pytest.mark.parametrize("topic", ["orders-topic", "orders-topic.fifo"])
+def test_a_topic_that_feeds_only_queues_is_found_by_its_name(db, ingest, topic):
+    """SNS to SQS, and every FIFO topic (SNS FIFO can't deliver to Lambda): no queue event is on the topic's key."""
+    ingest(*sqs_only_spans(topic=topic))
+    key = f"sns://topic/111122223333/us-east-1/{topic}"
+    window = dict(from_ms=MS - 60_000, to_ms=MS + 600_000, step_s=3600)
+    t = api(db, f"topics/{topic}/series", **window)
+    assert (t["found"], t["topic"]["key"], t["topic"]["arn"], t["topic"]["fifo"]) == (
+        True, key, f"arn:aws:sns:us-east-1:111122223333:{topic}", topic.endswith(".fifo"))
+    assert [(s["kind"], s["name"], s["delivered"]) for s in t["subscriptions"]] == [("queue", "orders-from-sns", 2)]
+    assert sum(b["published"] for b in t["series"]) == 2
+    assert t == api(db, f"topics/{urllib.parse.quote(key, safe='')}/series", **window)
+    # an old /queue?name=<topic> link is sent on to the topic
+    q = api(db, f"queues/{topic}/series", **window)
+    assert (q["found"], q["others"]) == (False, [{"kind": "topic", "key": key, "name": topic}])
+
+
+def test_a_topic_named_only_by_the_envelope_is_the_queues_via(db, ingest):
+    """The publisher isn't traced: the queue's receives name the topic (trailbeam.sns.topic_arn), and nothing else."""
+    ingest(*sqs_only_spans(publish=False))
+    flows, d = flows_by_key(db)
+    q = flows["000000000000//orders-from-sns"]
+    assert q["via"] == [{"topic": "orders-topic", "key": TOPIC, "n": 2, "publishers": []}]
+    t = flows[TOPIC]
+    assert (t["kind"], t["topic"]["published"]) == ("topic", 0)
+    assert [(s["kind"], s["delivered"]) for s in t["topic"]["subscriptions"]] == [("queue", 2)]
+    assert api(db, "topics/orders-topic/series", from_ms=MS - 60_000, to_ms=MS + 600_000)["found"] is True
+    assert d["entries"] == {"sent": 0, "published": 0, "put": 0}
+
+
+def test_the_tenants_page_counts_entries_by_kind(db, ingest):
+    ingest(*sns_spans(), *stream_spans())
+    d = api(db, "tenants", from_ms=MS - 60_000, to_ms=MS + 600_000)
+    assert d["entries"] == {"sent": d["total_sent"] - 4, "published": 2, "put": 4}
+
+
 # ---- streams -----------------------------------------------------------------------------------------------------
 
 def stream_spans():
@@ -255,3 +305,11 @@ def test_schema_37_moves_sns_deliveries_off_the_bare_topic_name(tmp_path):
                                                                          "to_ms": str(MS + 600_000)})["flows"]}
     assert flows[TOPIC]["topic"]["published"] == 2
     db.close()
+
+
+def test_the_not_read_threshold_defaults_to_5_minutes(monkeypatch):
+    from trailbeam.server.__main__ import build_parser
+    monkeypatch.delenv("TRAILBEAM_STREAM_NOT_READ_S", raising=False)
+    assert queues.STREAM_NOT_READ_MS == 300_000 and build_parser().parse_args([]).stream_not_read == 300
+    monkeypatch.setenv("TRAILBEAM_STREAM_NOT_READ_S", "90")
+    assert build_parser().parse_args([]).stream_not_read == 90

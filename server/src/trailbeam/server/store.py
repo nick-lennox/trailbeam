@@ -424,6 +424,23 @@ class Store(abc.ABC):
         time: a store keeps no rollup of them (queues.py, "Entries with no message")."""
         raise NotImplementedError("topics and streams are not available on this store yet")
 
+    def place_entry_counts(self, from_ms: int, to_ms: int, since_ms: Optional[int] = None) -> list[tuple]:
+        """place_entries in [from_ms, to_ms] added up in the store, for /api/flows (QV-924): (kind, where, service,
+        code, n, n since ``since_ms``, the latest at_ms), one row per (kind, where, service, code), any order. ``since_ms``
+        None counts none since. The rows of the range are not read into the server, only their sums."""
+        raise NotImplementedError("topics and streams are not available on this store yet")
+
+    def publish_count(self, from_ms: int, to_ms: int) -> int:
+        """How many SNS publishes ended in [from_ms, to_ms] (the Tenants page's ``entries.published``): a count of
+        the time index, no row read."""
+        raise NotImplementedError("topics and streams are not available on this store yet")
+
+    def topic_peers(self, from_ms: int, to_ms: int) -> list[str]:
+        """The topic keys (queues.topic_key) that queues' ``arrived`` events name as their peer in the hours that
+        [from_ms, to_ms] touches, from queue_rollup, sorted: the topics an SNS-to-SQS subscription fed, which have no
+        queue events of their own. Lets a topic's name find it (QV-924)."""
+        raise NotImplementedError("topics and streams are not available on this store yet")
+
     @abc.abstractmethod
     def find_tenants(self, text: str, limit: int, *, from_ns: Optional[int] = None, to_ns: Optional[int] = None,
                      queue: Optional[str] = None) -> list[str]:

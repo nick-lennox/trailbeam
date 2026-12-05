@@ -2432,6 +2432,43 @@ class PostgresStore(Store):
             f"AND queue_url LIKE 'kinesis://%%' AND time_ns BETWEEN %s AND %s{on}", p, lo)]
         return pubs + puts
 
+    def place_entry_counts(self, from_ms: int, to_ms: int, since_ms: Optional[int] = None) -> list[tuple]:
+        """place_entries added up in SQL: the publishes from sns_publishes by sns_publishes_time, the failed puts a
+        batch of places a statement, the batches' sums added here (a few rows each)."""
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        since = INT64_MAX if since_ms is None else min(since_ms * 1_000_000, INT64_MAX)
+        with self._reading() as c:
+            pubs = [("publish", r["topic_arn"], r["service_name"], None, r["n"], r["n_now"], r["at"] // 1_000_000)
+                    for r in c.execute(
+                        "SELECT topic_arn, service_name, COUNT(*) AS n, COUNT(*) FILTER (WHERE time_ns >= %s) AS n_now, "
+                        "MAX(time_ns) AS at FROM sns_publishes WHERE time_ns BETWEEN %s AND %s "
+                        "GROUP BY topic_arn, service_name", (since, lo, hi)).fetchall()]
+        puts: dict = {}
+        for r in self._walk_all(
+                "SELECT queue_url, service_name, error_code, COUNT(*) AS n, COUNT(*) FILTER (WHERE time_ns >= %s) "
+                "AS n_now, MAX(time_ns) AS at FROM spans WHERE {p} AND mid IS NULL AND receive_row IS NULL "
+                "AND kind = 'send' AND result = 'failed' AND queue_url LIKE 'kinesis://%%' "
+                "AND time_ns BETWEEN %s AND %s GROUP BY queue_url, service_name, error_code", [since, lo, hi], lo):
+            t = puts.setdefault((r["queue_url"], r["service_name"], r["error_code"]), [0, 0, 0])
+            t[0] += int(r["n"])
+            t[1] += int(r["n_now"])
+            t[2] = max(t[2], int(r["at"]) // 1_000_000)
+        return pubs + [("put_failed", *k, *v) for k, v in puts.items()]
+
+    def publish_count(self, from_ms: int, to_ms: int) -> int:
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        with self._reading() as c:
+            return int(c.execute("SELECT COUNT(*) AS n FROM sns_publishes WHERE time_ns BETWEEN %s AND %s",
+                                 (lo, hi)).fetchone()["n"])
+
+    def topic_peers(self, from_ms: int, to_ms: int) -> list[str]:
+        """queue_rollup's arrived rows in the hours the range touches, a batch of places a statement; a topic counts
+        when its rows add up to more than nothing (a writer's row can be below 0)."""
+        return sorted({r["peer"] for r in self._walk_all(
+            "SELECT peer FROM queue_rollup WHERE {p} AND kind = 'arrived' AND hour BETWEEN %s AND %s "
+            "AND peer LIKE 'sns://topic/%%' GROUP BY peer HAVING SUM(n) <> 0",
+            [from_ms // 3_600_000, to_ms // 3_600_000], (from_ms // 3_600_000) * 3_600_000 * 10 ** 6)})
+
     def queue_flows(self, from_ms: int, to_ms: int, now_ms: Optional[int] = None) -> tuple:
         """As SqliteStore.queue_flows: queue_rollup for the hours ``rollup.plan`` says, plus or minus the queue
         events of the parts of hours it says, added up in SQL a batch of places a statement (a message's rollup

@@ -2074,3 +2074,35 @@ def test_topics_and_streams_are_sqlites_and_version_31_keys_old_deliveries_by_to
             again.close()
     finally:
         lite.close()
+
+
+@needs_pg
+def test_a_topic_that_feeds_only_queues_is_found_on_postgres_as_on_sqlite(pg_store, tmp_path):
+    """QV-924 review: an SNS-to-SQS topic has no queue events of its own; its name finds it from the queues' arrivals
+    (topic_peers) and its publishes, and the sums of what belongs to no message (place_entry_counts, publish_count)
+    are the same on both stores."""
+    from test_places import MS, sqs_only_spans, stream_spans
+    from trailbeam.server.db import Database
+    from trailbeam.server.server import App
+
+    spans = records(sqs_only_spans(topic="orders-topic.fifo") + stream_spans())
+    lite = Database(str(tmp_path / "s.sqlite"))
+    lite.insert(spans)
+    s = pg_store(bucket_ns=DAY)
+    s.insert(spans)
+    window = {"from_ms": str(MS - 60_000), "to_ms": str(MS + 600_000), "step_s": "3600"}
+    a, b = MS - 60_000, MS + 600_000
+
+    def answers(db):
+        app = App(db, now=lambda: (MS + 3 * 60_000) * 1_000_000)
+        return ([app.api(p, dict(window)) for p in ("flows", "tenants", "topics/orders-topic.fifo/series",
+                                                    "queues/orders-topic.fifo/series")],
+                sorted(db.place_entry_counts(a, b, MS), key=repr), db.publish_count(a, b), db.topic_peers(a, b))
+
+    try:
+        want = answers(lite)
+        assert want[0][2]["found"] is True and want[0][3]["others"][0]["kind"] == "topic"
+        assert want[2] == 2 and want[3] == ["sns://topic/111122223333/us-east-1/orders-topic.fifo"]
+        assert answers(s) == want
+    finally:
+        lite.close()

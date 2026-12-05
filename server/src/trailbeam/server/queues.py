@@ -678,8 +678,8 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
     the range, added up (vn, vsum: how many had a value, and their sum); ``links``: (dead-letter queue key, source
     key) pairs ever seen, with ``counts``' dlq_receive rows giving how many in the range.
 
-    Topics and streams (QV-924): ``entries``, the range's Store.place_entries (publishes and failed puts, which belong
-    to no message); ``now_counts``, ``counts`` over the last NOW_MS to ``now_ms`` (None: the range ends before it);
+    Topics and streams (QV-924): ``entries``, the range's Store.place_entry_counts (publishes and failed puts, which
+    belong to no message, added up in the store); ``now_counts``, ``counts`` over the last NOW_MS to ``now_ms`` (None: the range ends before it);
     ``fresh_unread``, {stream key: its ``unread`` events put less than the not-read threshold before now}, which are
     not "not read yet". Every flow has a ``kind`` (kind_of); a queue its ``arrived`` and ``via`` (what came through
     a topic), ``dlqOf``; a topic its ``topic`` and a stream its ``stream`` figures (QV-922 design 12.1).
@@ -687,7 +687,10 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
     A key that says less about where its queue is goes to the one queue it fits (``resolve``), so a queue's spans
     without a URL join it. Ordered by entries and receives, most first, then by the name shown."""
     entries = list(entries)
-    keys = set(keys) | {k for e in entries if (k := entry_place(e[2])) is not None}
+    counts = list(counts)
+    # a topic is a place also when only its publishes or the queues it fed name it (SNS to SQS: no event is on its key)
+    keys = (set(keys) | {k for e in entries if (k := entry_place(e[1])) is not None}
+            | {c[4] for c in counts if c[1] == ARRIVED and c[4] and kind_of(c[4]) == TOPIC})
     keys = sorted(keys)
     places = {k: place_of_key(k) for k in keys}
     top = {k: _top(k, places) or k for k in keys}
@@ -787,26 +790,25 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
             f["stream"]["notDeliveredOld"] = max(0, f["stream"]["notDeliveredOld"] - int(n))
 
     # what belongs to no message: publishes on their topic, failed puts on their stream
-    since = None if now_ms is None else now_ms - NOW_MS
     errors: dict = {}
-    for at, kind, where, svc, _v, code in entries:
+    for kind, where, svc, code, n, n_now, at in entries:
         k = entry_place(where)
         f = flow_of(k) if k is not None else None
-        if f is None:
+        if f is None or not n:
             continue
+        n = int(n)
         f["lastSeen"] = max(f["lastSeen"], int(at))
         if kind == "publish" and "topic" in f:
-            f["topic"]["published"] += 1
-            add(f["topic"]["publishers"], svc or NO_SERVICE, 1, False)
+            f["topic"]["published"] += n
+            add(f["topic"]["publishers"], svc or NO_SERVICE, n, False)
         elif kind == "put_failed" and "stream" in f:
             st = f["stream"]
-            st["putFailed"] += 1
-            if since is not None and at >= since:
-                st["putFailedNow"] += 1
+            st["putFailed"] += n
+            st["putFailedNow"] += int(n_now or 0)
             e = errors.setdefault((id(st), code or "unknown"), {"code": code or "unknown", "n": 0, "lastMs": 0})
             if e["n"] == 0:
                 st["putErrors"].append(e)
-            e["n"] += 1
+            e["n"] += n
             e["lastMs"] = max(e["lastMs"], int(at))
     for k, kind, svc, lam, peer, n, vn, vsum in (now_counts or ()):
         f = flow_of(k)
