@@ -8976,8 +8976,7 @@
      "health": "good",
      "spark": [],
      "kind": "queue",
-     "inPerMin": 0,
-     "handled": 0
+     "inPerMin": 0
     },
     {
      "name": "orders.fifo",

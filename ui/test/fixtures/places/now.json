@@ -1,0 +1,1730 @@
+{
+ "minutes": 60,
+ "queues": {
+  "111122223333/us-east-1/orders-from-sns": {
+   "queue": {
+    "key": "111122223333/us-east-1/orders-from-sns",
+    "name": "orders-from-sns",
+    "account": "111122223333",
+    "region": "us-east-1",
+    "fifo": false
+   },
+   "nowMs": 1796435009809,
+   "config": {
+    "visibilityTimeoutS": null,
+    "retentionS": null,
+    "maxReceiveCount": null,
+    "dlq": null,
+    "arn": null,
+    "lambdaTimeoutS": 900,
+    "visibilityKnown": false
+   },
+   "held": [
+    {
+     "id": "fc972414-37de-4abb-88dc-d30f69ab7dbb",
+     "producer": "",
+     "consumer": "fulfilment-dotnet",
+     "sentMs": 1796432858020,
+     "events": [
+      {
+       "key": "fc972414-37de-4abb-88dc-d30f69ab7dbb:e2",
+       "ms": 1796432858020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "fc972414-37de-4abb-88dc-d30f69ab7dbb",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1,
+       "call": "ReceiveMessage"
+      }
+     ],
+     "receiveCount": 1,
+     "state": "visible",
+     "lastReceiveMs": 1796432858020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "Inferred: receive 1 was not deleted before its visibility timeout ran out (no delete of it was stored; the timeout used is SQS's default 30 s, as the queue's setting was not read)"
+    },
+    {
+     "id": "6a2bd709-9ae0-43fd-a233-d2103390e5fd",
+     "producer": "",
+     "consumer": "fulfilment-dotnet",
+     "sentMs": 1796434058020,
+     "events": [
+      {
+       "key": "6a2bd709-9ae0-43fd-a233-d2103390e5fd:e2",
+       "ms": 1796434058020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "6a2bd709-9ae0-43fd-a233-d2103390e5fd",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1,
+       "call": "ReceiveMessage"
+      }
+     ],
+     "receiveCount": 1,
+     "state": "visible",
+     "lastReceiveMs": 1796434058020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "Inferred: receive 1 was not deleted before its visibility timeout ran out (no delete of it was stored; the timeout used is SQS's default 30 s, as the queue's setting was not read)"
+    }
+   ],
+   "capped": false,
+   "instrumented": {
+    "visible": 2,
+    "inFlight": 0
+   },
+   "totals": null,
+   "uninstrumented": null,
+   "notSeenOnDlq": [],
+   "seenOnDlq": 5,
+   "deleted": [],
+   "producers": [
+    {
+     "name": "No send observed",
+     "n": 2
+    }
+   ],
+   "aws": {
+    "status": "not_configured",
+    "detail": "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS.",
+    "accountId": null,
+    "region": null,
+    "readAt": null,
+    "settings": null,
+    "series": {},
+    "triggers": null,
+    "errors": []
+   },
+   "live": {
+    "status": "not_configured",
+    "detail": "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS.",
+    "readAt": null,
+    "visibilityTimeoutS": null,
+    "retentionS": null,
+    "delayS": null,
+    "maxReceiveCount": null,
+    "dlq": null,
+    "fifo": null,
+    "visible": null,
+    "inFlight": null,
+    "oldestS": null,
+    "dlqDepth": null,
+    "oldestAsOf": null,
+    "dlqAsOf": null,
+    "oldestUnpublished": false,
+    "dlqUnpublished": false,
+    "windows": [],
+    "stuck": 2,
+    "nearDlq": null
+   }
+  },
+  "111122223333/us-east-1/refunds": {
+   "queue": {
+    "key": "111122223333/us-east-1/refunds",
+    "name": "refunds",
+    "account": "111122223333",
+    "region": "us-east-1",
+    "fifo": false
+   },
+   "nowMs": 1796435009809,
+   "config": {
+    "visibilityTimeoutS": null,
+    "retentionS": null,
+    "maxReceiveCount": null,
+    "dlq": null,
+    "arn": null,
+    "lambdaTimeoutS": 900,
+    "visibilityKnown": false
+   },
+   "held": [
+    {
+     "id": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+     "producer": "checkout-java",
+     "consumer": "refunds-fn",
+     "sentMs": 1796433156020,
+     "events": [
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e1",
+       "ms": 1796433156020,
+       "event": "send",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "checkout-java",
+       "consumer": "refunds-fn",
+       "call": "SendMessage"
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e2",
+       "ms": 1796433157020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 1,
+       "waitMs": 1000,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e3",
+       "ms": 1796433158020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 1,
+       "durationMs": 1000
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e4",
+       "ms": 1796433187020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "refunds-fn",
+       "receiveCount": 1
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e5",
+       "ms": 1796433187020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 2,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e6",
+       "ms": 1796433188020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 2,
+       "durationMs": 1000
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e7",
+       "ms": 1796433217020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "refunds-fn",
+       "receiveCount": 2
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e8",
+       "ms": 1796433217020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 3,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "0840f175-e713-4565-8c64-d1ebcf62e2fb:e9",
+       "ms": 1796433218020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 3,
+       "durationMs": 1000
+      }
+     ],
+     "receiveCount": 3,
+     "state": "visible",
+     "lastReceiveMs": 1796433217020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "The handler threw: KeyError"
+    },
+    {
+     "id": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+     "producer": "checkout-java",
+     "consumer": "refunds-fn",
+     "sentMs": 1796433456020,
+     "events": [
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e1",
+       "ms": 1796433456020,
+       "event": "send",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "checkout-java",
+       "consumer": "refunds-fn",
+       "call": "SendMessage"
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e2",
+       "ms": 1796433457020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 1,
+       "waitMs": 1000,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e3",
+       "ms": 1796433458020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 1,
+       "durationMs": 1000
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e4",
+       "ms": 1796433487020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "refunds-fn",
+       "receiveCount": 1
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e5",
+       "ms": 1796433487020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 2,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e6",
+       "ms": 1796433488020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 2,
+       "durationMs": 1000
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e7",
+       "ms": 1796433517020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "refunds-fn",
+       "receiveCount": 2
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e8",
+       "ms": 1796433517020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 3,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "41016667-a5d0-4970-93dc-57f0157ffb7e:e9",
+       "ms": 1796433518020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 3,
+       "durationMs": 1000
+      }
+     ],
+     "receiveCount": 3,
+     "state": "visible",
+     "lastReceiveMs": 1796433517020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "The handler threw: KeyError"
+    },
+    {
+     "id": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+     "producer": "checkout-java",
+     "consumer": "refunds-fn",
+     "sentMs": 1796433756020,
+     "events": [
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e1",
+       "ms": 1796433756020,
+       "event": "send",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "checkout-java",
+       "consumer": "refunds-fn",
+       "call": "SendMessage"
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e2",
+       "ms": 1796433757020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 1,
+       "waitMs": 1000,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e3",
+       "ms": 1796433758020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 1,
+       "durationMs": 1000
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e4",
+       "ms": 1796433787020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "refunds-fn",
+       "receiveCount": 1
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e5",
+       "ms": 1796433787020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 2,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e6",
+       "ms": 1796433788020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 2,
+       "durationMs": 1000
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e7",
+       "ms": 1796433817020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "refunds-fn",
+       "receiveCount": 2
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e8",
+       "ms": 1796433817020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 3,
+       "call": "ReceiveMessage (Lambda trigger)"
+      },
+      {
+       "key": "0f325933-d094-4fa1-9df8-1656b5b69fae:e9",
+       "ms": 1796433818020,
+       "event": "processing_error",
+       "status": "error",
+       "queue": "refunds",
+       "messageId": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+       "producer": "checkout-java",
+       "detail": "The handler threw: KeyError",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "refunds-fn",
+       "consumer": "refunds-fn",
+       "receiveCount": 3,
+       "durationMs": 1000
+      }
+     ],
+     "receiveCount": 3,
+     "state": "visible",
+     "lastReceiveMs": 1796433817020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "The handler threw: KeyError"
+    }
+   ],
+   "capped": false,
+   "instrumented": {
+    "visible": 3,
+    "inFlight": 0
+   },
+   "totals": null,
+   "uninstrumented": null,
+   "notSeenOnDlq": [],
+   "seenOnDlq": 0,
+   "deleted": [],
+   "producers": [
+    {
+     "name": "checkout-java",
+     "n": 3
+    }
+   ],
+   "aws": {
+    "status": "not_configured",
+    "detail": "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS.",
+    "accountId": null,
+    "region": null,
+    "readAt": null,
+    "settings": null,
+    "series": {},
+    "triggers": null,
+    "errors": []
+   },
+   "live": {
+    "status": "not_configured",
+    "detail": "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS.",
+    "readAt": null,
+    "visibilityTimeoutS": null,
+    "retentionS": null,
+    "delayS": null,
+    "maxReceiveCount": null,
+    "dlq": null,
+    "fifo": null,
+    "visible": null,
+    "inFlight": null,
+    "oldestS": null,
+    "dlqDepth": null,
+    "oldestAsOf": null,
+    "dlqAsOf": null,
+    "oldestUnpublished": false,
+    "dlqUnpublished": false,
+    "windows": [],
+    "stuck": 3,
+    "nearDlq": null
+   }
+  },
+  "111122223333/us-east-1/orders-from-sns-dlq": {
+   "queue": {
+    "key": "111122223333/us-east-1/orders-from-sns-dlq",
+    "name": "orders-from-sns-dlq",
+    "account": "111122223333",
+    "region": "us-east-1",
+    "fifo": false
+   },
+   "nowMs": 1796435009809,
+   "config": {
+    "visibilityTimeoutS": null,
+    "retentionS": null,
+    "maxReceiveCount": null,
+    "dlq": null,
+    "arn": null,
+    "lambdaTimeoutS": 900,
+    "visibilityKnown": false
+   },
+   "held": [
+    {
+     "id": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+     "producer": "",
+     "consumer": "fulfilment-dotnet",
+     "sentMs": 1796432738020,
+     "events": [
+      {
+       "key": "2acad275-b1fb-4e01-b059-8b9e1415fe79:e2",
+       "ms": 1796432738020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "2acad275-b1fb-4e01-b059-8b9e1415fe79:e3",
+       "ms": 1796432769020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+       "producer": "",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1
+      },
+      {
+       "key": "2acad275-b1fb-4e01-b059-8b9e1415fe79:e4",
+       "ms": 1796432769020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "2acad275-b1fb-4e01-b059-8b9e1415fe79:e5",
+       "ms": 1796432800020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+       "producer": "",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2
+      },
+      {
+       "key": "2acad275-b1fb-4e01-b059-8b9e1415fe79:e6",
+       "ms": 1796432800020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 3,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "2acad275-b1fb-4e01-b059-8b9e1415fe79:e7",
+       "ms": 1796432831020,
+       "event": "dead_letter",
+       "status": "error",
+       "queue": "orders-from-sns",
+       "messageId": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+       "producer": "",
+       "detail": "Moved from orders-from-sns to orders-from-sns-dlq. SQS reported it on the receive from orders-from-sns-dlq",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4
+      },
+      {
+       "key": "2acad275-b1fb-4e01-b059-8b9e1415fe79:e8",
+       "ms": 1796432831020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns-dlq",
+       "messageId": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+       "producer": "",
+       "detail": "Received from the dead-letter queue",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 4,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4,
+       "call": "ReceiveMessage"
+      }
+     ],
+     "receiveCount": 4,
+     "state": "visible",
+     "lastReceiveMs": 1796432831020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "Inferred: receive 4 was not deleted before its visibility timeout ran out (no delete of it was stored; the timeout used is SQS's default 30 s, as the queue's setting was not read)"
+    },
+    {
+     "id": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+     "producer": "",
+     "consumer": "fulfilment-dotnet",
+     "sentMs": 1796433098020,
+     "events": [
+      {
+       "key": "fa34fab1-258c-4eff-9ed6-bde6540ce35b:e2",
+       "ms": 1796433098020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "fa34fab1-258c-4eff-9ed6-bde6540ce35b:e3",
+       "ms": 1796433129020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+       "producer": "",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1
+      },
+      {
+       "key": "fa34fab1-258c-4eff-9ed6-bde6540ce35b:e4",
+       "ms": 1796433129020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "fa34fab1-258c-4eff-9ed6-bde6540ce35b:e5",
+       "ms": 1796433160020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+       "producer": "",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2
+      },
+      {
+       "key": "fa34fab1-258c-4eff-9ed6-bde6540ce35b:e6",
+       "ms": 1796433160020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 3,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "fa34fab1-258c-4eff-9ed6-bde6540ce35b:e7",
+       "ms": 1796433191020,
+       "event": "dead_letter",
+       "status": "error",
+       "queue": "orders-from-sns",
+       "messageId": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+       "producer": "",
+       "detail": "Moved from orders-from-sns to orders-from-sns-dlq. SQS reported it on the receive from orders-from-sns-dlq",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4
+      },
+      {
+       "key": "fa34fab1-258c-4eff-9ed6-bde6540ce35b:e8",
+       "ms": 1796433191020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns-dlq",
+       "messageId": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+       "producer": "",
+       "detail": "Received from the dead-letter queue",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 4,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4,
+       "call": "ReceiveMessage"
+      }
+     ],
+     "receiveCount": 4,
+     "state": "visible",
+     "lastReceiveMs": 1796433191020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "Inferred: receive 4 was not deleted before its visibility timeout ran out (no delete of it was stored; the timeout used is SQS's default 30 s, as the queue's setting was not read)"
+    },
+    {
+     "id": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+     "producer": "",
+     "consumer": "fulfilment-dotnet",
+     "sentMs": 1796433458020,
+     "events": [
+      {
+       "key": "38d31099-1b7a-42b3-b5b1-092c286c7751:e2",
+       "ms": 1796433458020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "38d31099-1b7a-42b3-b5b1-092c286c7751:e3",
+       "ms": 1796433489020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+       "producer": "",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1
+      },
+      {
+       "key": "38d31099-1b7a-42b3-b5b1-092c286c7751:e4",
+       "ms": 1796433489020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "38d31099-1b7a-42b3-b5b1-092c286c7751:e5",
+       "ms": 1796433520020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+       "producer": "",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2
+      },
+      {
+       "key": "38d31099-1b7a-42b3-b5b1-092c286c7751:e6",
+       "ms": 1796433520020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 3,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "38d31099-1b7a-42b3-b5b1-092c286c7751:e7",
+       "ms": 1796433551020,
+       "event": "dead_letter",
+       "status": "error",
+       "queue": "orders-from-sns",
+       "messageId": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+       "producer": "",
+       "detail": "Moved from orders-from-sns to orders-from-sns-dlq. SQS reported it on the receive from orders-from-sns-dlq",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4
+      },
+      {
+       "key": "38d31099-1b7a-42b3-b5b1-092c286c7751:e8",
+       "ms": 1796433551020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns-dlq",
+       "messageId": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+       "producer": "",
+       "detail": "Received from the dead-letter queue",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 4,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4,
+       "call": "ReceiveMessage"
+      }
+     ],
+     "receiveCount": 4,
+     "state": "visible",
+     "lastReceiveMs": 1796433551020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "Inferred: receive 4 was not deleted before its visibility timeout ran out (no delete of it was stored; the timeout used is SQS's default 30 s, as the queue's setting was not read)"
+    },
+    {
+     "id": "1f74d833-c335-4868-82c1-9e1c5836b344",
+     "producer": "",
+     "consumer": "fulfilment-dotnet",
+     "sentMs": 1796433818020,
+     "events": [
+      {
+       "key": "1f74d833-c335-4868-82c1-9e1c5836b344:e2",
+       "ms": 1796433818020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "1f74d833-c335-4868-82c1-9e1c5836b344",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "1f74d833-c335-4868-82c1-9e1c5836b344:e3",
+       "ms": 1796433849020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "1f74d833-c335-4868-82c1-9e1c5836b344",
+       "producer": "",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1
+      },
+      {
+       "key": "1f74d833-c335-4868-82c1-9e1c5836b344:e4",
+       "ms": 1796433849020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "1f74d833-c335-4868-82c1-9e1c5836b344",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "1f74d833-c335-4868-82c1-9e1c5836b344:e5",
+       "ms": 1796433880020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "1f74d833-c335-4868-82c1-9e1c5836b344",
+       "producer": "",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2
+      },
+      {
+       "key": "1f74d833-c335-4868-82c1-9e1c5836b344:e6",
+       "ms": 1796433880020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "1f74d833-c335-4868-82c1-9e1c5836b344",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 3,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "1f74d833-c335-4868-82c1-9e1c5836b344:e7",
+       "ms": 1796433911020,
+       "event": "dead_letter",
+       "status": "error",
+       "queue": "orders-from-sns",
+       "messageId": "1f74d833-c335-4868-82c1-9e1c5836b344",
+       "producer": "",
+       "detail": "Moved from orders-from-sns to orders-from-sns-dlq. SQS reported it on the receive from orders-from-sns-dlq",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4
+      },
+      {
+       "key": "1f74d833-c335-4868-82c1-9e1c5836b344:e8",
+       "ms": 1796433911020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns-dlq",
+       "messageId": "1f74d833-c335-4868-82c1-9e1c5836b344",
+       "producer": "",
+       "detail": "Received from the dead-letter queue",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 4,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4,
+       "call": "ReceiveMessage"
+      }
+     ],
+     "receiveCount": 4,
+     "state": "visible",
+     "lastReceiveMs": 1796433911020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "Inferred: receive 4 was not deleted before its visibility timeout ran out (no delete of it was stored; the timeout used is SQS's default 30 s, as the queue's setting was not read)"
+    },
+    {
+     "id": "48e8e709-1589-4661-9d1e-1a3183100668",
+     "producer": "",
+     "consumer": "fulfilment-dotnet",
+     "sentMs": 1796434178020,
+     "events": [
+      {
+       "key": "48e8e709-1589-4661-9d1e-1a3183100668:e2",
+       "ms": 1796434178020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "48e8e709-1589-4661-9d1e-1a3183100668",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 1,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "48e8e709-1589-4661-9d1e-1a3183100668:e3",
+       "ms": 1796434209020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "48e8e709-1589-4661-9d1e-1a3183100668",
+       "producer": "",
+       "detail": "Receive 1 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 1
+      },
+      {
+       "key": "48e8e709-1589-4661-9d1e-1a3183100668:e4",
+       "ms": 1796434209020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "48e8e709-1589-4661-9d1e-1a3183100668",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 2,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "48e8e709-1589-4661-9d1e-1a3183100668:e5",
+       "ms": 1796434240020,
+       "event": "visibility_expired",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "48e8e709-1589-4661-9d1e-1a3183100668",
+       "producer": "",
+       "detail": "Receive 2 was not deleted in time, so the message became visible again. Inferred from the next receive",
+       "source": "inferred",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 2
+      },
+      {
+       "key": "48e8e709-1589-4661-9d1e-1a3183100668:e6",
+       "ms": 1796434240020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns",
+       "messageId": "48e8e709-1589-4661-9d1e-1a3183100668",
+       "producer": "",
+       "detail": "",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 3,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 3,
+       "call": "ReceiveMessage"
+      },
+      {
+       "key": "48e8e709-1589-4661-9d1e-1a3183100668:e7",
+       "ms": 1796434271020,
+       "event": "dead_letter",
+       "status": "error",
+       "queue": "orders-from-sns",
+       "messageId": "48e8e709-1589-4661-9d1e-1a3183100668",
+       "producer": "",
+       "detail": "Moved from orders-from-sns to orders-from-sns-dlq. SQS reported it on the receive from orders-from-sns-dlq",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "sqs",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4
+      },
+      {
+       "key": "48e8e709-1589-4661-9d1e-1a3183100668:e8",
+       "ms": 1796434271020,
+       "event": "receive",
+       "status": "ok",
+       "queue": "orders-from-sns-dlq",
+       "messageId": "48e8e709-1589-4661-9d1e-1a3183100668",
+       "producer": "",
+       "detail": "Received from the dead-letter queue",
+       "source": "package",
+       "hasPage": true,
+       "live": true,
+       "attrs": {
+        "message.ApproximateReceiveCount": 4,
+        "queue.account": "111122223333",
+        "queue.region": "us-east-1"
+       },
+       "service": "fulfilment-dotnet",
+       "consumer": "fulfilment-dotnet",
+       "receiveCount": 4,
+       "call": "ReceiveMessage"
+      }
+     ],
+     "receiveCount": 4,
+     "state": "visible",
+     "lastReceiveMs": 1796434271020,
+     "untilMs": null,
+     "leftS": 0,
+     "used": 0,
+     "timeoutS": 30,
+     "lastError": "Inferred: receive 4 was not deleted before its visibility timeout ran out (no delete of it was stored; the timeout used is SQS's default 30 s, as the queue's setting was not read)"
+    }
+   ],
+   "capped": false,
+   "instrumented": {
+    "visible": 5,
+    "inFlight": 0
+   },
+   "totals": null,
+   "uninstrumented": null,
+   "notSeenOnDlq": [],
+   "seenOnDlq": 0,
+   "deleted": [],
+   "producers": [
+    {
+     "name": "No send observed",
+     "n": 5
+    }
+   ],
+   "aws": {
+    "status": "not_configured",
+    "detail": "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS.",
+    "accountId": null,
+    "region": null,
+    "readAt": null,
+    "settings": null,
+    "series": {},
+    "triggers": null,
+    "errors": []
+   },
+   "live": {
+    "status": "not_configured",
+    "detail": "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS.",
+    "readAt": null,
+    "visibilityTimeoutS": null,
+    "retentionS": null,
+    "delayS": null,
+    "maxReceiveCount": null,
+    "dlq": null,
+    "fifo": null,
+    "visible": null,
+    "inFlight": null,
+    "oldestS": null,
+    "dlqDepth": null,
+    "oldestAsOf": null,
+    "dlqAsOf": null,
+    "oldestUnpublished": false,
+    "dlqUnpublished": false,
+    "windows": [],
+    "stuck": 5,
+    "nearDlq": null
+   }
+  }
+ },
+ "errors": {}
+}

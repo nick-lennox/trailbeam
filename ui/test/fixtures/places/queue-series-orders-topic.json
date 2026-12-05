@@ -1,0 +1,35 @@
+{
+ "queue": {
+  "key": "orders-topic",
+  "name": "orders-topic",
+  "account": null,
+  "region": null,
+  "fifo": false
+ },
+ "kind": "queue",
+ "found": false,
+ "others": [
+  {
+   "kind": "topic",
+   "key": "sns://topic/111122223333/us-east-1/orders-topic",
+   "name": "orders-topic"
+  }
+ ],
+ "from_ms": 1796431240028,
+ "to_ms": 1796434840028,
+ "step_s": 60,
+ "max_receive_count": null,
+ "series": [],
+ "versions": [],
+ "aws": {
+  "status": "not_configured",
+  "detail": "AWS reads are off on this server, so the queue's settings and depth are not read. An admin turns them on in Settings, under AWS.",
+  "accountId": null,
+  "region": null,
+  "readAt": null,
+  "settings": null,
+  "series": {},
+  "triggers": null,
+  "errors": []
+ }
+}

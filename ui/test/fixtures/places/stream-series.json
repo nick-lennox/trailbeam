@@ -1,0 +1,506 @@
+{
+ "stream": {
+  "key": "kinesis://stream/clicks-stream",
+  "name": "clicks-stream",
+  "arn": "arn:aws:kinesis:us-east-1:111122223333:stream/clicks-stream",
+  "account": "111122223333",
+  "region": "us-east-1"
+ },
+ "kind": "stream",
+ "found": true,
+ "others": [],
+ "from_ms": 1796431240018,
+ "to_ms": 1796434840018,
+ "step_s": 60,
+ "entries_dropped": null,
+ "series": [
+  {
+   "t_ms": 1796432100000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432160000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432220000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432280000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432340000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 2,
+   "processed": 0,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432400000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 0,
+   "processed": 2,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432460000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432520000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432580000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432640000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432700000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432760000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432820000,
+   "put": 0,
+   "put_failed": 1,
+   "attempts": 0,
+   "retries": 0,
+   "processed": 0,
+   "newly_blocked": 0,
+   "p95_stream_ms": null,
+   "p95_handler_ms": null
+  },
+  {
+   "t_ms": 1796432880000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796432940000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433000000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433060000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433120000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433180000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433240000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433300000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 2,
+   "processed": 0,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433360000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 0,
+   "processed": 2,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433420000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433480000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433540000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433600000,
+   "put": 0,
+   "put_failed": 1,
+   "attempts": 0,
+   "retries": 0,
+   "processed": 0,
+   "newly_blocked": 0,
+   "p95_stream_ms": null,
+   "p95_handler_ms": null
+  },
+  {
+   "t_ms": 1796433660000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433720000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433780000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 2,
+   "processed": 0,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433840000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 0,
+   "processed": 2,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433900000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796433960000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796434020000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796434080000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796434140000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796434200000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796434260000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 2,
+   "processed": 0,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796434320000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 2,
+   "retries": 0,
+   "processed": 2,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  },
+  {
+   "t_ms": 1796434380000,
+   "put": 0,
+   "put_failed": 1,
+   "attempts": 0,
+   "retries": 0,
+   "processed": 0,
+   "newly_blocked": 0,
+   "p95_stream_ms": null,
+   "p95_handler_ms": null
+  },
+  {
+   "t_ms": 1796434440000,
+   "put": 1,
+   "put_failed": 0,
+   "attempts": 1,
+   "retries": 0,
+   "processed": 1,
+   "newly_blocked": 0,
+   "p95_stream_ms": 1020,
+   "p95_handler_ms": 980
+  }
+ ],
+ "putters": [
+  {
+   "service": "clicks-go",
+   "put": 37,
+   "failed": 3,
+   "versions": [
+    "0.9.0"
+   ],
+   "last_ms": 1796434476020
+  }
+ ],
+ "consumers": [
+  {
+   "function": "stream-fn-java",
+   "attempts": 45,
+   "processed": 37,
+   "retries": 8,
+   "versions": [
+    "3.1.0"
+   ],
+   "last_ms": 1796434478020,
+   "p95_handler_ms": 980
+  }
+ ],
+ "shards": [
+  {
+   "shard": "shardId-000000000000",
+   "function": "stream-fn-java",
+   "put": 37,
+   "processed": 37,
+   "retries": 8,
+   "last_ms": 1796434478020,
+   "state": "ok"
+  }
+ ],
+ "blocked": [],
+ "put_errors": [
+  {
+   "code": "ProvisionedThroughputExceededException",
+   "n": 3,
+   "services": [
+    "clicks-go"
+   ],
+   "last_ms": 1796434416020
+  }
+ ],
+ "not_delivered_old": 0,
+ "versions": []
+}

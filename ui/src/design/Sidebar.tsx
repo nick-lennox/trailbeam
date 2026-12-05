@@ -60,12 +60,15 @@ export function sidebarGroups(places: SidebarPlace[]): { kind: PlaceKind; title:
     const names = new Set(mine.map((p) => p.name));
     const isSub = (p: SidebarPlace) => !!p.dlqOf && p.dlqOf !== p.name && names.has(p.dlqOf) && !mine.find((x) => x.name === p.dlqOf)?.dlqOf;
     const byName = (a: SidebarPlace, b: SidebarPlace) => a.name.localeCompare(b.name);
-    const tops = mine.filter((p) => !isSub(p)).sort((a, b) => Number(flagged(b)) - Number(flagged(a)) || byName(a, b));
+    // a source whose dead-letter queue is flagged sorts with the flagged, so the dead-letter queue is never behind "Show more"
+    const subsOf = (t: SidebarPlace) => mine.filter((p) => isSub(p) && p.dlqOf === t.name);
+    const hot = (t: SidebarPlace) => flagged(t) || subsOf(t).some(flagged);
+    const tops = mine.filter((p) => !isSub(p)).sort((a, b) => Number(hot(b)) - Number(hot(a)) || byName(a, b));
     const rows: { place: SidebarPlace; sub: boolean }[] = [];
     let shown = 0;
     for (const t of tops) {
-      const subs = mine.filter((p) => isSub(p) && p.dlqOf === t.name).sort(byName);
-      const fits = flagged(t) || subs.some(flagged) || rows.length < SIDEBAR_GROUP_MAX;
+      const subs = subsOf(t).sort(byName);
+      const fits = hot(t) || rows.length < SIDEBAR_GROUP_MAX;
       rows.push({ place: t, sub: false }, ...subs.map((p) => ({ place: p, sub: true })));
       if (fits && shown === rows.length - 1 - subs.length) shown = rows.length;
     }

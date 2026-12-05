@@ -167,7 +167,18 @@ export type Verdict = { tone: Tone; why: string; figure: string; basis: "spans" 
 export type TopicSubscription = {
   id: string; kind: "queue" | "function"; name: string; key: string | null;
   delivered: number; attempts: number; processed: number; failed: number; probablyDropped: number; lastMs: number | null;
+  /** deliveries that didn't finish: the probably dropped ones and those whose latest attempt failed. Asked of QV-924;
+      a server without it leaves it out, and unfinishedDeliveries works it out. */
+  unfinished?: number;
 };
+
+/**
+ * A function subscription's deliveries that didn't finish in the range, per delivery and not per attempt (`failed`
+ * counts failed attempts: one delivery dropped after 3 attempts is 3 failed and 1 probably dropped). The server's
+ * count when it sends one; else the deliveries with no successful run, and never fewer than the probably dropped.
+ */
+export const unfinishedDeliveries = (s: Pick<TopicSubscription, "delivered" | "processed" | "probablyDropped" | "unfinished">): number =>
+  s.unfinished ?? Math.max(s.probablyDropped, s.delivered - s.processed, 0);
 /** What topicHealth reads: a topic's figures from /api/flows. */
 export type TopicFigures = { published: number; subscriptions: TopicSubscription[]; failedNow: boolean };
 /** What streamHealth reads: a stream's figures from /api/flows. */
@@ -196,10 +207,15 @@ export function topicHealth(f: TopicFigures): Verdict | null {
   const fns = f.subscriptions.filter((s) => s.kind === "function");
   const v = (tone: Tone, why: string, figure: string, inferred = false): Verdict => ({ tone, why, figure, basis: "spans", ...(inferred ? { inferred } : {}) });
   const dropped = fns.reduce((n, s) => n + s.probablyDropped, 0);
-  const failed = fns.reduce((n, s) => n + s.failed, 0);
+  // deliveries whose latest attempt failed and that aren't dropped (yet): Lambda may still retry them
+  const failing = (s: TopicSubscription) => Math.max(0, unfinishedDeliveries(s) - s.probablyDropped);
+  const failed = fns.reduce((n, s) => n + failing(s), 0);
+  const failedAttempts = fns.reduce((n, s) => n + s.failed, 0);
   if (dropped > 0) return v("critical", "Deliveries dropped (probably)", `${perSub(fns, (s) => s.probablyDropped)} after 3 attempts`, true);
-  if (failed > 0 && f.failedNow) return v("critical", "Failing now", perSub(fns, (s) => s.failed));
-  if (failed > 0) return v("warning", "Failed deliveries", `${perSub(fns, (s) => s.failed)}, may be retried`);
+  if (failed > 0 && f.failedNow) return v("critical", "Failing now", perSub(fns, failing));
+  if (failed > 0) return v("warning", "Failed deliveries", `${perSub(fns, failing)}, may be retried`);
+  // attempts failed, and a later attempt ran each of those deliveries
+  if (failedAttempts > 0) return v("warning", "Retried", `${perSub(fns, (s) => s.failed)} failed, then ran on a later attempt`);
   const delivered = f.subscriptions.reduce((n, s) => n + s.delivered + s.attempts, 0);
   if (f.published > 0 && delivered === 0) return v("warning", "No delivery seen", `${fmtNum(f.published)} published, none reached a subscriber Trailbeam sees`, true);
   if (f.published > 0 || delivered > 0) return v("good", "Healthy", "");

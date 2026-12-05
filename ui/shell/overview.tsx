@@ -17,7 +17,7 @@ import {
   type QueueNowAnswer,
 } from "../src/index.ts";
 import { attentionOf, attentionText } from "../src/now/places.tsx";
-import { fmtNum, flowKind, partMessagesOf, phrase, preset, type Ev, type QueueLive, type TimeRange } from "../src/model/index.ts";
+import { fmtNum, flowKind, kindLabels, partMessagesOf, phrase, preset, type Ev, type QueueLive, type TimeRange } from "../src/model/index.ts";
 import {
   OverviewFlows, PartMessages, Since, TopBar, Tooltip, UiLink, type OverviewCopy, type OverviewFlowsData, type OverviewFlowsHrefs, type PartMessagesAt,
 } from "../src/design/index.ts";
@@ -205,10 +205,12 @@ export function OverviewPage() {
       getJSON<FlowsResponse>(`/api/flows?${win}`),
       getJSON<CausePage>(`/api/causes?${win}&limit=1`).catch(() => null),
     ]).then(async ([r, causes]) => {
-      const now = await nowOf(r.flows, w.minutes);
+      // labels unique across kinds, once, so the page's links and the sidebar know each place as the list does
+      const flows = kindLabels(r.flows);
+      const now = await nowOf(flows, w.minutes);
       if (!live) return;
-      const data = selfHostedFlowsData({ range: overviewRangeOf(u.time), window: w, flows: r.flows, causes, now, causeHref: (id) => overviewIssuesHref(u.time, null, id) });
-      setState({ kind: "ok", at, got: { flows: r.flows, data, window: w, aws: anyAwsRead(now) } });
+      const data = selfHostedFlowsData({ range: overviewRangeOf(u.time), window: w, flows, causes, now, causeHref: (id) => overviewIssuesHref(u.time, null, id) });
+      setState({ kind: "ok", at, got: { flows, data, window: w, aws: anyAwsRead(now) } });
     }, (e: Error) => {
       if (!live) return;
       if (e instanceof ApiError && e.status === 501) return setState({ kind: "unsupported" });

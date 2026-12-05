@@ -244,6 +244,19 @@ export type OverviewFlowsProps = {
   fresh?: Fresh;
 };
 
+/** A flagged row's reason line (QV-922 §3.3): its verdict's word and the figure behind it, dashed "inferred" when worked out. */
+function ReasonLine({ a, className = "" }: { a: Attention; className?: string }) {
+  return (
+    <span data-reason="" className={`mt-1 flex items-baseline gap-1.5 text-xs text-ink-2 ${className}`}>
+      <span aria-hidden className={`relative top-px size-2 shrink-0 rounded-full ${a.tone === "critical" ? "bg-critical" : "bg-warning"}`} />
+      <span className="min-w-0 [overflow-wrap:anywhere]">
+        <span className="font-medium text-ink">{a.why}</span>{a.figure && <>: {a.figure}</>}
+        {a.inferred && <> <Tooltip content="Worked out from what the spans don't show, not recorded" className="inline-flex align-middle"><KindTag dashed>inferred</KindTag></Tooltip></>}
+      </span>
+    </span>
+  );
+}
+
 export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, copy, slots = {}, hrefs, onFlow, time: timeProp, fresh }: OverviewFlowsProps) {
   const router = useNav();
   const real = Boolean(data);
@@ -283,14 +296,16 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
     const n = q.unfinished ?? bad.reduce((a, c) => a + c.n, 0);
     return { q, bad, n, name: q.name, kind: (q.kind ?? "queue") as PlaceKind, inPerMin: q.inPerMin ?? q.sentPerMin, dlqOf: q.dlqOf, attention: attOf(q, bad) };
   });
-  /* worst first, each dead-letter queue under its source; the heading counts the rows that stand on their own, each of which says why when flagged */
+  /* worst first, each dead-letter queue under its source. The heading counts every place listed, a dead-letter queue
+     under its source too, and every flagged one, on its own row or under its source, says why */
   const ordered = orderPlaces(flows);
   const top = ordered.map((o) => o.row);
-  const judged = top.filter((f) => healthOf(f.name) !== null);
+  const listed = ordered.flatMap((o) => [o.row, ...o.dlqs]);
+  const judged = listed.filter((f) => healthOf(f.name) !== null);
   const fromSpans = data ? queues.some((q) => data.info[q.name]?.healthBasis === "spans") : false;
-  const troubled = top.filter((f) => f.attention);
+  const troubled = listed.filter((f) => f.attention);
   const byKind = (xs: typeof top) => Object.fromEntries((["queue", "topic", "stream"] as const).map((k) => [k, xs.filter((f) => f.kind === k).length]));
-  const kinds = { all: byKind(top), troubled: byKind(troubled) };
+  const kinds = { all: byKind(listed), troubled: byKind(troubled) };
   const mixed = top.some((f) => f.kind !== "queue");
 
   const [name, setName] = useState(flows.find((f) => f.q.name === initialFlow)?.q.name ?? top[0]?.q.name ?? "");
@@ -436,7 +451,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
             <div className="flex items-center gap-2.5 px-4 pt-3.5 pb-3">
               {real && !judged.length && <span aria-hidden data-mark="neutral" className="size-2 shrink-0 rounded-[2px] bg-ink-3" />}
               {(!real || judged.length > 0) && <Verdict size={17} className={`shrink-0 ${troubled.length ? "text-critical" : "text-good"}`} aria-hidden />}
-              <h2 data-attention={troubled.length} className="text-sm font-medium text-ink">{real && !judged.length ? copy.noHealth(top.length) : healthHeading(top.length, judged.length, troubled.length, kinds)}{fromSpans && copy.spansOnly}</h2>
+              <h2 data-attention={troubled.length} className="text-sm font-medium text-ink">{real && !judged.length ? copy.noHealth(listed.length) : healthHeading(listed.length, judged.length, troubled.length, kinds)}{fromSpans && copy.spansOnly}</h2>
             </div>
             <div className={`grid ${ROW_COLS} gap-x-3 border-y border-line bg-sunken/50 px-4 py-1.5 text-xs font-medium text-ink-3`}>
               <span>{mixed ? "Name" : "Queue"}</span>
@@ -460,15 +475,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                         <span className={`mt-0.5 block text-xs text-ink-3 line-clamp-2 [overflow-wrap:anywhere] ${mixed ? "sm:pl-5" : ""}`}>
                           {pathLine(f.q)}<span className="sm:hidden">, <span className="font-mono tabular-nums">{fmtRate(rate(f.inPerMin))}</span>/min</span>
                         </span>
-                        {a && (
-                          <span data-reason="" className={`mt-1 flex items-baseline gap-1.5 text-xs text-ink-2 ${mixed ? "sm:pl-5" : ""}`}>
-                            <span aria-hidden className={`relative top-px size-2 shrink-0 rounded-full ${a.tone === "critical" ? "bg-critical" : "bg-warning"}`} />
-                            <span className="min-w-0 [overflow-wrap:anywhere]">
-                              <span className="font-medium text-ink">{a.why}</span>{a.figure && <>: {a.figure}</>}
-                              {a.inferred && <> <Tooltip content="Worked out from what the spans don't show, not recorded" className="inline-flex align-middle"><KindTag dashed>inferred</KindTag></Tooltip></>}
-                            </span>
-                          </span>
-                        )}
+                        {a && <ReasonLine a={a} className={mixed ? "sm:pl-5" : ""} />}
                       </span>
                       <span className="hidden text-right font-mono text-[13px] text-ink tabular-nums sm:block">{fmtRate(rate(f.inPerMin))}</span>
                       <Tooltip content={f.n ? (worst ? `Worst outcome: ${OUTCOME_LABEL[worst]}` : a ? attentionText(a) : undefined) : undefined} className={`text-right font-mono text-[13px] tabular-nums ${f.n ? (worst ? OUTCOME_TEXT[worst] : a?.tone === "critical" ? "text-critical-text" : "text-serious-text") : "text-ink-3"}`}>{fmtNum(f.n)}</Tooltip>
@@ -484,11 +491,15 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                             <li key={d.name} data-dlq-of={f.name}>
                               <button type="button" aria-pressed={d.name === q.name} onClick={() => pick(d.name)} aria-label={`${d.name}, the dead-letter queue of ${f.name}`}
                                 className={`grid min-h-11 w-full ${ROW_COLS} items-center gap-x-3 py-2 pr-4 pl-10 text-left ${d.name === q.name ? "bg-sunken" : "hover:bg-sunken/60"}`}>
-                                <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
-                                  <Tooltip content={`Dead-letter queue of ${f.name}`} className="truncate text-[13px] text-ink">{d.name}</Tooltip>
-                                  <KindTag>DLQ</KindTag>
-                                  <span className="text-ink-3">{fmtNum(movedIn)} moved in{handled !== undefined && <>, {fmtNum(handled)} handled</>}</span>
-                                  {d.q.dlqAlsoOf?.length ? <span className="text-ink-3">Also the DLQ of {d.q.dlqAlsoOf.join(", ")}.</span> : null}
+                                <span className="min-w-0">
+                                  <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
+                                    <Tooltip content={`Dead-letter queue of ${f.name}`} className="truncate text-[13px] text-ink">{d.name}</Tooltip>
+                                    <KindTag>DLQ</KindTag>
+                                    <span className="text-ink-3">{fmtNum(movedIn)} moved in{handled !== undefined && <>, {fmtNum(handled)} handled</>}</span>
+                                    {d.q.dlqAlsoOf?.length ? <span className="text-ink-3">Also the DLQ of {d.q.dlqAlsoOf.join(", ")}.</span> : null}
+                                  </span>
+                                  {/* a flagged dead-letter queue is counted in the heading, so it says why too (QV-922 §3.3) */}
+                                  {d.attention && <ReasonLine a={d.attention} />}
                                 </span>
                                 <span className="hidden sm:block" />
                                 <span className={`text-right font-mono text-[13px] tabular-nums ${d.n ? "text-critical-text" : "text-ink-3"}`}>{fmtNum(d.n)}</span>

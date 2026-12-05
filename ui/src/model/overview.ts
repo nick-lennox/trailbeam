@@ -1,6 +1,6 @@
 import { RABBITMQ, systemOfQueueUrl } from "../systems.ts";
 import type { Flow } from "../queue/selfhosted.ts";
-import { FAILING_NOW, kindOfKey, spanHealth, streamHealth, topicHealth, type PlaceKind, type Verdict } from "../queue/model.ts";
+import { FAILING_NOW, kindOfKey, spanHealth, streamHealth, topicHealth, unfinishedDeliveries, type PlaceKind, type Verdict } from "../queue/model.ts";
 import { dlqChange, health as healthWhy, type QueueLive, type Tone } from "./queue-live.ts";
 import type { Cause } from "./causes.ts";
 import type { Ev } from "./events.ts";
@@ -33,7 +33,7 @@ export type Queue = {
   via?: { topic: string; publishers: string[] }[];
   /** a topic's subscriptions that reported a delivery, by name */
   subscriptions?: string[];
-  /** a queue's deletes and Lambda successes in the range: a dead-letter queue's row says how many were handled */
+  /** a queue's deletes in the range: a dead-letter queue's row says how many were handled. Left out when a Lambda reads it and nothing was deleted: its successes aren't counted */
   handled?: number;
 };
 /** Sends from a producer to a queue, or receives from a queue by a consumer, per minute. */
@@ -195,6 +195,22 @@ const NO_LIVE: QueueLive = {
 export const flowKind = (f: Pick<Flow, "key" | "kind">): PlaceKind => f.kind ?? kindOfKey(f.key);
 
 /**
+ * The flows with labels unique across kinds. The server's labels are unique within a kind only: a queue and a topic
+ * may both be "orders". The Overview, the sidebar and their links know each place by its label, so a topic or stream
+ * whose label another kind's flow also has is "orders (topic)", as two queues of one name are told apart by their
+ * region or account. A queue keeps its label. The same array when no label is shared.
+ */
+export function kindLabels<F extends Pick<Flow, "key" | "kind" | "queue">>(flows: F[]): F[] {
+  const kinds = new Map<string, Set<PlaceKind>>();
+  for (const f of flows) (kinds.get(f.queue) ?? kinds.set(f.queue, new Set()).get(f.queue)!).add(flowKind(f));
+  if (![...kinds.values()].some((k) => k.size > 1)) return flows;
+  return flows.map((f) => {
+    const k = flowKind(f);
+    return k !== "queue" && kinds.get(f.queue)!.size > 1 ? { ...f, queue: `${f.queue} (${k})` } : f;
+  });
+}
+
+/**
  * The flow a dead-letter queue belongs under (QV-922 §3.1): the server's dlqOf, else every queue in the same account
  * and region whose own `dlq` names it. A queue that is its own source, or a source that isn't listed, has none.
  */
@@ -208,8 +224,10 @@ export function dlqSources(flows: Flow[], f: Flow): Flow[] {
 const closest = (a: InQueueLike["held"][number], b: InQueueLike["held"][number]) =>
   b.receiveCount - a.receiveCount || (a.state === b.state ? (a.state === "in_flight" ? a.leftS - b.leftS : a.sentMs - b.sentMs) : a.state === "in_flight" ? -1 : 1);
 
-export function overviewData<T = unknown, V extends InQueueLike = InQueueLike>(workspace: string, range: string, minutes: number, flows: Flow[], queueData: Record<string, QueueData<T, V>> = {}, now = Date.now(),
+export function overviewData<T = unknown, V extends InQueueLike = InQueueLike>(workspace: string, range: string, minutes: number, given: Flow[], queueData: Record<string, QueueData<T, V>> = {}, now = Date.now(),
   functionEnds: OverviewData["functionEnds"] = {}, extras: OverviewExtras = {}): OverviewData<T, V> {
+  // every map below is by label: a topic and a queue of one name must not share an entry (kindLabels)
+  const flows = kindLabels(given);
   const perMin = (n: number) => Math.round((n / minutes) * 10) / 10;
   const since = now - minutes * 60_000;
   const data: OverviewData<T, V> = { workspace, range, queues: [], sends: [], receives: [], consumers: [], producerPlatform: {}, avgBytes: {}, dlq: {}, places: {}, info: {}, functionEnds, now,
@@ -258,11 +276,14 @@ export function overviewData<T = unknown, V extends InQueueLike = InQueueLike>(w
     const sources = kind === "queue" ? dlqSources(flows, f) : [];
     const inN = kind === "topic" ? f.topic?.published ?? f.sent : kind === "stream" ? f.stream?.put ?? f.sent : f.sent + (f.arrived ?? 0);
     const fns = f.topic?.subscriptions.filter((x) => x.kind === "function") ?? [];
-    const unfinished = kind === "topic" ? fns.reduce((a, x) => a + x.failed + x.probablyDropped, 0) : kind === "stream" && f.stream ? f.stream.willBeRetried + f.stream.blocking : undefined;
+    // per delivery, not per attempt: one delivery dropped after 3 failed attempts is 1 (unfinishedDeliveries)
+    const unfinished = kind === "topic" ? fns.reduce((a, x) => a + unfinishedDeliveries(x), 0) : kind === "stream" && f.stream ? f.stream.willBeRetried + f.stream.blocking : undefined;
     data.queues.push({ name: f.queue, type: fifo ? "FIFO" : "Standard", consumer: f.consumers[0]?.name ?? "", sentPerMin: perMin(f.sent), p95WaitMs: 0,
       stuck: qd?.live.stuck ?? 0, dlq: qd?.live.dlqDepth ?? 0, health: health ?? "good", spark: [],
       ...(systemOfQueueUrl(f.url ?? f.key) === RABBITMQ ? { system: "rabbitmq" as const } : {}),
-      kind, inPerMin: perMin(inN), handled: f.deleted,
+      kind, inPerMin: perMin(inN),
+      // the server counts a queue's deletes, not a Lambda's successes on it: with a Lambda reading it and no delete, "handled" isn't known
+      ...(f.deleted > 0 || !f.consumers.some((c) => c.lambda) ? { handled: f.deleted } : {}),
       ...(unfinished !== undefined ? { unfinished } : {}),
       ...(sources.length ? { dlqOf: sources[0].queue, ...(sources.length > 1 ? { dlqAlsoOf: sources.slice(1).map((x) => x.queue) } : {}) } : {}),
       ...(f.via?.length ? { via: f.via.map((v) => ({ topic: labelOf.get(v.key) ?? v.topic, publishers: v.publishers.map((p) => p.name) })) } : {}),
