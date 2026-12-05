@@ -1938,9 +1938,9 @@ paths:
                 subscriptions:
                 - {id: 111122223333/us-east-1/orders-from-sns, kind: queue, name: orders-from-sns,
                    key: 111122223333/us-east-1/orders-from-sns, delivered: 30, attempts: 30, processed: 0, failed: 0,
-                   probably_dropped: 0, last_ms: 1794855592000, versions: [], p95_handler_ms: null}
+                   probably_dropped: 0, unfinished: 0, last_ms: 1794855592000, versions: [], p95_handler_ms: null}
                 - {id: 21be56ed-a058-49f5-8c98-aedd2564c486, kind: function, name: notify-fn-go, key: null,
-                   delivered: 30, attempts: 30, processed: 26, failed: 4, probably_dropped: 0,
+                   delivered: 30, attempts: 30, processed: 26, failed: 4, probably_dropped: 0, unfinished: 4,
                    last_ms: 1794855592000, versions: [1.2.0], p95_handler_ms: 980}
                 failed_now: false
                 versions: []
@@ -6281,8 +6281,8 @@ components:
           items:
             type: object
             additionalProperties: false
-            required: [id, kind, name, key, delivered, attempts, processed, failed, probably_dropped, last_ms, versions,
-                       p95_handler_ms]
+            required: [id, kind, name, key, delivered, attempts, processed, failed, probably_dropped, unfinished,
+                       last_ms, versions, p95_handler_ms]
             properties:
               id: {type: string}
               kind: {type: string, enum: [queue, function]}
@@ -6293,6 +6293,7 @@ components:
               processed: {type: integer}
               failed: {type: integer}
               probably_dropped: {type: integer}
+              unfinished: {type: integer}
               last_ms: {type: [integer, 'null']}
               versions: {type: array, items: {type: string}}
               p95_handler_ms: {type: [integer, 'null']}
@@ -6460,7 +6461,7 @@ components:
                 The subscriptions some span showed: each queue that received a message through the topic, and each
                 Lambda function SNS delivered to, queues first. A function's `id` is its subscription's ID (else
                 `fn:<faas.name>`) and `name` its service. For a queue, `delivered` and `attempts` are its arrivals,
-                its handling is on its own page, and `processed`, `failed` and `probablyDropped` are 0.
+                its handling is on its own page, and `processed`, `failed`, `probablyDropped` and `unfinished` are 0.
               items: {$ref: '#/components/schemas/TopicSubscription'}
             failedNow: {type: boolean, description: An attempt to deliver to a function failed in the last 5 minutes.}
         stream:
@@ -6525,7 +6526,7 @@ components:
     TopicSubscription:
       type: object
       additionalProperties: false
-      required: [id, kind, name, key, delivered, attempts, processed, failed, probablyDropped, lastMs]
+      required: [id, kind, name, key, delivered, attempts, processed, failed, probablyDropped, unfinished, lastMs]
       properties:
         id: {type: string}
         kind: {type: string, enum: [queue, function]}
@@ -6536,6 +6537,7 @@ components:
         processed: {type: integer}
         failed: {type: integer, description: Failed attempts.}
         probablyDropped: {type: integer, description: 'Deliveries whose 3rd or later attempt, the latest, failed: Lambda probably discarded them. Inferred.'}
+        unfinished: {type: integer, description: 'Deliveries whose latest attempt in the range failed, the probably dropped ones included: one per delivery however many attempts failed. 0 for a queue (its own page counts its handling).'}
         lastMs: {type: [integer, 'null'], description: Null in /api/flows (the hourly rollup keeps no time); set on the topic's series.}
     PlaceFound:
       type: boolean

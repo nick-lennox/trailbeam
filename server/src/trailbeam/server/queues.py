@@ -79,13 +79,14 @@ DLQ_SEEN, AT_MAX, DLQ_RECEIVE = "dlq_seen", "at_max", "dlq_receive"
 # Topics and streams (QV-924; module docstring "Kinds")
 ARRIVED, DROPPED, RETRY, BLOCKING, UNREAD = "arrived", "dropped", "retry", "blocking", "unread"
 WILL_RETRY = "will_retry"
+UNFINISHED = "unfinished"  # an SNS delivery to Lambda whose latest attempt failed (QV-925)
 KINDS = (SEND, RECEIVE, WAIT, NO_SEND, DELETE, DELETE_FAILED, LAMBDA_OK, FAILED, VISIBILITY, DLQ_SEEN, AT_MAX,
-         DLQ_RECEIVE, ARRIVED, DROPPED, RETRY, BLOCKING, UNREAD, WILL_RETRY)
+         DLQ_RECEIVE, ARRIVED, DROPPED, RETRY, BLOCKING, UNREAD, WILL_RETRY, UNFINISHED)
 HANDLER_KINDS = (DELETE, DELETE_FAILED, LAMBDA_OK, FAILED)  # p95 time in handler
 # what the flows count: queue_rollup's. WAIT, NO_SEND, LAMBDA_OK and FAILED and the kinds from ARRIVED on are counted
 # from schema 37 (Postgres 31), which built the rollup again with them (QV-924).
 FLOW_KINDS = (SEND, RECEIVE, DELETE, DELETE_FAILED, VISIBILITY, DLQ_RECEIVE, WAIT, NO_SEND, LAMBDA_OK, FAILED, ARRIVED,
-              DROPPED, RETRY, BLOCKING, UNREAD, WILL_RETRY)
+              DROPPED, RETRY, BLOCKING, UNREAD, WILL_RETRY, UNFINISHED)
 _FLOW_SQL = ", ".join(f"'{k}'" for k in FLOW_KINDS)
 FLOW_KINDS_SQL = f"kind IN ({_FLOW_SQL})"
 
@@ -403,7 +404,8 @@ def _event(r, kind, k, value=None, peer=None) -> list:
 def _topic_events(rows, publishes) -> list:
     """An SNS delivery straight to Lambda (contract section 29): its attempts and outcomes on the topic's key (the
     ARN its spans carry; topic_key), each with its subscription as ``peer``; ``wait`` from the publish it joins to its
-    first attempt, else ``no_send``; and ``dropped`` at its latest attempt when that is probably dropped."""
+    first attempt, else ``no_send``; ``unfinished`` at its latest attempt when that attempt's outcome is a failure;
+    and ``dropped`` there too when it is probably dropped (an unfinished delivery with DEFAULT_ATTEMPTS or more)."""
     arn = next((a for r in rows if sns.valid_topic_arn(a := sns.attributes(r).get(sns.TOPIC_ARN))), None)
     receives = [r for r in rows if r["kind"] == "receive"]
     k = topic_key(arn) or (receives[0]["queue"] if receives else rows[0]["queue"])
@@ -425,8 +427,10 @@ def _topic_events(rows, publishes) -> list:
             out.append(_event(first, NO_SEND, k, None, _subscription(first)))
         latest = receives[-1]
         o = outcomes.get(latest["row"])
-        if len(receives) >= sns.DEFAULT_ATTEMPTS and o is not None and o["outcome"] != "success":
-            out.append(_event(latest, DROPPED, k, len(receives), _subscription(latest)))
+        if o is not None and o["outcome"] != "success":
+            out.append(_event(latest, UNFINISHED, k, len(receives), _subscription(latest)))
+            if len(receives) >= sns.DEFAULT_ATTEMPTS:
+                out.append(_event(latest, DROPPED, k, len(receives), _subscription(latest)))
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return out
 
@@ -734,7 +738,7 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
             if s["id"] == sid:
                 return s
         s = {"id": sid, "kind": kind, "name": name, "key": k, "delivered": 0, "attempts": 0, "processed": 0,
-             "failed": 0, "probablyDropped": 0, "lastMs": None}
+             "failed": 0, "probablyDropped": 0, "unfinished": 0, "lastMs": None}
         f["topic"]["subscriptions"].append(s)
         return s
 
@@ -772,8 +776,9 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
             arrivals.append((f, peer, n))
         elif t is not None and kind in (WAIT, NO_SEND):
             sub(f, peer or svc or NO_SERVICE, "function", svc or NO_SERVICE, None)["delivered"] += n
-        elif t is not None and kind in (LAMBDA_OK, FAILED, DROPPED):
-            field = {LAMBDA_OK: "processed", FAILED: "failed", DROPPED: "probablyDropped"}[kind]
+        elif t is not None and kind in (LAMBDA_OK, FAILED, DROPPED, UNFINISHED):
+            field = {LAMBDA_OK: "processed", FAILED: "failed", DROPPED: "probablyDropped",
+                     UNFINISHED: "unfinished"}[kind]
             sub(f, peer or svc or NO_SERVICE, "function", svc or NO_SERVICE, None)[field] += n
         elif st is not None and kind in (LAMBDA_OK, RETRY, BLOCKING, WILL_RETRY, UNREAD):
             field = {LAMBDA_OK: "processed", RETRY: "retries", BLOCKING: "blocking", WILL_RETRY: "willBeRetried",
@@ -929,7 +934,7 @@ def topic_series(rows: Iterable, arrivals: Iterable, entries: Iterable, step_s: 
         s = subs.get(sid)
         if s is None:
             s = subs[sid] = {"id": sid, "kind": kind, "name": name, "key": k, "delivered": 0, "attempts": 0,
-                             "processed": 0, "failed": 0, "probably_dropped": 0, "last_ms": None,
+                             "processed": 0, "failed": 0, "probably_dropped": 0, "unfinished": 0, "last_ms": None,
                              "_handler": [], "versions": set()}
         return s
 
@@ -964,6 +969,8 @@ def topic_series(rows: Iterable, arrivals: Iterable, entries: Iterable, step_s: 
         elif kind == DROPPED:
             x["probably_dropped"] += 1
             s["probably_dropped"] += 1
+        elif kind == UNFINISHED:
+            s["unfinished"] += 1
     for at, k, svc, version in arrivals:
         b(at)["arrived_queues"] += 1
         s = sub(k, "queue", (labels_of or {}).get(k, place_of_key(k).name), k)

@@ -64,9 +64,10 @@ def test_a_topic_or_stream_never_fits_a_queue_of_its_name():
 
 # ---- topics ------------------------------------------------------------------------------------------------------
 
-def sns_spans(failed_in_a_row=1):
+def sns_spans(failed_in_a_row=1, then_ok=False):
     """checkout publishes 2 messages to orders-topic; orders-fn gets each straight from SNS (one fails
-    ``failed_in_a_row`` times), and the SQS queue orders-from-sns gets them through its subscription."""
+    ``failed_in_a_row`` times, then succeeds once more with ``then_ok``), and the SQS queue orders-from-sns gets them
+    through its subscription."""
     p, f, w = Consumer("p", service="checkout"), Consumer("f", service="orders-fn"), Consumer("w", service="fulfil")
     out = []
     for i, sns_id in enumerate(SNS_IDS[:2]):
@@ -74,12 +75,13 @@ def sns_spans(failed_in_a_row=1):
         out.append(p.publish(t, sns_id, start=t - SEC // 10))
         out.append(w.sns_receive(t + SEC, f"m-{i}", f"h-{i}", sns_id=sns_id, queue="orders-from-sns"))
         out.append(w.delete(t + 2 * SEC, f"h-{i}", queue="orders-from-sns"))
-        tries = failed_in_a_row if i == 1 else 1
+        tries = failed_in_a_row + then_ok if i == 1 else 1
         for a in range(tries):
             ta = t + SEC + a * 60 * SEC
+            ok = i == 0 or a == failed_in_a_row
             out.append(f.sns_deliver(ta, sns_id, f"req-{i}-{a}"))
-            out.append(f.sns_outcome(ta + SEC // 2, sns_id, "failed_exception" if i == 1 else "success", f"req-{i}-{a}",
-                                     error_type="TimeoutError" if i == 1 else None))
+            out.append(f.sns_outcome(ta + SEC // 2, sns_id, "success" if ok else "failed_exception", f"req-{i}-{a}",
+                                     error_type=None if ok else "TimeoutError"))
     return out
 
 
@@ -95,9 +97,10 @@ def test_an_sns_fed_queue_names_its_producer_through_the_topic(db, ingest):
     queue_sub, fn_sub = t["topic"]["subscriptions"]
     assert queue_sub == {"id": "000000000000//orders-from-sns", "kind": "queue", "name": "orders-from-sns",
                          "key": "000000000000//orders-from-sns", "delivered": 2, "attempts": 2, "processed": 0,
-                         "failed": 0, "probablyDropped": 0, "lastMs": None}
+                         "failed": 0, "probablyDropped": 0, "unfinished": 0, "lastMs": None}
     assert (fn_sub["kind"], fn_sub["name"], fn_sub["delivered"], fn_sub["attempts"], fn_sub["processed"],
-            fn_sub["failed"], fn_sub["probablyDropped"]) == ("function", "orders-fn", 2, 2, 1, 1, 0)
+            fn_sub["failed"], fn_sub["probablyDropped"], fn_sub["unfinished"]) == (
+        "function", "orders-fn", 2, 2, 1, 1, 0, 1)
     # a publish is one message entered, however many subscriptions it reached (QV-922 design 10)
     assert d["entries"] == {"sent": 0, "published": 2, "put": 0}
 
@@ -107,6 +110,26 @@ def test_three_failed_attempts_are_a_probably_dropped_delivery(db, ingest):
     t = flows_by_key(db)[0][TOPIC]["topic"]
     fn = next(s for s in t["subscriptions"] if s["kind"] == "function")
     assert (fn["delivered"], fn["attempts"], fn["failed"], fn["probablyDropped"]) == (2, 4, 3, 1)
+    assert fn["unfinished"] == 1  # one delivery, however many of its attempts failed (QV-925)
+
+
+def test_unfinished_counts_deliveries_whose_latest_attempt_failed(db, ingest):
+    """failed attempts and dropped deliveries don't add up to unfinished ones: a retry that succeeds ends one."""
+    ingest(*sns_spans(failed_in_a_row=2, then_ok=True))
+    fn = next(s for s in flows_by_key(db)[0][TOPIC]["topic"]["subscriptions"] if s["kind"] == "function")
+    assert (fn["delivered"], fn["attempts"], fn["processed"], fn["failed"], fn["probablyDropped"],
+            fn["unfinished"]) == (2, 4, 2, 2, 0, 0)
+    d = api(db, "topics/orders-topic/series", from_ms=MS - 60_000, to_ms=MS + 600_000, step_s=3600)
+    fn = next(s for s in d["subscriptions"] if s["kind"] == "function")
+    assert (fn["failed"], fn["unfinished"]) == (2, 0)
+
+
+def test_the_topic_series_counts_unfinished_deliveries(db, ingest):
+    ingest(*sns_spans(failed_in_a_row=3))
+    d = api(db, "topics/orders-topic/series", from_ms=MS - 60_000, to_ms=MS + 600_000, step_s=3600)
+    q, fn = d["subscriptions"]
+    assert (q["kind"], q["unfinished"]) == ("queue", 0)
+    assert (fn["failed"], fn["probably_dropped"], fn["unfinished"]) == (3, 1, 1)
 
 
 def test_a_failure_in_the_last_5_minutes_is_failing_now(db, ingest):
