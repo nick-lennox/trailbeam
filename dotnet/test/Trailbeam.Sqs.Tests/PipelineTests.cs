@@ -219,6 +219,56 @@ namespace Trailbeam.Sqs.Tests
             Assert.Equal(new[] { "All" }, all.GetProperty("MessageAttributeNames").EnumerateArray().Select(x => x.GetString()));
         }
 
+        /// <summary>
+        /// QV-948: two overlapping receives with one request object, the first returning while the second is in
+        /// flight. The caller's lists are never replaced or changed, and each call still asks for what Trailbeam needs.
+        /// </summary>
+        [Fact]
+        public async Task OverlappingReceivesOfOneRequestLeaveItAlone()
+        {
+            Install(new Dictionary<string, string> { ["TRAILBEAM_TENANT_ATTRIBUTE"] = "tenant" });
+            var gate = new Gate(2);
+            var stub = new StubSqs(r =>
+            {
+                gate.Pass();
+                return Answer(r);
+            });
+            var system = new List<string> { "SenderId" };
+            var message = new List<string> { "color" };
+            var req = new ReceiveMessageRequest { QueueUrl = Q, MessageSystemAttributeNames = system, MessageAttributeNames = message };
+            using (var sqs = stub.Client())
+            {
+                Task<ReceiveMessageResponse> first = Task.Run(() => sqs.ReceiveMessageAsync(req));
+                gate.Arrived(0);
+                Task<ReceiveMessageResponse> second = Task.Run(() => sqs.ReceiveMessageAsync(req));
+                gate.Arrived(1);
+                Assert.Same(system, req.MessageSystemAttributeNames);
+                Assert.Same(message, req.MessageAttributeNames);
+                gate.Release(0);
+                await first;
+                gate.Release(1);
+                await second;
+            }
+            Assert.Same(system, req.MessageSystemAttributeNames);
+            Assert.Same(message, req.MessageAttributeNames);
+            Assert.Equal(new[] { "SenderId" }, system);
+            Assert.Equal(new[] { "color" }, message);
+#pragma warning disable CS0618
+            Assert.True(req.AttributeNames == null || req.AttributeNames.Count == 0);
+#pragma warning restore CS0618
+            foreach (StubSqs.Req sent in stub.Requests)
+            {
+                var names = sent.Body.GetProperty("MessageSystemAttributeNames").EnumerateArray().Select(x => x.GetString()).ToList();
+                Assert.Contains("SenderId", names);
+                Assert.Contains("ApproximateReceiveCount", names);
+                var messageNames = sent.Body.GetProperty("MessageAttributeNames").EnumerateArray().Select(x => x.GetString()).ToList();
+                Assert.Contains("color", messageNames);
+                Assert.Contains("tenant", messageNames);
+            }
+            Assert.Equal(2, stub.Requests.Count);
+            Assert.Equal(2, _spans.Count(s => s.DisplayName == TrailbeamRuntime.SpanReceive));
+        }
+
         [Fact]
         public async Task ParentIsTheActiveSpan()
         {

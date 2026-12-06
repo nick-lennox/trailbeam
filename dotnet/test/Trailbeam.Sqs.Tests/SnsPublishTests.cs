@@ -286,6 +286,101 @@ namespace Trailbeam.Sqs.Tests
             Assert.Empty(StubSns.Attributes(stub.Requests.Single(), ""));
         }
 
+        /// <summary>
+        /// 21.2 (QV-948): two overlapping publishes of one request object. The first one returns while the second is
+        /// still in flight. The caller's request keeps its own attribute dictionary, unchanged, during and after both
+        /// calls, and each call sends its own publish ID.
+        /// </summary>
+        [Fact]
+        public async Task OverlappingPublishesOfOneRequestLeaveItAlone()
+        {
+            Install(inject: true);
+            var gate = new Gate(2);
+            var stub = new StubSns(form => StubSns.PublishResult("m-" + gate.Pass()));
+            var attrs = new Dictionary<string, MessageAttributeValue>
+            {
+                ["a"] = new MessageAttributeValue { DataType = "String", StringValue = "1" },
+            };
+            var req = new PublishRequest { TopicArn = Topic, Message = "hello", MessageAttributes = attrs };
+            using (var sns = stub.Client())
+            {
+                Task<PublishResponse> first = Task.Run(() => sns.PublishAsync(req));
+                gate.Arrived(0);
+                Task<PublishResponse> second = Task.Run(() => sns.PublishAsync(req));
+                gate.Arrived(1);
+                Assert.Same(attrs, req.MessageAttributes); // not even swapped while the calls are in flight
+                gate.Release(0);
+                await first;
+                gate.Release(1);
+                await second;
+            }
+            Assert.Same(attrs, req.MessageAttributes);
+            Assert.Equal(new[] { "a" }, attrs.Keys);
+            Assert.Equal("1", attrs["a"].StringValue);
+            Assert.Equal(2, _spans.Count);
+            for (int i = 0; i < 2; i++)
+            {
+                Activity span = _spans.Single(s => (string?)Tag(s, "messaging.message.id") == "m-" + i);
+                var sent = StubSns.Attributes(stub.Requests[i], "");
+                Assert.Equal(("String", (string?)"1"), sent["a"]);
+                Assert.Equal(("String", (string?)Tag(span, "trailbeam.sns.publish_id")), sent[Sns.PublishIdAttribute]);
+            }
+            Assert.NotEqual(StubSns.Attributes(stub.Requests[0], "")[Sns.PublishIdAttribute],
+                StubSns.Attributes(stub.Requests[1], "")[Sns.PublishIdAttribute]);
+        }
+
+        /// <summary>The same for a <c>PublishBatch</c>: the caller's entry list, entries and dictionaries all stay theirs.</summary>
+        [Fact]
+        public async Task OverlappingBatchPublishesOfOneRequestLeaveItAlone()
+        {
+            Install(inject: true);
+            var gate = new Gate(2);
+            var stub = new StubSns(form =>
+            {
+                int n = gate.Pass();
+                return StubSns.BatchResult(new[] { ("e1", "m-" + n + "-1", (string?)null), ("e2", "m-" + n + "-2", (string?)null) },
+                    Enumerable.Empty<(string, string)>());
+            });
+            var attrs = new Dictionary<string, MessageAttributeValue>
+            {
+                ["a"] = new MessageAttributeValue { DataType = "String", StringValue = "1" },
+            };
+            var e1 = new PublishBatchRequestEntry { Id = "e1", Message = "one", MessageAttributes = attrs };
+            var e2 = new PublishBatchRequestEntry { Id = "e2", Message = "two" }; // no attributes of its own
+            var entries = new List<PublishBatchRequestEntry> { e1, e2 };
+            var req = new PublishBatchRequest { TopicArn = Topic, PublishBatchRequestEntries = entries };
+            using (var sns = stub.Client())
+            {
+                Task<PublishBatchResponse> first = Task.Run(() => sns.PublishBatchAsync(req));
+                gate.Arrived(0);
+                Task<PublishBatchResponse> second = Task.Run(() => sns.PublishBatchAsync(req));
+                gate.Arrived(1);
+                Assert.Same(attrs, e1.MessageAttributes);
+                gate.Release(0);
+                await first;
+                gate.Release(1);
+                await second;
+            }
+            Assert.Same(entries, req.PublishBatchRequestEntries);
+            Assert.Equal(new[] { e1, e2 }, entries);
+            Assert.Same(attrs, e1.MessageAttributes);
+            Assert.Equal(new[] { "a" }, attrs.Keys);
+            Assert.True(e2.MessageAttributes == null || e2.MessageAttributes.Count == 0);
+            Assert.Equal(4, _spans.Count);
+            var ids = new HashSet<string>();
+            for (int call = 0; call < 2; call++)
+            {
+                for (int i = 1; i <= 2; i++)
+                {
+                    Activity span = _spans.Single(s => (string?)Tag(s, "messaging.message.id") == "m-" + call + "-" + i);
+                    var sent = StubSns.Attributes(stub.Requests[call], "PublishBatchRequestEntries.member." + i + ".");
+                    string id = (string)Tag(span, "trailbeam.sns.publish_id")!;
+                    Assert.Equal(("String", (string?)id), sent[Sns.PublishIdAttribute]);
+                    Assert.True(ids.Add(id));
+                }
+            }
+        }
+
         [Fact]
         public async Task PublishSpanIsChildOfTheActiveSpan()
         {
