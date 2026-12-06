@@ -3,15 +3,15 @@
 **Pre-release, not published yet.** This package is being built in stages under QV-320. The NuGet package ID
 `Trailbeam.Sqs` is a placeholder until the board decides how Trailbeam publishes to NuGet.
 
-Add one line at startup, before the first SQS or SNS client is created, and every SQS call and SNS publish made
-through the AWS SDK for .NET v4 emits the spans of the [Trailbeam span contract](../contract/span-contract.md):
+Add one line at startup, before the first SQS, SNS or Kinesis client is created, and every SQS call, SNS publish and
+Kinesis put made through the AWS SDK for .NET v4 emits the spans of the [Trailbeam span contract](../contract/span-contract.md):
 
 ```csharp
 Trailbeam.Sqs.TrailbeamSqs.Register();
 ```
 
-`Register` adds a pipeline handler to every `AmazonSQSClient` and `AmazonSimpleNotificationServiceClient` created
-after it, through the SDK's `RuntimePipelineCustomizerRegistry`, which is the hook OpenTelemetry.Instrumentation.AWS
+`Register` adds a pipeline handler to every `AmazonSQSClient`, `AmazonSimpleNotificationServiceClient` and
+`AmazonKinesisClient` created after it, through the SDK's `RuntimePipelineCustomizerRegistry`, which is the hook OpenTelemetry.Instrumentation.AWS
 uses too. A client created before the call isn't traced. In an ASP.NET Core or worker app, put it at the top of `Program.cs`, before
 `builder.Services.AddAWSService<IAmazonSQS>()` resolves a client. Calling it again does nothing.
 
@@ -21,9 +21,11 @@ CI. Trailbeam has its own always-on tracer provider and exporter, so the applica
 `OTEL_EXPORTER_OTLP_*` settings (its headers, for one) never apply to Trailbeam's spans. It doesn't change or
 suppress the stock spans.
 
-Requires the AWS SDK for .NET v4 (`AWSSDK.SQS` and `AWSSDK.SimpleNotificationService` 4.0.2.5 or later) on .NET 8 or
-later. The package also depends on `Amazon.Lambda.Core` 2.5.0 and `Amazon.Lambda.SNSEvents` 2.1.0 or later, for the
-[SNS Lambda wrapper](#aws-lambda); an application on version 3 of either gets that one, which the tests run on. It is also built for .NET
+Requires the AWS SDK for .NET v4 (`AWSSDK.SQS`, `AWSSDK.SimpleNotificationService` and `AWSSDK.Kinesis` 4.0.2.5 or
+later) on .NET 8 or later. The package also depends on `Amazon.Lambda.Core` 2.5.0 and `Amazon.Lambda.SNSEvents` 2.1.0
+or later, for the [SNS Lambda wrapper](#aws-lambda); an application on version 3 of either gets that one, which the
+tests run on. The Kinesis Lambda wrapper needs `Amazon.Lambda.KinesisEvents` 3.0.0 or later, the first version built on
+the AWS SDK v4 (tested on 3.0.2). It is also built for .NET
 Standard 2.0 (.NET Framework 4.7.2 and later), which is not tested yet. It depends on `OpenTelemetry.Exporter.OpenTelemetryProtocol`
 1.15.3 or later. .NET has no relocation, so if your application uses OpenTelemetry too, both share one copy of
 its assemblies, at the higher of the two versions. CI runs the kit on .NET 10 with `AWSSDK.SQS` 4.1 and
@@ -39,6 +41,13 @@ OpenTelemetry 1.21. The version matrix is a later stage of QV-320.
 | `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch` | one `trailbeam change_visibility` per receipt handle |
 | `PurgeQueue` | one `trailbeam purge` |
 | SNS `Publish`, `PublishBatch` to a topic | one `trailbeam publish` per message SNS accepted, with the topic, SNS's message ID, body size and FIFO fields (contract section 21.1). A publish to a phone number or mobile endpoint, a failed publish and a failed batch entry have none. |
+| Kinesis `PutRecord`, `PutRecords` | one `trailbeam put_record` per entry, accepted or failed ([span-contract-kinesis.md](../contract/span-contract-kinesis.md) K3): the stream, and the shard ID and sequence number Kinesis gave the record, or the entry's error code. Only the first 500 entries of a `PutRecords` get spans, and only the first one of a longer call Kinesis rejected. A request with no valid `StreamName` or `StreamARN` has none. |
+
+**Kinesis puts** (K3, K6). The handler never changes the request. An entry's `Data` is counted, not read, unless body
+capture is on for the stream (`TRAILBEAM_CAPTURE_BODY_QUEUES` takes stream names too): then it is captured and
+redacted as an SQS body is, or marked `not_text` when it is not UTF-8. The partition key is never exported, capture on
+or off. A record put here joins its deliveries to a Lambda function wrapped by any language's
+[Kinesis wrapper](#aws-lambda), by stream, shard and sequence number.
 
 **SNS publishes** (contract section 21). Before a publish is sent, the handler gives each message a
 `trailbeam.publish_id` message attribute, a new UUID, and records it on the message's span. Trailbeam joins the
@@ -145,15 +154,46 @@ The spans' parent is the current `Activity` (OpenTelemetry's Lambda instrumentat
 else the invocation's X-Ray header (`_X_AMZN_TRACE_ID`). Each execution environment is one consumer, named by its
 log stream. Spans are flushed before your code runs and after it, for at most 2 seconds each.
 
-Not yet: the wrapper for `Amazon.Lambda.SQSEvents` (an SQS-triggered function) and for Kinesis (QV-936). The
-conformance kit's Lambda scenario starts with SQS steps, so the SNS wrapper is checked by unit tests against the
-contract's vectors and AWS's sample event, read by the Lambda runtime's own serializer, not on the kit's Lambda
-emulator.
+**A function reading a Kinesis data stream** ([span-contract-kinesis.md](../contract/span-contract-kinesis.md) K4, K5).
+Wrap your handler's body the same way:
+
+```csharp
+public Task<StreamsEventResponse> FunctionHandler(KinesisEvent kinesisEvent, ILambdaContext context) =>
+    TrailbeamKinesisLambdaWrapper.HandleAsync(kinesisEvent, context, async (e, c) =>
+    {
+        // your code, unchanged: return the records that failed in BatchItemFailures, or null
+    });
+```
+
+`HandleAsync` also takes a handler that returns nothing, and `Handle` a synchronous one. Or extend
+`TrailbeamKinesisHandler` and put your code in `HandleKinesisEventAsync(KinesisEvent, ILambdaContext)`. The wrapper
+must know whether the event source mapping reports batch item failures (`FunctionResponseTypes`
+`ReportBatchItemFailures`), since Lambda ignores your response without it: `HandleAsync` reads
+`TRAILBEAM_LAMBDA_REPORT_BATCH_ITEM_FAILURES` (on unless `false`) or takes it as an argument, and the base class has
+`ReportBatchItemFailures` to override (default true).
+
+For each `aws:kinesis` record, the wrapper emits a `trailbeam receive` of kind `kinesis.receive`, exported before your
+code runs, with the stream, shard, sequence number, arrival time and the data's size (and the data, with capture on
+for the stream), and a `trailbeam outcome` of kind `kinesis.outcome` after it. The outcome says what Lambda does
+next, by its checkpoint rule: a throw fails the batch from its first record; a response that lists records makes
+Lambda resume the shard at the lowest one listed, so that record is `from_this_record` and every later one
+`after_earlier_failure`; an identifier that is empty, null or not in the batch fails the whole batch. Trailbeam shows
+a record that keeps failing at the checkpoint as blocking its shard. What your code returns or throws reaches Lambda
+unchanged.
+
+The arrival time differs from the other wrappers in one case: the .NET Lambda serializer reads an
+`approximateArrivalTimestamp` above the last second of the year 9999 as milliseconds, so a hand-written test event
+that gives one in milliseconds shows that time, where the other wrappers drop it (K4). One beyond that range fails the
+invocation in the serializer, before any handler runs.
+
+Not yet: the wrapper for `Amazon.Lambda.SQSEvents` (an SQS-triggered function). The conformance kit's Lambda scenario
+starts with SQS steps, so the SNS and Kinesis wrappers are checked by unit tests against the contract's vectors and
+AWS's sample events, read by the Lambda runtime's own serializer, not on the kit's Lambda emulator.
 
 ## Building
 
 ```
-dotnet test dotnet/test/Trailbeam.Sqs.Tests                    # unit tests (contract vectors, real SQS and SNS clients over a stub HTTP layer, the SNS Lambda wrapper)
+dotnet test dotnet/test/Trailbeam.Sqs.Tests                    # unit tests (contract vectors, real SQS, SNS and Kinesis clients over a stub HTTP layer, the SNS and Kinesis Lambda wrappers)
 dotnet build -c Release conformance/drivers/dotnet             # the conformance driver
 python conformance/kit.py run conformance/drivers/dotnet/driver.json
 ```

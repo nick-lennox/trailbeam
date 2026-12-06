@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.Lambda.Core;
+using Amazon.Lambda.KinesisEvents;
 using Amazon.Lambda.SNSEvents;
 
 namespace Trailbeam.Sqs
@@ -16,6 +17,11 @@ namespace Trailbeam.Sqs
     /// <c>trailbeam outcome</c> of kind <c>sns.outcome</c>. SNS invokes the function asynchronously: there is no
     /// receipt handle, no receive count and no <c>batchItemFailures</c>.
     ///
+    /// For a function reading a Kinesis data stream (span-contract-kinesis.md K4, K5), shared by
+    /// <see cref="TrailbeamKinesisHandler"/> and <see cref="TrailbeamKinesisLambdaWrapper"/>, it emits one
+    /// <c>kinesis.receive</c> per <c>aws:kinesis</c> record, flushed before the handler runs, and one
+    /// <c>kinesis.outcome</c> after it, by Lambda's checkpoint rule for the batch.
+    ///
     /// Nothing the recorder does can fail the invocation or change what the handler returns or throws.
     /// </summary>
     internal sealed class LambdaRecorder
@@ -27,6 +33,7 @@ namespace Trailbeam.Sqs
         internal const string KindSnsDeliver = "sns.deliver";
         internal const string KindSnsOutcome = "sns.outcome";
         internal static readonly TimeSpan FlushTimeout = TimeSpan.FromSeconds(2);
+        internal const string EnvReportBatchItemFailures = "TRAILBEAM_LAMBDA_REPORT_BATCH_ITEM_FAILURES";
 
         private readonly Func<string, string?> _env;
 
@@ -153,6 +160,215 @@ namespace Trailbeam.Sqs
             }
             SnsOutcomes(tb, deliveries, context, parent, null);
             return result;
+        }
+
+        // -- Kinesis Data Streams (span-contract-kinesis.md) -------------------------------------------------------
+
+        /// <summary>
+        /// Whether the event source mapping reports batch item failures: true unless
+        /// <c>TRAILBEAM_LAMBDA_REPORT_BATCH_ITEM_FAILURES</c> is <c>false</c>, as for the Java wrapper.
+        /// </summary>
+        internal bool ReportBatchItemFailuresFromEnv()
+        {
+            string? v = _env(EnvReportBatchItemFailures);
+            return v == null || Capture.AsciiLower(v.Trim()) != "false";
+        }
+
+        /// <summary>
+        /// K4: the event's <c>aws:kinesis</c> records that pass K4's checks; any other record gets no span. The Lambda
+        /// serializer has decoded each record's base64 <c>data</c> already; it is read only to count its bytes, unless
+        /// body capture is on for the stream. The partition key is never read.
+        /// </summary>
+        internal static List<Kinesis.Delivery> KinesisRecords(KinesisEvent? kinesisEvent)
+        {
+            var output = new List<Kinesis.Delivery>();
+            if (kinesisEvent?.Records == null)
+            {
+                return output;
+            }
+            foreach (KinesisEvent.KinesisEventRecord r in kinesisEvent.Records)
+            {
+                KinesisEvent.Record? k = r?.Kinesis;
+                if (k == null)
+                {
+                    continue;
+                }
+                Kinesis.Delivery? d = Kinesis.DeliveryOf(r!.EventSource, r.EventSourceARN, r.EventId, k.SequenceNumber,
+                    Kinesis.ArrivalMs(k.ApproximateArrivalTimestamp), k.Data);
+                if (d != null)
+                {
+                    output.Add(d);
+                }
+            }
+            return output;
+        }
+
+        /// <summary>The sequence numbers of every <c>aws:kinesis</c> record, spans or not: what <c>batchItemFailures</c> may name.</summary>
+        internal static List<string> KinesisSequenceNumbers(KinesisEvent? kinesisEvent)
+        {
+            var output = new List<string>();
+            if (kinesisEvent?.Records == null)
+            {
+                return output;
+            }
+            foreach (KinesisEvent.KinesisEventRecord r in kinesisEvent.Records)
+            {
+                string? seq = r == null || r.EventSource != "aws:kinesis" ? null : r.Kinesis?.SequenceNumber;
+                if (Kinesis.ValidSequence(seq))
+                {
+                    output.Add(seq!);
+                }
+            }
+            return output;
+        }
+
+        /// <summary>
+        /// The <c>itemIdentifier</c>s of what a stream handler returned, or null when it returned no list (null, or a
+        /// <see cref="StreamsEventResponse"/> without <c>BatchItemFailures</c>). A null entry, or one without an
+        /// identifier, is null: Lambda can't read it, so it fails the batch (K5).
+        /// </summary>
+        internal static List<string?>? StreamFailureIdentifiers(object? result)
+        {
+            IList<StreamsEventResponse.BatchItemFailure>? items = (result as StreamsEventResponse)?.BatchItemFailures;
+            if (items == null)
+            {
+                return null;
+            }
+            var output = new List<string?>();
+            foreach (StreamsEventResponse.BatchItemFailure? item in items)
+            {
+                output.Add(item?.ItemIdentifier);
+            }
+            return output;
+        }
+
+        /// <summary>
+        /// K4, K5: runs <paramref name="handler"/> on a Kinesis event, with one <c>kinesis.receive</c> before it and one
+        /// <c>kinesis.outcome</c> after it per <c>aws:kinesis</c> record, and returns what it returned or throws what it
+        /// threw. What it returned is read as a <see cref="StreamsEventResponse"/> when
+        /// <paramref name="reportBatchItemFailures"/> is on.
+        /// </summary>
+        internal async Task<T> InvokeKinesisAsync<T>(KinesisEvent kinesisEvent, ILambdaContext? context,
+            Func<KinesisEvent, ILambdaContext, Task<T>> handler, bool reportBatchItemFailures)
+        {
+            List<Kinesis.Delivery> records;
+            try
+            {
+                records = KinesisRecords(kinesisEvent);
+            }
+            catch (Exception e)
+            {
+                TrailbeamEventSource.Log.Failed("lambda records", e);
+                records = new List<Kinesis.Delivery>();
+            }
+            if (records.Count == 0)
+            {
+                return await handler(kinesisEvent, context!).ConfigureAwait(false);
+            }
+            TrailbeamRuntime? tb = null;
+            ActivityContext? parent = null;
+            try
+            {
+                tb = TrailbeamRuntime.Get();
+                parent = Parent(_env);
+                KinesisReceives(tb, records, context, parent);
+            }
+            catch (Exception e)
+            {
+                TrailbeamEventSource.Log.Failed("lambda receive spans", e);
+            }
+            T result;
+            try
+            {
+                result = await handler(kinesisEvent, context!).ConfigureAwait(false);
+            }
+            catch (Exception err)
+            {
+                KinesisOutcomes(tb, kinesisEvent, records, context, parent, null, reportBatchItemFailures, err);
+                throw;
+            }
+            KinesisOutcomes(tb, kinesisEvent, records, context, parent, result, reportBatchItemFailures, null);
+            return result;
+        }
+
+        private void KinesisReceives(TrailbeamRuntime tb, List<Kinesis.Delivery> records, ILambdaContext? context, ActivityContext? parent)
+        {
+            string? clientId = ClientId();
+            // Lambda's poller read the shard out of the wrapper's sight, as for an SQS record (section 2): the span ends
+            // now, its start is not observed, and it has a "returned" tick and no "issued" tick (2a).
+            DateTimeOffset t = DateTimeOffset.UtcNow;
+            CallOrder.Tick returned = CallOrder.Next();
+            string? thread = Thread.CurrentThread.Name;
+            int size = records.Count;
+            for (int index = 0; index < size; index++)
+            {
+                Kinesis.Delivery d = records[index];
+                var b = d.Base(Kinesis.KindReceive);
+                if (d.ArrivalMs != null)
+                {
+                    b.Add(new KeyValuePair<string, object?>("trailbeam.kinesis.arrival_timestamp_ms", d.ArrivalMs.Value));
+                }
+                Faas(b, context);
+                b.Add(new KeyValuePair<string, object?>("trailbeam.batch.size", (long)size));
+                b.Add(new KeyValuePair<string, object?>("trailbeam.batch.index", (long)index));
+                if (d.Data != null)
+                {
+                    try
+                    {
+                        b.AddRange(Kinesis.DataAttrs(tb.Capture, d.Stream, d.Data.Length, d.Data.ToArray));
+                    }
+                    catch (Exception e)
+                    {
+                        TrailbeamEventSource.Log.Failed("record data attributes", e);
+                        b.Add(new KeyValuePair<string, object?>("trailbeam.body.capture_status", Capture.StatusRedactionFailed));
+                    }
+                }
+                b.Add(new KeyValuePair<string, object?>("trailbeam.start_observed", false));
+                tb.Emit(TrailbeamRuntime.SpanReceive, Operation, Source, clientId, d.Stream, null, b, parent, t, t, thread, null, returned);
+            }
+            Flush();
+        }
+
+        private void KinesisOutcomes(TrailbeamRuntime? tb, KinesisEvent kinesisEvent, List<Kinesis.Delivery> records, ILambdaContext? context,
+            ActivityContext? parent, object? result, bool reportBatchItemFailures, Exception? err)
+        {
+            if (tb == null)
+            {
+                return;
+            }
+            try
+            {
+                var decided = Kinesis.DecideOutcomes(KinesisSequenceNumbers(kinesisEvent),
+                    err != null ? null : StreamFailureIdentifiers(result), reportBatchItemFailures, err != null);
+                string? clientId = ClientId();
+                // The outcome is decided now, after the handler returned or threw: one moment, one tick.
+                DateTimeOffset t = DateTimeOffset.UtcNow;
+                CallOrder.Tick tick = CallOrder.Next();
+                string? thread = Thread.CurrentThread.Name;
+                int size = records.Count;
+                for (int index = 0; index < size; index++)
+                {
+                    Kinesis.Delivery d = records[index];
+                    var o = decided[d.SequenceNumber];
+                    var b = d.Base(Kinesis.KindOutcome);
+                    b.Add(new KeyValuePair<string, object?>("trailbeam.outcome", o.Outcome));
+                    b.Add(new KeyValuePair<string, object?>("trailbeam.kinesis.retry", o.Retry));
+                    if (err != null)
+                    {
+                        b.Add(new KeyValuePair<string, object?>("trailbeam.error_type", ErrorType(err)));
+                        Put(b, "trailbeam.error_message", Capture.ErrorMessage(tb.Capture, d.Stream, err.Message));
+                    }
+                    Faas(b, context);
+                    b.Add(new KeyValuePair<string, object?>("trailbeam.batch.size", (long)size));
+                    b.Add(new KeyValuePair<string, object?>("trailbeam.batch.index", (long)index));
+                    tb.Emit(TrailbeamRuntime.SpanOutcome, Operation, Source, clientId, d.Stream, null, b, parent, t, t, thread, tick, tick);
+                }
+                Flush();
+            }
+            catch (Exception e)
+            {
+                TrailbeamEventSource.Log.Failed("lambda outcome spans", e);
+            }
         }
 
         private void SnsReceives(TrailbeamRuntime tb, List<SnsDelivery> deliveries, ILambdaContext? context, ActivityContext? parent)

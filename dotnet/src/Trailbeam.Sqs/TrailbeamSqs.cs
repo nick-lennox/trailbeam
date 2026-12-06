@@ -1,15 +1,16 @@
 using System;
 using Amazon.Runtime;
 using Amazon.Runtime.Internal;
+using Amazon.Kinesis;
 using Amazon.SimpleNotificationService;
 using Amazon.SQS;
 
 namespace Trailbeam.Sqs
 {
     /// <summary>
-    /// Trailbeam for the AWS SDK for .NET: call <see cref="Register"/> once at startup, before the first SQS or SNS
-    /// client is created, and every <see cref="AmazonSQSClient"/> and <see cref="AmazonSimpleNotificationServiceClient"/>
-    /// emits Trailbeam spans.
+    /// Trailbeam for the AWS SDK for .NET: call <see cref="Register"/> once at startup, before the first SQS, SNS or
+    /// Kinesis client is created, and every <see cref="AmazonSQSClient"/>, <see cref="AmazonSimpleNotificationServiceClient"/>
+    /// and <see cref="AmazonKinesisClient"/> emits Trailbeam spans.
     ///
     /// <code>
     /// Trailbeam.Sqs.TrailbeamSqs.Register();
@@ -25,7 +26,7 @@ namespace Trailbeam.Sqs
         private static bool _registered;
 
         /// <summary>
-        /// Adds Trailbeam's pipeline handler to every SQS and SNS client created from now on, through
+        /// Adds Trailbeam's pipeline handler to every SQS, SNS and Kinesis client created from now on, through
         /// <see cref="RuntimePipelineCustomizerRegistry"/> (the hook OpenTelemetry.Instrumentation.AWS uses too). A
         /// client created before this call is not traced. Calling it again does nothing.
         /// </summary>
@@ -59,7 +60,7 @@ namespace Trailbeam.Sqs
         public static string Version => TrailbeamRuntime.Version;
     }
 
-    /// <summary>Adds <see cref="TrailbeamSqsPipelineHandler"/> to SQS and SNS clients.</summary>
+    /// <summary>Adds <see cref="TrailbeamSqsPipelineHandler"/> to SQS, SNS and Kinesis clients.</summary>
     internal sealed class TrailbeamPipelineCustomizer : IRuntimePipelineCustomizer
     {
         internal const string Name = "Trailbeam SQS spans";
@@ -70,7 +71,8 @@ namespace Trailbeam.Sqs
         {
             try
             {
-                if (!typeof(AmazonSQSClient).IsAssignableFrom(type) && !typeof(AmazonSimpleNotificationServiceClient).IsAssignableFrom(type))
+                if (!typeof(AmazonSQSClient).IsAssignableFrom(type) && !typeof(AmazonSimpleNotificationServiceClient).IsAssignableFrom(type)
+                    && !typeof(AmazonKinesisClient).IsAssignableFrom(type))
                 {
                     return;
                 }

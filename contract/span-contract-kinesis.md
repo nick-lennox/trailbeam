@@ -17,11 +17,12 @@ such record holds back every record after it in its shard, for up to the stream'
 
 Scope of 4.2:
 
-- The Python, Node.js and Java packages: the hook for `PutRecord` and `PutRecords` (K3; boto3, AWS SDK v3's
-  `KinesisClient`, the AWS SDK for Java v2 interceptor `TrailbeamKinesisExecutionInterceptor`) and the Lambda wrapper
-  for events whose records have `eventSource` `aws:kinesis` (K4, K5; in Java, `TrailbeamKinesisLambdaWrapper` or
-  `TrailbeamKinesisHandler`, since a Java handler takes one event type), and the Go module (`trailbeamsqs`: the
-  aws-sdk-go-v2 middleware and `WrapKinesisHandler`, with capture always off, QV-938). .NET has none.
+- The Python, Node.js, Java and .NET packages: the hook for `PutRecord` and `PutRecords` (K3; boto3, AWS SDK v3's
+  `KinesisClient`, the AWS SDK for Java v2 interceptor `TrailbeamKinesisExecutionInterceptor`, the AWS SDK for .NET
+  v4 pipeline handler) and the Lambda wrapper for events whose records have `eventSource` `aws:kinesis` (K4, K5; in
+  Java, `TrailbeamKinesisLambdaWrapper` or `TrailbeamKinesisHandler`, since a Java handler takes one event type; in
+  .NET the same two names, QV-936), and the Go module (`trailbeamsqs`: the aws-sdk-go-v2 middleware and
+  `WrapKinesisHandler`, with capture always off, QV-938).
 - Not covered: consumers that read the stream themselves (the Kinesis Client Library, `GetRecords`), records the
   Kinesis Producer Library aggregated (a Lambda record that holds a KPL aggregate is one record here; its user
   records are not split out), DynamoDB Streams, Kinesis Data Firehose, and tumbling windows.
@@ -120,7 +121,7 @@ these checks gets no span. The span is zero-length, `trailbeam.start_observed` `
 | `trailbeam.kinesis.stream_arn` | string | must | `eventSourceARN` |
 | `messaging.message.id` | string | must | `eventID` |
 | `trailbeam.kinesis.shard_id`, `trailbeam.kinesis.sequence_number` | string | must | from `eventID` |
-| `trailbeam.kinesis.arrival_timestamp_ms` | int | when present | `kinesis.approximateArrivalTimestamp` (seconds, with a fraction) in milliseconds, when it is above 0 and under 1e11 seconds (the year 5138). A larger value is not a time in seconds (most likely milliseconds in a hand-written test event), so it is left out rather than multiplied. Kinesis's clock: shown, never used to order steps. The server shows it only up to 253402300799999 ms, the last millisecond of the year 9999 |
+| `trailbeam.kinesis.arrival_timestamp_ms` | int | when present | `kinesis.approximateArrivalTimestamp` (seconds, with a fraction) in milliseconds, when it is above 0 and under 1e11 seconds (the year 5138). A larger value is not a time in seconds (most likely milliseconds in a hand-written test event), so it is left out rather than multiplied. Exception: the .NET Lambda serializer reads a value above 253402300799.999 (the last second of the year 9999) as milliseconds before the wrapper sees it [verified: Amazon.Lambda.Serialization.SystemTextJson 3.0.1], so the .NET wrapper exports that time, and the serializer fails the invocation on a value too large for that. Kinesis's clock: shown, never used to order steps. The server shows it only up to 253402300799999 ms, the last millisecond of the year 9999 |
 | `faas.name`, `faas.invocation_id` | string | must | as section 4.2 |
 | `trailbeam.batch.size`, `trailbeam.batch.index` | int | should | the number of stream records in the event and this record's position |
 | `messaging.message.body.size` | int | should | the decoded size of `kinesis.data`, worked out from the base64 text's length |
@@ -288,11 +289,13 @@ Not verified (they need a run on AWS):
 [`span-contract-kinesis-vectors.json`](span-contract-kinesis-vectors.json): the spans of `PutRecord(s)` calls
 (`put_record`), K5's rule (`outcomes`) and K4's record checks (`lambda_records`). Each package that implements this
 file checks them (Python: `python/tests/test_kinesis.py`; Node.js: `node/test/kinesis.test.js`; Java:
-`java/src/test/java/app/trailbeam/sqs/KinesisTest.java`; Go: `go/trailbeamsqs/kinesis_test.go`, which plays the
-capture cases with capture off and skips the arrival time too large for a float, an event aws-lambda-go fails to decode
-before any handler runs). The store's behaviour is in
-`python/tests/conformance/test_kinesis_conformance.py`. The conformance kit plays K4 and K5 against each Lambda
-wrapper in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step 7).
+`java/src/test/java/app/trailbeam/sqs/KinesisTest.java`; .NET: `dotnet/test/Trailbeam.Sqs.Tests/KinesisTests.cs`;
+Go: `go/trailbeamsqs/kinesis_test.go`, which plays the capture cases with capture off and skips the arrival time too
+large for a float, an event aws-lambda-go fails to decode before any handler runs). The store's behaviour is in
+`python/tests/conformance/test_kinesis_conformance.py`. The conformance kit plays K4 and K5 against the Python, Node.js
+and Java Lambda wrappers in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step 7); .NET and Go have no
+driver for that scenario yet, so their wrappers are checked by their unit tests, on events read by each runtime's
+Lambda serializer.
 
 ## K11. Changes in revision 4.2
 

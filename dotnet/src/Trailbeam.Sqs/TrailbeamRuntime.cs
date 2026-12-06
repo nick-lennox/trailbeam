@@ -276,7 +276,8 @@ namespace Trailbeam.Sqs
                 }
                 tags.Add(new KeyValuePair<string, object?>("trailbeam.order.returned", returned.Value));
             }
-            // A name in attrs replaces the one above (an SNS span's messaging.system.name and trailbeam.kind): one
+            // A name in attrs replaces the one above (an SNS or Kinesis span's messaging.system.name and trailbeam.kind,
+            // a Kinesis span's trailbeam.schema_version 4): one
             // value per name, as an OpenTelemetry attribute set has.
             if (attrs.Count > 0)
             {
@@ -328,6 +329,7 @@ namespace Trailbeam.Sqs
                 case SpanPurge: return "sqs.purge";
                 case SpanOutcome: return "sqs.outcome";
                 case SpanPublish: return "sns.publish";
+                case Kinesis.SpanPutRecord: return Kinesis.KindPutRecord;
                 default: return "sqs.settle";
             }
         }
@@ -337,7 +339,8 @@ namespace Trailbeam.Sqs
             switch (spanName)
             {
                 case SpanSend:
-                case SpanPublish: return "send";
+                case SpanPublish:
+                case Kinesis.SpanPutRecord: return "send";
                 case SpanReceive: return "receive";
                 case SpanPurge: return "purge"; // a custom value: the semantic conventions define none for a purge
                 case SpanOutcome: return "process";
@@ -345,8 +348,9 @@ namespace Trailbeam.Sqs
             }
         }
 
-        /// <summary>The messaging system of a span name's kind: SNS for a publish, else SQS.</summary>
-        internal static string SystemName(string spanName) => spanName == SpanPublish ? Sns.SystemName : "aws.sqs";
+        /// <summary>The messaging system of a span name's kind: SNS for a publish, Kinesis for a put, else SQS.</summary>
+        internal static string SystemName(string spanName) =>
+            spanName == SpanPublish ? Sns.SystemName : spanName == Kinesis.SpanPutRecord ? Kinesis.SystemName : "aws.sqs";
 
         /// <summary>The queue name: the last path segment of the queue URL (section 3).</summary>
         internal static string QueueName(string url)

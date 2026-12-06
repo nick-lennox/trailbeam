@@ -1649,9 +1649,9 @@ That loss is what 3.8 makes visible.
 The Python, Node.js, Java, .NET and Go Lambda wrappers implement this section. A Java handler takes one event type, so
 the jar has a wrapper of its own for SNS, `TrailbeamSnsLambdaWrapper` (and the base class `TrailbeamSnsHandler`); Python's
 and Node.js's one wrapper handles both. The .NET add-on has the same two names (QV-935): `TrailbeamSnsLambdaWrapper.HandleAsync`
-around the handler's body, or the base class `TrailbeamSnsHandler`; it has no wrapper for SQS or Kinesis events yet. Go's
-is `trailbeamsqs.WrapSNSHandler` (and `WrapSNSHandlerWithResult`), for SNS events only (QV-937). HTTP/S subscribers and
-FIFO topics are not covered (Lambda supports SNS triggers for standard topics only).
+around the handler's body, or the base class `TrailbeamSnsHandler`; for Kinesis events it has `TrailbeamKinesisLambdaWrapper`
+(QV-936), and none for SQS yet. Go's is `trailbeamsqs.WrapSNSHandler` (and `WrapSNSHandlerWithResult`), for SNS events only
+(QV-937). HTTP/S subscribers and FIFO topics are not covered (Lambda supports SNS triggers for standard topics only).
 
 ### 29.1 `sns.deliver`
 
