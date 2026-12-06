@@ -65,13 +65,13 @@ answers a narrower question: where did this one message go?
   and, with raw delivery off, the SNS delivery time. If the publisher runs no Trailbeam package, the
   envelope still says which topic it came through ("Arrived via SNS topic …").
 - **SNS delivered straight to Lambda.** A Lambda function subscribed to a topic, with no queue in between, is
-  joined too, when its handler is wrapped by the Python, Node.js or Java Lambda wrapper. Its timeline reads
+  joined too, when its handler is wrapped by the Python, Node.js, Java or .NET Lambda wrapper. Its timeline reads
   publish, then each attempt SNS made through Lambda ("Delivered by SNS to the function, attempt 1"), then the
   handler's outcome, in SNS's and Lambda's words: there is no queue, receive count or visibility timeout. Lambda
   retries a failed attempt twice by default and then discards the event, so when the last attempt fails the
   timeline says it was "probably dropped unless an on-failure destination is set" (Trailbeam does not read the
   function's destinations or retry settings). Not covered: HTTP/S subscribers, FIFO topics (Lambda can't
-  subscribe to them), and the .NET and Go packages, which have no Lambda wrapper.
+  subscribe to them), and the Go package, which has no Lambda wrapper.
 - **Kinesis Data Streams read by Lambda.** A record put on a stream with the Python, Node.js or Java package, and
   delivered to a function wrapped by its Lambda wrapper, is one timeline: "Put on stream …", each time Lambda delivered
   it ("Delivered to the function, attempt 1"), and the handler's outcome, with what Lambda does next. Lambda resumes a

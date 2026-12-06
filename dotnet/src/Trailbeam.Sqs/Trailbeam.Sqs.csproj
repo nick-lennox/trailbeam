@@ -4,8 +4,8 @@
     <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
     <RootNamespace>Trailbeam.Sqs</RootNamespace>
     <PackageId>Trailbeam.Sqs</PackageId>
-    <Description>Trailbeam spans for Amazon SQS from the AWS SDK for .NET v4: one line at startup (TrailbeamSqs.Register()) adds a pipeline handler to every SQS client. Pre-release, not published.</Description>
-    <PackageTags>trailbeam;sqs;aws;opentelemetry</PackageTags>
+    <Description>Trailbeam spans for Amazon SQS from the AWS SDK for .NET v4: one line at startup (TrailbeamSqs.Register()) adds a pipeline handler to every SQS and SNS client; TrailbeamSnsHandler and TrailbeamSnsLambdaWrapper trace SNS-triggered Lambda functions. Pre-release, not published.</Description>
+    <PackageTags>trailbeam;sqs;sns;lambda;aws;opentelemetry</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
   </PropertyGroup>
@@ -13,6 +13,12 @@
   <ItemGroup>
     <!-- AWSSDK v4: the SDK's own MetricsHandler makes the stock span that OpenTelemetry.Instrumentation.AWS records. -->
     <PackageReference Include="AWSSDK.SQS" Version="4.0.2.5" />
+    <!-- SNS Publish and PublishBatch spans (contract section 21), through the same pipeline customizer. -->
+    <PackageReference Include="AWSSDK.SimpleNotificationService" Version="4.0.2.5" />
+    <!-- The SNS-to-Lambda wrapper (contract section 29). The lowest versions that still build for .NET Standard 2.0;
+         an application on a later major version gets that one (the test project runs on 3.x). -->
+    <PackageReference Include="Amazon.Lambda.Core" Version="2.5.0" />
+    <PackageReference Include="Amazon.Lambda.SNSEvents" Version="2.1.0" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.15.3" />
   </ItemGroup>
 
