@@ -20,7 +20,8 @@ Scope of 4.2:
 - The Python, Node.js and Java packages: the hook for `PutRecord` and `PutRecords` (K3; boto3, AWS SDK v3's
   `KinesisClient`, the AWS SDK for Java v2 interceptor `TrailbeamKinesisExecutionInterceptor`) and the Lambda wrapper
   for events whose records have `eventSource` `aws:kinesis` (K4, K5; in Java, `TrailbeamKinesisLambdaWrapper` or
-  `TrailbeamKinesisHandler`, since a Java handler takes one event type). .NET and Go have none.
+  `TrailbeamKinesisHandler`, since a Java handler takes one event type), and the Go module (`trailbeamsqs`: the
+  aws-sdk-go-v2 middleware and `WrapKinesisHandler`, with capture always off, QV-938). .NET has none.
 - Not covered: consumers that read the stream themselves (the Kinesis Client Library, `GetRecords`), records the
   Kinesis Producer Library aggregated (a Lambda record that holds a KPL aggregate is one record here; its user
   records are not split out), DynamoDB Streams, Kinesis Data Firehose, and tumbling windows.
@@ -287,7 +288,9 @@ Not verified (they need a run on AWS):
 [`span-contract-kinesis-vectors.json`](span-contract-kinesis-vectors.json): the spans of `PutRecord(s)` calls
 (`put_record`), K5's rule (`outcomes`) and K4's record checks (`lambda_records`). Each package that implements this
 file checks them (Python: `python/tests/test_kinesis.py`; Node.js: `node/test/kinesis.test.js`; Java:
-`java/src/test/java/app/trailbeam/sqs/KinesisTest.java`). The store's behaviour is in
+`java/src/test/java/app/trailbeam/sqs/KinesisTest.java`; Go: `go/trailbeamsqs/kinesis_test.go`, which plays the
+capture cases with capture off and skips the arrival time too large for a float, an event aws-lambda-go fails to decode
+before any handler runs). The store's behaviour is in
 `python/tests/conformance/test_kinesis_conformance.py`. The conformance kit plays K4 and K5 against each Lambda
 wrapper in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step 7).
 

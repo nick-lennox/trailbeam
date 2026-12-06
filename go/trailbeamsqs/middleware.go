@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/kinesis"
 	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
@@ -24,12 +25,13 @@ const (
 	deserializeID = "TrailbeamSQSParent"
 )
 
-// AppendMiddlewares adds Trailbeam's middleware to apiOptions, so that every SQS and SNS client built from
-// them emits Trailbeam spans. Pass the APIOptions of the aws.Config the clients are made from:
+// AppendMiddlewares adds Trailbeam's middleware to apiOptions, so that every SQS, SNS and Kinesis client built
+// from them emits Trailbeam spans. Pass the APIOptions of the aws.Config the clients are made from:
 //
 //	trailbeamsqs.AppendMiddlewares(&cfg.APIOptions)
 //
-// SNS clients get a trailbeam publish per message published to a topic (contract section 21). Clients of
+// SNS clients get a trailbeam publish per message published to a topic (contract section 21), Kinesis clients a
+// trailbeam put_record per PutRecord(s) entry (span-contract-kinesis.md K3). Clients of
 // other services are left alone. Adding it twice (to the config and again to one client's
 // options) emits each span once.
 func AppendMiddlewares(apiOptions *[]func(*middleware.Stack) error) {
@@ -52,7 +54,7 @@ func addMiddlewares(stack *middleware.Stack) error {
 	return nil
 }
 
-// call is the state of one SQS or SNS call, shared by the two middlewares through the context.
+// call is the state of one SQS, SNS or Kinesis call, shared by the two middlewares through the context.
 type call struct {
 	operation string
 	issued    int64
@@ -102,7 +104,7 @@ func initialize(ctx context.Context, in middleware.InitializeInput, next middlew
 	func() {
 		defer func() { _ = recover() }()
 		r := get()
-		infoOnce("active", "trailbeam: middleware active, SQS and SNS calls are traced (trailbeam "+Version+
+		infoOnce("active", "trailbeam: middleware active, SQS, SNS and Kinesis calls are traced (trailbeam "+Version+
 			", exporting to "+r.endpoint+")")
 		var injected []injection
 		switch p := in.Parameters.(type) {
@@ -164,6 +166,10 @@ func operationName(params interface{}) string {
 			return ""
 		}
 		return "PublishBatch"
+	case *kinesis.PutRecordInput:
+		return "PutRecord"
+	case *kinesis.PutRecordsInput:
+		return "PutRecords"
 	case *sqs.SendMessageInput:
 		return "SendMessage"
 	case *sqs.SendMessageBatchInput:
@@ -263,6 +269,8 @@ func finish(r *runtime, c *call, params, result interface{}, err error, end time
 		if res, ok := result.(*sns.PublishBatchOutput); ok && res != nil && err == nil {
 			onPublishBatch(e, p, res)
 		}
+	case *kinesis.PutRecordInput, *kinesis.PutRecordsInput:
+		onPutRecord(e, params, result, err) // K3: accepted or failed, every entry gets a span
 	default:
 		onSettle(e, params, result, err)
 	}

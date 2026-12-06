@@ -36,7 +36,7 @@ const (
 	spanChangeVisibility = "trailbeam change_visibility"
 	spanPurge            = "trailbeam purge"
 	spanPublish          = "trailbeam publish" // revision 3.4, section 21
-	spanOutcome          = "trailbeam outcome" // section 4.4; here only for SNS deliveries (section 29.2)
+	spanOutcome          = "trailbeam outcome" // section 4.4; here for SNS deliveries (29.2) and stream records (K5)
 
 	systemSQS = "aws.sqs"
 	systemSNS = "aws.sns"
@@ -142,6 +142,7 @@ func (r *runtime) emit(name, queueURL string, attrs []attribute.KeyValue, c *cal
 // spanData is one Trailbeam span: section 3's attributes, then attrs.
 type spanData struct {
 	name, kind, system, operationType, operation, source string
+	schema                                               int64  // 0 means schemaVersion (3); Kinesis spans are 4
 	clientID                                             string // "" means the runtime's service.instance.id
 	queueURL, destination                                string // either may be ""
 	issued                                               int64  // 0: no issued tick (section 2a, a Lambda receive)
@@ -156,9 +157,13 @@ func (r *runtime) emitSpan(d spanData) {
 	if clientID == "" {
 		clientID = r.clientID
 	}
+	schema := d.schema
+	if schema == 0 {
+		schema = schemaVersion
+	}
 	all := make([]attribute.KeyValue, 0, len(d.attrs)+14)
 	all = append(all,
-		attribute.Int64("trailbeam.schema_version", schemaVersion),
+		attribute.Int64("trailbeam.schema_version", schema),
 		attribute.String("trailbeam.kind", d.kind),
 		attribute.String("trailbeam.source", d.source),
 		attribute.String("messaging.system.name", d.system),
