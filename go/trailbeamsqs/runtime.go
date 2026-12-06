@@ -35,6 +35,11 @@ const (
 	spanDelete           = "trailbeam delete"
 	spanChangeVisibility = "trailbeam change_visibility"
 	spanPurge            = "trailbeam purge"
+	spanPublish          = "trailbeam publish" // revision 3.4, section 21
+	spanOutcome          = "trailbeam outcome" // section 4.4; here only for SNS deliveries (section 29.2)
+
+	systemSQS = "aws.sqs"
+	systemSNS = "aws.sns"
 )
 
 // runtime is Trailbeam's state in this process: its own always-on tracer provider (contract section 2), the
@@ -47,6 +52,8 @@ type runtime struct {
 	endpoint string
 	handles  *handleMap
 	pid      int64
+	// snsInject: add trailbeam.publish_id to SNS publishes (section 21.4, TRAILBEAM_SNS_INJECT).
+	snsInject bool
 }
 
 var (
@@ -93,10 +100,11 @@ func Shutdown(ctx context.Context) error {
 func newRuntime(env func(string) string, processor sdktrace.SpanProcessor) *runtime {
 	res := buildResource(env)
 	r := &runtime{
-		endpoint: nonEmpty(env("TRAILBEAM_OTLP_TRACES_ENDPOINT"), defaultEndpoint),
-		hasher:   hasherFromKey(env("TRAILBEAM_RECEIPT_HASH_KEY")),
-		handles:  newHandleMap(handleMaxEntries, handleMaxAge, time.Now),
-		pid:      int64(os.Getpid()),
+		endpoint:  nonEmpty(env("TRAILBEAM_OTLP_TRACES_ENDPOINT"), defaultEndpoint),
+		hasher:    hasherFromKey(env("TRAILBEAM_RECEIPT_HASH_KEY")),
+		handles:   newHandleMap(handleMaxEntries, handleMaxAge, time.Now),
+		pid:       int64(os.Getpid()),
+		snsInject: !isOff(env("TRAILBEAM_SNS_INJECT")),
 	}
 	for _, kv := range res.Attributes() {
 		if kv.Key == "service.instance.id" {
@@ -121,44 +129,70 @@ func newRuntime(env func(string) string, processor sdktrace.SpanProcessor) *runt
 	return r
 }
 
-// emit emits one Trailbeam span with the attributes every Trailbeam span carries (section 3) and attrs on
-// top. The span is the interval [c.start, end] of the SQS call (section 2), with that call's ticks (2a).
+// emit emits one Trailbeam span of an SQS call with the attributes every Trailbeam span carries (section 3)
+// and attrs on top. The span is the interval [c.start, end] of the call (section 2), with its ticks (2a).
 func (r *runtime) emit(name, queueURL string, attrs []attribute.KeyValue, c *call, end time.Time, returned int64) {
-	all := make([]attribute.KeyValue, 0, len(attrs)+14)
+	r.emitSpan(spanData{
+		name: name, kind: kind(name), system: systemSQS, operationType: operationType(name), operation: c.operation,
+		source: "client", queueURL: queueURL, destination: queueName(queueURL), issued: c.issued, returned: returned,
+		start: c.start, end: end, parent: c.getParent(), attrs: attrs,
+	})
+}
+
+// spanData is one Trailbeam span: section 3's attributes, then attrs.
+type spanData struct {
+	name, kind, system, operationType, operation, source string
+	clientID                                             string // "" means the runtime's service.instance.id
+	queueURL, destination                                string // either may be ""
+	issued                                               int64  // 0: no issued tick (section 2a, a Lambda receive)
+	returned                                             int64
+	start, end                                           time.Time
+	parent                                               trace.SpanContext
+	attrs                                                []attribute.KeyValue
+}
+
+func (r *runtime) emitSpan(d spanData) {
+	clientID := d.clientID
+	if clientID == "" {
+		clientID = r.clientID
+	}
+	all := make([]attribute.KeyValue, 0, len(d.attrs)+14)
 	all = append(all,
 		attribute.Int64("trailbeam.schema_version", schemaVersion),
-		attribute.String("trailbeam.kind", kind(name)),
-		attribute.String("trailbeam.source", "client"),
-		attribute.String("messaging.system.name", "aws.sqs"),
-		attribute.String("messaging.operation.type", operationType(name)),
-		attribute.String("messaging.operation.name", c.operation),
-		attribute.String("messaging.client.id", r.clientID),
+		attribute.String("trailbeam.kind", d.kind),
+		attribute.String("trailbeam.source", d.source),
+		attribute.String("messaging.system.name", d.system),
+		attribute.String("messaging.operation.type", d.operationType),
+		attribute.String("messaging.operation.name", d.operation),
+		attribute.String("messaging.client.id", clientID),
 		attribute.Int64("process.pid", r.pid),
 		attribute.String("trailbeam.order.scope", order.scope),
-		attribute.Int64("trailbeam.order.issued", c.issued),
-		attribute.Int64("trailbeam.order.returned", returned),
 	)
-	if queueURL != "" {
-		all = append(all, attribute.String("aws.sqs.queue.url", queueURL))
-		if q := queueName(queueURL); q != "" {
-			all = append(all, attribute.String("messaging.destination.name", q))
-		}
+	if d.issued != 0 {
+		all = append(all, attribute.Int64("trailbeam.order.issued", d.issued))
 	}
-	all = append(all, attrs...)
-	start := c.start
-	if end.Before(start) {
-		start = end
+	all = append(all, attribute.Int64("trailbeam.order.returned", d.returned))
+	if d.queueURL != "" {
+		all = append(all, attribute.String("aws.sqs.queue.url", d.queueURL))
+	}
+	if d.destination != "" {
+		all = append(all, attribute.String("messaging.destination.name", d.destination))
+	}
+	all = append(all, d.attrs...)
+	start := d.start
+	if d.end.Before(start) {
+		start = d.end
 	}
 	opts := []trace.SpanStartOption{trace.WithSpanKind(trace.SpanKindInternal), trace.WithTimestamp(start),
 		trace.WithAttributes(all...)}
 	parent := context.Background()
-	if p := c.getParent(); p.IsValid() {
-		parent = trace.ContextWithSpanContext(parent, p)
+	if d.parent.IsValid() {
+		parent = trace.ContextWithSpanContext(parent, d.parent)
 	} else {
 		opts = append(opts, trace.WithNewRoot())
 	}
-	_, span := r.tracer.Start(parent, name, opts...)
-	span.End(trace.WithTimestamp(end))
+	_, span := r.tracer.Start(parent, d.name, opts...)
+	span.End(trace.WithTimestamp(d.end))
 }
 
 func kind(spanName string) string {
@@ -169,6 +203,8 @@ func kind(spanName string) string {
 		return "sqs.receive"
 	case spanPurge:
 		return "sqs.purge"
+	case spanPublish:
+		return kindSNSPublish
 	default:
 		return "sqs.settle"
 	}
@@ -176,7 +212,7 @@ func kind(spanName string) string {
 
 func operationType(spanName string) string {
 	switch spanName {
-	case spanSend:
+	case spanSend, spanPublish:
 		return "send"
 	case spanReceive:
 		return "receive"
@@ -187,7 +223,7 @@ func operationType(spanName string) string {
 	}
 }
 
-// queueName is the last path segment of the queue URL (section 3).
+// queueName is the last path segment of the queue URL (section 3), or "".
 func queueName(u string) string {
 	u = strings.TrimRight(u, "/")
 	return u[strings.LastIndex(u, "/")+1:]
@@ -265,6 +301,15 @@ func positiveInt(raw string, dflt int) int {
 		return dflt
 	}
 	return v
+}
+
+// isOff: off, false, 0 or no, in any case (section 21.4).
+func isOff(v string) bool {
+	switch strings.ToLower(strings.TrimSpace(v)) {
+	case "off", "false", "0", "no":
+		return true
+	}
+	return false
 }
 
 func nonEmpty(v, dflt string) string {
