@@ -78,7 +78,11 @@ request get spans, whatever the outcome: Kinesis takes at most 500 records per c
 [PutRecords](https://docs.aws.amazon.com/kinesis/latest/APIReference/API_PutRecords.html)) [verified], so it rejects a
 longer request whole, and one span per entry of a request with thousands would fill the exporter's queue (OTel's
 default holds 2,048 spans) and drop the application's other spans. Each of those 500 spans then carries
-`trailbeam.kinesis.entries_dropped`. The package reads no entry past the 500th, and reads an entry's `Data` itself only
+`trailbeam.kinesis.entries_dropped`. When such a request failed as a whole, as Kinesis answers it, only its first entry
+gets a span: the other 499 would all say the same (`failed`, the call's error code, no key), and a producer that
+retries the call would fill that queue in five calls, within one export interval (default `scheduledDelayMillis` 5000,
+[OTel SDK](https://opentelemetry.io/docs/specs/otel/trace/sdk/)) [verified] (QV-911). A request of
+500 or fewer entries keeps a span per entry whatever the outcome. The package reads no entry past the 500th, and reads an entry's `Data` itself only
 when capture is on for the stream (K6); its size it takes without a copy where the SDK allows. The span is the interval of the call (start
 observed, both order ticks), `messaging.operation.type` `send`, `messaging.operation.name` the operation, and:
 
@@ -91,7 +95,7 @@ observed, both order ticks), `messaging.operation.type` `send`, `messaging.opera
 | `messaging.message.id`, `trailbeam.kinesis.shard_id`, `trailbeam.kinesis.sequence_number` | string | must when `ok` | from the response entry. A failed entry was never written: it has **no key** |
 | `trailbeam.error_code` | string | must when `failed` | the entry's `ErrorCode` (`ProvisionedThroughputExceededException`, `InternalFailure`); the call's error code without a namespace when the whole call failed (every entry gets it); `NoSequenceNumber` for an entry answered with neither a sequence number nor an error code |
 | `trailbeam.kinesis.entry_index` | int | must on `PutRecords` | the entry's index in the request. The response's `Records` match the request's in order [verified: PutRecords] |
-| `trailbeam.kinesis.entries_dropped` | int | must when the request has more than 500 entries | the number of entries past the 500th, which got no span |
+| `trailbeam.kinesis.entries_dropped` | int | must when the request has more than 500 entries | the number of the request's entries that got no span: those past the 500th, or all but the first when the call failed as a whole |
 | `messaging.message.body.size` | int | should | the entry's `Data` in bytes |
 | body attributes | | K6 | |
 

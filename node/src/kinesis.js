@@ -139,10 +139,12 @@ function dataAttrs(config, stream, raw, b64) {
  * each with `messaging.destination.name`. `callError`: the call failed as a whole, and every entry with it. An entry
  * Kinesis accepted carries its shard ID and sequence number; a failed one its error code and no key. Nothing is
  * emitted for a request without a valid stream name or ARN. Only the first MAX_PUT_ENTRIES entries get spans, each
- * with `trailbeam.kinesis.entries_dropped` when the request has more.
+ * with `trailbeam.kinesis.entries_dropped` when the request has more; when it has more and the call failed as a whole,
+ * only the first entry gets one.
  */
 // K3: a PutRecords call gets spans for its first 500 entries only, the most Kinesis takes in one call: a longer one is
-// rejected whole, and one span per entry would flood the exporter's queue.
+// rejected whole, and one span per entry would flood the exporter's queue. Such a rejected call gets one span, for its
+// first entry: its other spans would all say the same, and a producer that retries it would fill the queue anyway.
 const MAX_PUT_ENTRIES = 500;
 
 function putRecordAttrs(config, operation, input, output, callError) {
@@ -161,9 +163,10 @@ function putRecordAttrs(config, operation, input, output, callError) {
       if (!Array.isArray(results)) return [];
     }
   }
-  const dropped = Math.max(0, entries.length - MAX_PUT_ENTRIES);
+  const limit = callError !== undefined && entries.length > MAX_PUT_ENTRIES ? 1 : MAX_PUT_ENTRIES;
+  const dropped = Math.max(0, entries.length - limit);
   const out = [];
-  for (let i = 0; i < Math.min(entries.length, MAX_PUT_ENTRIES); i++) {
+  for (let i = 0; i < Math.min(entries.length, limit); i++) {
     const entry = entries[i];
     if (!isObject(entry)) continue;
     if (results !== undefined && (i >= results.length || !isObject(results[i]))) continue;

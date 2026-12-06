@@ -129,10 +129,11 @@ public final class TrailbeamKinesisExecutionInterceptor implements ExecutionInte
           results = Collections.singletonList(result(response));
         }
       } else {
-        // K3: only the first 500 entries get spans, so no more are looked at
+        // K3: only the entries that get spans are looked at
         List<?> records = list(request, "Records");
         requestEntries = records.size();
-        for (Object e : records.subList(0, Math.min(records.size(), Kinesis.MAX_PUT_ENTRIES))) {
+        int limit = Kinesis.putSpanLimit(requestEntries, callError != null);
+        for (Object e : records.subList(0, Math.min(records.size(), limit))) {
           entries.add(e instanceof SdkPojo ? entry((SdkPojo) e) : null);
         }
         if (callError == null) {

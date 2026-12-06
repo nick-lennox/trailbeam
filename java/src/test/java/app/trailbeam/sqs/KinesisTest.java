@@ -295,16 +295,32 @@ class KinesisTest {
         throw new AssertionError("data copied with capture off");
       }));
     }
+    List<Kinesis.Result> ok = new ArrayList<>();
+    for (int i = 0; i < Kinesis.MAX_PUT_ENTRIES; i++) {
+      ok.add(new Kinesis.Result("shardId-000000000000", String.valueOf(i + 1), null));
+    }
+    // an emulator that answers more than 500 entries gets 500 spans
     List<Map<String, Object>> got = Kinesis.putRecordAttrs(Capture.Config.off(), "PutRecords",
-        new String[] {"orders", null}, entries, 100000, null, "ValidationException");
+        new String[] {"orders", null}, entries, 100000, ok, null);
     assertEquals(500, got.size());
     for (int i = 0; i < got.size(); i++) {
       assertEquals((long) i, got.get(i).get("trailbeam.kinesis.entry_index"));
       assertEquals(99500L, got.get(i).get("trailbeam.kinesis.entries_dropped"));
       assertEquals(1L, got.get(i).get("messaging.message.body.size"));
     }
+    // a call Kinesis rejected whole gets one span, not 500 identical ones (QV-911)
+    List<Map<String, Object>> rejected = Kinesis.putRecordAttrs(Capture.Config.off(), "PutRecords",
+        new String[] {"orders", null}, entries, 100000, null, "ValidationException");
+    assertEquals(1, rejected.size());
+    assertEquals(0L, rejected.get(0).get("trailbeam.kinesis.entry_index"));
+    assertEquals(99999L, rejected.get(0).get("trailbeam.kinesis.entries_dropped"));
+    assertEquals("ValidationException", rejected.get(0).get("trailbeam.error_code"));
+    assertEquals(1, Kinesis.putSpanLimit(501, true));
+    assertEquals(500, Kinesis.putSpanLimit(500, true));
+    assertEquals(500, Kinesis.putSpanLimit(501, false));
     List<Map<String, Object>> exact = Kinesis.putRecordAttrs(Capture.Config.off(), "PutRecords",
         new String[] {"orders", null}, entries, 500, null, "ValidationException");
+    assertEquals(500, exact.size());
     assertFalse(exact.get(0).containsKey("trailbeam.kinesis.entries_dropped"));
   }
 

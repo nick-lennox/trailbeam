@@ -108,12 +108,23 @@ for (const c of PUT.cases) {
 test('a PutRecords call gets spans for its first 500 entries only (K3)', () => {
   const config = new capture.Config({});
   const input = { StreamName: 'orders', Records: Array(100000).fill({ Data: new Uint8Array(1), PartitionKey: 'k' }) };
+  // a call Kinesis rejected whole gets one span, not 500 identical ones (QV-911)
   const got = kinesis.putRecordAttrs(config, 'PutRecords', input, undefined, 'ValidationException');
-  assert.strictEqual(got.length, kinesis.MAX_PUT_ENTRIES);
-  assert.strictEqual(got.length, 500);
-  assert.deepStrictEqual(got.map((a) => a['trailbeam.kinesis.entry_index']), [...Array(500).keys()]);
-  assert.ok(got.every((a) => a['trailbeam.kinesis.entries_dropped'] === 99500));
+  assert.strictEqual(got.length, 1);
+  assert.strictEqual(got[0]['trailbeam.kinesis.entry_index'], 0);
+  assert.strictEqual(got[0]['trailbeam.kinesis.entries_dropped'], 99999);
+  assert.strictEqual(got[0]['trailbeam.error_code'], 'ValidationException');
+  const failed500 = kinesis.putRecordAttrs(config, 'PutRecords', { StreamName: 'orders', Records: Array(500).fill({}) },
+    undefined, 'AccessDeniedException');
+  assert.strictEqual(failed500.length, 500);
+  // an emulator that answers more than 500 entries gets 500 spans
   const ok = { ShardId: 'shardId-000000000000', SequenceNumber: '1' };
+  const big = kinesis.putRecordAttrs(config, 'PutRecords', { StreamName: 'orders', Records: Array(501).fill({}) },
+    { Records: Array(501).fill(ok) }, undefined);
+  assert.strictEqual(big.length, kinesis.MAX_PUT_ENTRIES);
+  assert.strictEqual(big.length, 500);
+  assert.deepStrictEqual(big.map((a) => a['trailbeam.kinesis.entry_index']), [...Array(500).keys()]);
+  assert.ok(big.every((a) => a['trailbeam.kinesis.entries_dropped'] === 1));
   const five = kinesis.putRecordAttrs(config, 'PutRecords', { StreamName: 'orders', Records: Array(500).fill({}) },
     { Records: Array(500).fill(ok) }, undefined);
   assert.strictEqual(five.length, 500);

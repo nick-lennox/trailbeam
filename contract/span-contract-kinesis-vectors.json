@@ -187,20 +187,17 @@
      ]
     },
     "records_repeat": 502,
-    "span_count": 500,
+    "span_count": 1,
     "every_span": {
      "trailbeam.result": "failed",
      "trailbeam.error_code": "ValidationException",
-     "trailbeam.kinesis.entries_dropped": 2,
+     "trailbeam.kinesis.entries_dropped": 501,
      "messaging.message.id": null,
      "trailbeam.body.redacted_count": 1
     },
     "spans": [
      {
       "trailbeam.kinesis.entry_index": 0
-     },
-     {
-      "trailbeam.kinesis.entry_index": 1
      }
     ]
    },
