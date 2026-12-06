@@ -298,13 +298,16 @@ func truncate(s string) string {
 
 // Section 21.3's timestamps, as far as Go reads them: aws-lambda-go parses Sns.Timestamp as RFC 3339 before the
 // wrapper sees the event, so an event whose Timestamp is not RFC 3339 does not reach the handler at all. Every
-// vector that decodes must give the contract's value, cut (not rounded) to milliseconds.
+// vector that decodes must give the contract's value, cut (not rounded) to milliseconds, or no value when the
+// contract gives none (an offset such as +00:00, QV-954).
 func TestSNSTimestampVectors(t *testing.T) {
 	var vs [][2]interface{}
 	if err := json.Unmarshal(snsVectors(t)["timestamps"], &vs); err != nil {
 		t.Fatal(err)
 	}
-	decoded := 0
+	// Two more offsets that RFC 3339 allows and 21.3 rejects (QV-954).
+	vs = append(vs, [2]interface{}{"2026-11-23T20:46:14.978+05:00", nil}, [2]interface{}{"2026-11-23T20:46:14.978-00:00", nil})
+	decoded, rejected := 0, 0
 	for _, v := range vs {
 		raw, _ := json.Marshal(v[0])
 		var e events.SNSEntity
@@ -318,8 +321,8 @@ func TestSNSTimestampVectors(t *testing.T) {
 		}
 		want, valid := v[1].(float64)
 		if !valid {
-			// Go accepts a few forms 21.3 rejects (an offset instead of Z); such a value is still a real instant.
-			if d[0].hasTimestamp && !strings.Contains(v[0].(string), "+") {
+			rejected++
+			if d[0].hasTimestamp {
 				t.Errorf("%q: recorded %d, want none", v[0], d[0].timestampMs)
 			}
 			continue
@@ -329,7 +332,7 @@ func TestSNSTimestampVectors(t *testing.T) {
 			t.Errorf("%q: %d (%v), want %d", v[0], d[0].timestampMs, d[0].hasTimestamp, int64(want))
 		}
 	}
-	if decoded < 5 {
-		t.Fatalf("only %d valid timestamps decoded", decoded)
+	if decoded < 5 || rejected < 5 {
+		t.Fatalf("only %d valid and %d rejected timestamps decoded", decoded, rejected)
 	}
 }

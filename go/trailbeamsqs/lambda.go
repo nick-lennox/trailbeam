@@ -82,13 +82,24 @@ func snsDeliveries(event events.SNSEvent) []snsDelivery {
 		d := snsDelivery{topicArn: s.TopicArn, messageID: s.MessageID,
 			subscriptionArn: snsSubscriptionArn(r.EventSubscriptionArn, s.TopicArn),
 			publishID:       snsPublishID(s.MessageAttributes)}
-		// aws-lambda-go has parsed Sns.Timestamp (RFC 3339) already; 21.3 reads it from 1970 on.
-		if !s.Timestamp.IsZero() && s.Timestamp.UnixMilli() >= 0 {
-			d.timestampMs, d.hasTimestamp = s.Timestamp.UnixMilli(), true
+		if t, ok := snsTimestampMs(s.Timestamp); ok {
+			d.timestampMs, d.hasTimestamp = t, true
 		}
 		out = append(out, d)
 	}
 	return out
+}
+
+// snsTimestampMs is Sns.Timestamp in epoch milliseconds when section 21.3 accepts it, as in Python and Node.js
+// (QV-954). aws-lambda-go has already parsed the text as RFC 3339, so the wrapper sees a time.Time, not the
+// text. That parser accepts a zone offset (+00:00, +05:00), which 21.3 rejects, but it gives location UTC only to
+// a value that ends in Z: an offset, even +00:00 with TZ=UTC, gives a fixed zone or Local. Text that is not RFC
+// 3339 fails the whole event in aws-lambda-go, before any handler runs. 21.3 reads a time from 1970 on.
+func snsTimestampMs(t time.Time) (int64, bool) {
+	if t.IsZero() || t.Location() != time.UTC || t.UnixMilli() < 0 {
+		return 0, false
+	}
+	return t.UnixMilli(), true
 }
 
 // snsSubscriptionArn is the record's EventSubscriptionArn when it is <topic ARN>:<ID> with an ID of 1 to 100
