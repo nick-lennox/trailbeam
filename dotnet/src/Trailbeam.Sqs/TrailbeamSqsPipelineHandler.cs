@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
+using System.Reflection;
 using System.Threading;
 using System.Threading.Tasks;
 using Amazon.Runtime;
@@ -118,13 +119,13 @@ namespace Trailbeam.Sqs
                 var call = new Call(op, Thread.CurrentThread.Name, issued, DateTimeOffset.UtcNow, parent);
                 if (request is ReceiveMessageRequest r)
                 {
-                    call.Restore = AddReceiveNames(r, tb.Capture.TenantAttribute);
+                    UseCopy(ec, call, request, WithReceiveNames(r, tb.Capture.TenantAttribute));
                 }
                 else if (request is SnsModel.PublishRequest || request is SnsModel.PublishBatchRequest)
                 {
                     try
                     {
-                        InjectPublishIds(call, request, tb.SnsInject);
+                        UseCopy(ec, call, request, InjectPublishIds(call, request, tb.SnsInject));
                     }
                     catch (Exception e)
                     {
@@ -168,12 +169,39 @@ namespace Trailbeam.Sqs
         }
 
         /// <summary>
+        /// The SDK marshals <see cref="IRequestContext.OriginalRequest"/>, the caller's own object. To send more than
+        /// the caller set, the handler hands this call's request context a copy instead and puts the caller's object
+        /// back when the call returns. The context belongs to this one call, so overlapping calls that share a request
+        /// object (QV-948) never see each other's changes, and the caller's request, lists, entries and attribute
+        /// maps are never written to (section 21.2).
+        /// </summary>
+        private static void UseCopy(IExecutionContext ec, Call call, AmazonWebServiceRequest original, AmazonWebServiceRequest? copy)
+        {
+            if (copy == null)
+            {
+                return;
+            }
+            IRequestContext context = ec.RequestContext;
+            context.OriginalRequest = copy;
+            call.Restore = () => context.OriginalRequest = original;
+        }
+
+        private static readonly MethodInfo MemberwiseCloneMethod =
+            typeof(object).GetMethod("MemberwiseClone", BindingFlags.Instance | BindingFlags.NonPublic)!;
+
+        /// <summary>
+        /// A shallow copy of an SDK model object: every field, including ones a later SDK version adds, so the copy
+        /// sends exactly what the caller's object would. Only fields the handler then replaces on the copy differ.
+        /// </summary>
+        internal static T ShallowCopy<T>(T o) where T : class => (T)MemberwiseCloneMethod.Invoke(o, null)!;
+
+        /// <summary>
         /// Asks for the system attributes Trailbeam needs (section 4.2), the configured tenant attribute and the
         /// Extended Client's size attributes (15.2), keeping everything the caller asked for. That changes what SQS
-        /// returns, not the message's state. The caller's request object is put back as it was after the call (a
-        /// request reused for the next receive is not changed under it); returns the action that does that.
+        /// returns, not the message's state. Returns a copy of the request that asks for them, or null if the caller's
+        /// already does; the caller's request and lists are not changed (see <see cref="UseCopy"/>).
         /// </summary>
-        internal static Action? AddReceiveNames(ReceiveMessageRequest r, string? tenantAttribute)
+        internal static ReceiveMessageRequest? WithReceiveNames(ReceiveMessageRequest r, string? tenantAttribute)
         {
 #pragma warning disable CS0618 // AttributeNames is deprecated for MessageSystemAttributeNames; callers may still use it
             List<string>? legacy = r.AttributeNames;
@@ -201,20 +229,20 @@ namespace Trailbeam.Sqs
                 }
             }
             bool changedSystem = missing.Count > 0;
+            List<string>? newLegacy = null;
+            List<string>? newCurrent = null;
             if (changedSystem)
             {
                 // A caller that uses only the deprecated AttributeNames keeps using it.
                 if (legacy != null && legacy.Count > 0 && (current == null || current.Count == 0))
                 {
-                    var names = new List<string>(legacy);
-                    names.AddRange(missing);
-                    r.AttributeNames = names;
+                    newLegacy = new List<string>(legacy);
+                    newLegacy.AddRange(missing);
                 }
                 else
                 {
-                    var names = current == null ? new List<string>() : new List<string>(current);
-                    names.AddRange(missing);
-                    r.MessageSystemAttributeNames = names;
+                    newCurrent = current == null ? new List<string>() : new List<string>(current);
+                    newCurrent.AddRange(missing);
                 }
             }
 
@@ -237,62 +265,64 @@ namespace Trailbeam.Sqs
                     }
                 }
             }
-            if (changedMessage)
-            {
-                r.MessageAttributeNames = messageAsked;
-            }
             if (!changedSystem && !changedMessage)
             {
                 return null;
             }
-            return () =>
+            ReceiveMessageRequest copy = ShallowCopy(r);
+            if (newLegacy != null)
             {
-                r.AttributeNames = legacy;
-                r.MessageSystemAttributeNames = current;
-                r.MessageAttributeNames = messageNames;
-            };
+                copy.AttributeNames = newLegacy;
+            }
+            if (newCurrent != null)
+            {
+                copy.MessageSystemAttributeNames = newCurrent;
+            }
+            if (changedMessage)
+            {
+                copy.MessageAttributeNames = messageAsked;
+            }
+            return copy;
 #pragma warning restore CS0618
         }
 
         /// <summary>
         /// Section 21.2: adds a <c>trailbeam.publish_id</c> to each message of a <c>Publish</c> or <c>PublishBatch</c>
-        /// that can take one, and records on the call what each message got. The SDK marshals the request object
-        /// itself, so the handler gives each such message a copy of its attribute dictionary and puts the caller's back
-        /// once the call returns (as for a receive): the caller's dictionaries and values are never changed.
+        /// that can take one, and records on the call what each message got. Returns a copy of the request that carries
+        /// the IDs, or null if no message gets one: each such message's copy has a copy of its attribute dictionary,
+        /// and a batch's copy has its own entry list. The caller's request, entries, dictionaries and values are never
+        /// changed (see <see cref="UseCopy"/>).
         /// </summary>
-        private static void InjectPublishIds(Call call, AmazonWebServiceRequest request, bool inject)
+        private static AmazonWebServiceRequest? InjectPublishIds(Call call, AmazonWebServiceRequest request, bool inject)
         {
             var entries = new List<Sns.Entry>();
-            var setters = new List<Action<Dictionary<string, SnsModel.MessageAttributeValue>?>>();
             var originals = new List<Dictionary<string, SnsModel.MessageAttributeValue>?>();
-            if (request is SnsModel.PublishRequest p)
+            var p = request as SnsModel.PublishRequest;
+            var b = request as SnsModel.PublishBatchRequest;
+            SnsModel.PublishBatchRequestEntry?[]? batch = null;
+            if (p != null)
             {
                 entries.Add(new Sns.Entry(p.Message, p.Subject, p.MessageStructure, p.MessageAttributes));
                 originals.Add(p.MessageAttributes);
-                setters.Add(a => p.MessageAttributes = a);
             }
-            else if (request is SnsModel.PublishBatchRequest b && b.PublishBatchRequestEntries != null)
+            else if (b?.PublishBatchRequestEntries != null)
             {
-                foreach (SnsModel.PublishBatchRequestEntry? x in b.PublishBatchRequestEntries.ToArray())
+                batch = b.PublishBatchRequestEntries.ToArray();
+                foreach (SnsModel.PublishBatchRequestEntry? x in batch)
                 {
-                    if (x == null)
-                    {
-                        entries.Add(new Sns.Entry(null, null, null, null));
-                        originals.Add(null);
-                        setters.Add(null!);
-                        continue;
-                    }
-                    entries.Add(new Sns.Entry(x.Message, x.Subject, x.MessageStructure, x.MessageAttributes));
-                    originals.Add(x.MessageAttributes);
-                    setters.Add(a => x.MessageAttributes = a);
+                    entries.Add(x == null
+                        ? new Sns.Entry(null, null, null, null)
+                        : new Sns.Entry(x.Message, x.Subject, x.MessageStructure, x.MessageAttributes));
+                    originals.Add(x?.MessageAttributes);
                 }
             }
             string?[] reasons = Sns.Decide(inject, entries);
             var injected = new KeyValuePair<string, object?>[entries.Count];
-            var restore = new List<Action>();
+            var withId = new Dictionary<string, SnsModel.MessageAttributeValue>?[entries.Count];
+            bool any = false;
             for (int i = 0; i < entries.Count; i++)
             {
-                if (setters[i] == null)
+                if (batch != null && batch[i] == null)
                 {
                     continue;
                 }
@@ -301,23 +331,35 @@ namespace Trailbeam.Sqs
                     injected[i] = new KeyValuePair<string, object?>("trailbeam.sns.publish_id_skipped", reasons[i]);
                     continue;
                 }
-                var original = originals[i];
-                var set = setters[i];
-                set(Sns.WithPublishId(original, out string id));
-                restore.Add(() => set(original));
+                withId[i] = Sns.WithPublishId(originals[i], out string id);
+                any = true;
                 injected[i] = new KeyValuePair<string, object?>("trailbeam.sns.publish_id", id);
             }
             call.Injected = injected;
-            if (restore.Count > 0)
+            if (!any)
             {
-                call.Restore = () =>
-                {
-                    foreach (Action a in restore)
-                    {
-                        a();
-                    }
-                };
+                return null;
             }
+            if (p != null)
+            {
+                SnsModel.PublishRequest copy = ShallowCopy(p);
+                copy.MessageAttributes = withId[0];
+                return copy;
+            }
+            var sent = new List<SnsModel.PublishBatchRequestEntry>(batch!.Length);
+            for (int i = 0; i < batch.Length; i++)
+            {
+                SnsModel.PublishBatchRequestEntry? entry = batch[i];
+                if (entry != null && withId[i] != null)
+                {
+                    entry = ShallowCopy(entry);
+                    entry.MessageAttributes = withId[i];
+                }
+                sent.Add(entry!);
+            }
+            SnsModel.PublishBatchRequest batchCopy = ShallowCopy(b!);
+            batchCopy.PublishBatchRequestEntries = sent;
+            return batchCopy;
         }
 
         // -- after the call --------------------------------------------------------------------------------
@@ -331,9 +373,15 @@ namespace Trailbeam.Sqs
             // Section 2: the span ends when the response (or error) arrived; the returned tick just after.
             DateTimeOffset end = DateTimeOffset.UtcNow;
             CallOrder.Tick returned = CallOrder.Next();
+            // What was sent: this call's copy, if it has one (the spans describe it; their indices are its entries').
+            AmazonWebServiceRequest? request = ec.RequestContext?.OriginalRequest;
             try
             {
-                call.Restore?.Invoke();
+                call.Restore?.Invoke(); // first, so the SDK and outer handlers get the caller's object back whatever happens
+                if (request == null)
+                {
+                    return;
+                }
                 if (call.Parent == null)
                 {
                     // No ambient span: a trace header another handler put on the request (the X-Ray SDK's, say).
@@ -341,7 +389,6 @@ namespace Trailbeam.Sqs
                 }
                 TrailbeamRuntime tb = TrailbeamRuntime.Get();
                 var emit = new Emitter(tb, call, end, returned);
-                AmazonWebServiceRequest request = ec.RequestContext!.OriginalRequest;
                 AmazonWebServiceResponse? response = error == null ? ec.ResponseContext?.Response : null;
                 switch (request)
                 {
