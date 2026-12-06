@@ -36,6 +36,7 @@ namespace Trailbeam.Sqs
         internal const string SpanChangeVisibility = "trailbeam change_visibility";
         internal const string SpanPurge = "trailbeam purge";
         internal const string SpanOutcome = "trailbeam outcome";
+        internal const string SpanPublish = "trailbeam publish";
 
         internal static readonly string Version = ReadVersion();
 
@@ -77,6 +78,7 @@ namespace Trailbeam.Sqs
             _provider = builder.Build()!;
             Hasher = MakeHasher(env("TRAILBEAM_RECEIPT_HASH_KEY"));
             Capture = Sqs.Capture.Config.FromEnv(env);
+            SnsInject = Sns.InjectFromEnv(env(Sns.EnvInject));
             if (Capture.Invalid != null)
             {
                 WarnOnce("capture", "trailbeam: " + Capture.Invalid + " (TRAILBEAM_REDACT_KEYS, TRAILBEAM_REDACT_PATTERNS or "
@@ -143,6 +145,9 @@ namespace Trailbeam.Sqs
 
         /// <summary>Section 15: tenant and opt-in body capture, from the environment.</summary>
         internal Capture.Config Capture { get; }
+
+        /// <summary>Section 21.4: whether publishes get a <c>trailbeam.publish_id</c> (<c>TRAILBEAM_SNS_INJECT</c>).</summary>
+        internal bool SnsInject { get; }
 
         // -- the process-wide runtime ----------------------------------------------------------------------
 
@@ -243,7 +248,7 @@ namespace Trailbeam.Sqs
                 new KeyValuePair<string, object?>("trailbeam.schema_version", (long)SchemaVersion),
                 new KeyValuePair<string, object?>("trailbeam.kind", Kind(name)),
                 new KeyValuePair<string, object?>("trailbeam.source", source),
-                new KeyValuePair<string, object?>("messaging.system.name", "aws.sqs"),
+                new KeyValuePair<string, object?>("messaging.system.name", SystemName(name)),
                 new KeyValuePair<string, object?>("messaging.operation.type", OperationType(name)),
                 new KeyValuePair<string, object?>("messaging.operation.name", operation),
                 new KeyValuePair<string, object?>("messaging.client.id", string.IsNullOrEmpty(clientId) ? ClientId : clientId),
@@ -271,10 +276,23 @@ namespace Trailbeam.Sqs
                 }
                 tags.Add(new KeyValuePair<string, object?>("trailbeam.order.returned", returned.Value));
             }
-            tags.AddRange(attrs);
-            if (end < start)
+            // A name in attrs replaces the one above (an SNS span's messaging.system.name and trailbeam.kind): one
+            // value per name, as an OpenTelemetry attribute set has.
+            if (attrs.Count > 0)
             {
-                start = end;
+                var given = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var kv in attrs)
+                {
+                    given.Add(kv.Key);
+                }
+                tags.RemoveAll(kv => given.Contains(kv.Key));
+            }
+            tags.AddRange(attrs);
+            if (end <= start)
+            {
+                // A zero-length span (a Lambda delivery or outcome, section 2): Activity.Stop() replaces a zero duration
+                // with the time it is called, which would move the end. One tick (100 ns) before the end keeps it exact.
+                start = end - TimeSpan.FromTicks(1);
             }
 
             Activity? saved = Activity.Current;
@@ -309,6 +327,7 @@ namespace Trailbeam.Sqs
                 case SpanReceive: return "sqs.receive";
                 case SpanPurge: return "sqs.purge";
                 case SpanOutcome: return "sqs.outcome";
+                case SpanPublish: return "sns.publish";
                 default: return "sqs.settle";
             }
         }
@@ -317,13 +336,17 @@ namespace Trailbeam.Sqs
         {
             switch (spanName)
             {
-                case SpanSend: return "send";
+                case SpanSend:
+                case SpanPublish: return "send";
                 case SpanReceive: return "receive";
                 case SpanPurge: return "purge"; // a custom value: the semantic conventions define none for a purge
                 case SpanOutcome: return "process";
                 default: return "settle";
             }
         }
+
+        /// <summary>The messaging system of a span name's kind: SNS for a publish, else SQS.</summary>
+        internal static string SystemName(string spanName) => spanName == SpanPublish ? Sns.SystemName : "aws.sqs";
 
         /// <summary>The queue name: the last path segment of the queue URL (section 3).</summary>
         internal static string QueueName(string url)

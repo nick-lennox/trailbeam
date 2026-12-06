@@ -7,13 +7,15 @@ using System.Threading.Tasks;
 using Amazon.Runtime;
 using Amazon.Runtime.Internal;
 using Amazon.SQS.Model;
+using SnsModel = Amazon.SimpleNotificationService.Model;
 
 namespace Trailbeam.Sqs
 {
     /// <summary>
     /// Trailbeam's AWS SDK for .NET pipeline handler: one span per SQS message, receipt handle or purge (contract
-    /// sections 4.1 to 4.3 and 18). <see cref="TrailbeamSqs.Register"/> adds it, before the SDK's
-    /// <c>Marshaller</c>, to every SQS client created afterwards.
+    /// sections 4.1 to 4.3 and 18), and one per message an SNS topic accepted (section 21).
+    /// <see cref="TrailbeamSqs.Register"/> adds it, before the SDK's <c>Marshaller</c>, to every SQS and SNS client
+    /// created afterwards.
     ///
     /// Where it sits: the SDK's own <c>MetricsHandler</c>, the outermost handler, starts the stock span that
     /// OpenTelemetry.Instrumentation.AWS records, so that span is <see cref="Activity.Current"/> here, whichever of
@@ -55,6 +57,9 @@ namespace Trailbeam.Sqs
             internal DateTimeOffset Start { get; }
             internal ActivityContext? Parent { get; set; }
             internal Action? Restore { get; set; }
+
+            /// <summary>Section 21.2, per message of a publish: the publish ID added, or why none was.</summary>
+            internal KeyValuePair<string, object?>[]? Injected { get; set; }
         }
 
         public override void InvokeSync(IExecutionContext executionContext)
@@ -114,6 +119,21 @@ namespace Trailbeam.Sqs
                 {
                     call.Restore = AddReceiveNames(r, tb.Capture.TenantAttribute);
                 }
+                else if (request is SnsModel.PublishRequest || request is SnsModel.PublishBatchRequest)
+                {
+                    try
+                    {
+                        InjectPublishIds(call, request, tb.SnsInject);
+                    }
+                    catch (Exception e)
+                    {
+                        // The publish goes on as the caller made it, and still gets its span.
+                        call.Restore?.Invoke();
+                        call.Restore = null;
+                        call.Injected = null;
+                        TrailbeamEventSource.Log.Failed("publish request", e);
+                    }
+                }
                 return call;
             }
             catch (Exception e)
@@ -135,6 +155,10 @@ namespace Trailbeam.Sqs
                 case ChangeMessageVisibilityRequest _: return "ChangeMessageVisibility";
                 case ChangeMessageVisibilityBatchRequest _: return "ChangeMessageVisibilityBatch";
                 case PurgeQueueRequest _: return "PurgeQueue";
+                // Section 21.1: a publish without a TopicArn (a phone number, a mobile endpoint) has no span and is
+                // not changed.
+                case SnsModel.PublishRequest p: return string.IsNullOrEmpty(p.TopicArn) ? null : "Publish";
+                case SnsModel.PublishBatchRequest p: return string.IsNullOrEmpty(p.TopicArn) ? null : "PublishBatch";
                 default: return null;
             }
         }
@@ -226,6 +250,72 @@ namespace Trailbeam.Sqs
 #pragma warning restore CS0618
         }
 
+        /// <summary>
+        /// Section 21.2: adds a <c>trailbeam.publish_id</c> to each message of a <c>Publish</c> or <c>PublishBatch</c>
+        /// that can take one, and records on the call what each message got. The SDK marshals the request object
+        /// itself, so the handler gives each such message a copy of its attribute dictionary and puts the caller's back
+        /// once the call returns (as for a receive): the caller's dictionaries and values are never changed.
+        /// </summary>
+        private static void InjectPublishIds(Call call, AmazonWebServiceRequest request, bool inject)
+        {
+            var entries = new List<Sns.Entry>();
+            var setters = new List<Action<Dictionary<string, SnsModel.MessageAttributeValue>?>>();
+            var originals = new List<Dictionary<string, SnsModel.MessageAttributeValue>?>();
+            if (request is SnsModel.PublishRequest p)
+            {
+                entries.Add(new Sns.Entry(p.Message, p.Subject, p.MessageStructure, p.MessageAttributes));
+                originals.Add(p.MessageAttributes);
+                setters.Add(a => p.MessageAttributes = a);
+            }
+            else if (request is SnsModel.PublishBatchRequest b && b.PublishBatchRequestEntries != null)
+            {
+                foreach (SnsModel.PublishBatchRequestEntry? x in b.PublishBatchRequestEntries.ToArray())
+                {
+                    if (x == null)
+                    {
+                        entries.Add(new Sns.Entry(null, null, null, null));
+                        originals.Add(null);
+                        setters.Add(null!);
+                        continue;
+                    }
+                    entries.Add(new Sns.Entry(x.Message, x.Subject, x.MessageStructure, x.MessageAttributes));
+                    originals.Add(x.MessageAttributes);
+                    setters.Add(a => x.MessageAttributes = a);
+                }
+            }
+            string?[] reasons = Sns.Decide(inject, entries);
+            var injected = new KeyValuePair<string, object?>[entries.Count];
+            var restore = new List<Action>();
+            for (int i = 0; i < entries.Count; i++)
+            {
+                if (setters[i] == null)
+                {
+                    continue;
+                }
+                if (reasons[i] != null)
+                {
+                    injected[i] = new KeyValuePair<string, object?>("trailbeam.sns.publish_id_skipped", reasons[i]);
+                    continue;
+                }
+                var original = originals[i];
+                var set = setters[i];
+                set(Sns.WithPublishId(original, out string id));
+                restore.Add(() => set(original));
+                injected[i] = new KeyValuePair<string, object?>("trailbeam.sns.publish_id", id);
+            }
+            call.Injected = injected;
+            if (restore.Count > 0)
+            {
+                call.Restore = () =>
+                {
+                    foreach (Action a in restore)
+                    {
+                        a();
+                    }
+                };
+            }
+        }
+
         // -- after the call --------------------------------------------------------------------------------
 
         private static void Finish(Call? call, IExecutionContext ec, Exception? error)
@@ -255,6 +345,8 @@ namespace Trailbeam.Sqs
                     case SendMessageBatchRequest r: OnSendBatch(emit, r, response as SendMessageBatchResponse); break;
                     case ReceiveMessageRequest r: OnReceive(emit, r, response as ReceiveMessageResponse); break;
                     case PurgeQueueRequest r: OnPurge(emit, r, response, error); break;
+                    case SnsModel.PublishRequest r: OnPublish(emit, r, response as SnsModel.PublishResponse); break;
+                    case SnsModel.PublishBatchRequest r: OnPublishBatch(emit, r, response as SnsModel.PublishBatchResponse); break;
                     default: OnSettle(emit, request, response, error); break;
                 }
             }
@@ -283,6 +375,16 @@ namespace Trailbeam.Sqs
             internal void Span(string name, string? queueUrl, List<KeyValuePair<string, object?>> attrs) =>
                 Tb.Emit(name, CallState.Operation, queueUrl, attrs, CallState.Parent, CallState.Start, End,
                     CallState.ThreadName, CallState.Issued, Returned);
+
+            /// <summary>A span to an SNS topic: its name is the destination, and there is no queue URL.</summary>
+            internal void TopicSpan(string name, string topicArn, List<KeyValuePair<string, object?>> attrs) =>
+                Tb.Emit(name, CallState.Operation, "client", Tb.ClientId, Sns.TopicName(topicArn), null, attrs, CallState.Parent,
+                    CallState.Start, End, CallState.ThreadName, CallState.Issued, Returned);
+
+            internal KeyValuePair<string, object?>? Injected(int index) =>
+                CallState.Injected != null && index < CallState.Injected.Length && CallState.Injected[index].Key != null
+                    ? CallState.Injected[index]
+                    : (KeyValuePair<string, object?>?)null;
         }
 
         private static void OnSend(Emitter e, SendMessageRequest req, SendMessageResponse? r)
@@ -358,6 +460,71 @@ namespace Trailbeam.Sqs
                 Contents(e.Tb, b, req.QueueUrl, m.Body, StringValues(m.MessageAttributes), m.MD5OfBody);
                 e.Span(TrailbeamRuntime.SpanReceive, req.QueueUrl, b);
             }
+        }
+
+        /// <summary>Section 21.1: one <c>trailbeam publish</c> for a <c>Publish</c> SNS accepted. A failed one has no span.</summary>
+        private static void OnPublish(Emitter e, SnsModel.PublishRequest req, SnsModel.PublishResponse? r)
+        {
+            if (r == null || string.IsNullOrEmpty(r.MessageId) || string.IsNullOrEmpty(req.TopicArn))
+            {
+                return;
+            }
+            e.TopicSpan(TrailbeamRuntime.SpanPublish, req.TopicArn,
+                PublishAttrs(req.TopicArn, r.MessageId, null, e.Injected(0), req.Message, req.MessageStructure, req.MessageGroupId, r.SequenceNumber));
+        }
+
+        /// <summary>Section 21.1: one <c>trailbeam publish</c> per <c>Successful[]</c> entry, matched to its request entry by <c>Id</c>.</summary>
+        private static void OnPublishBatch(Emitter e, SnsModel.PublishBatchRequest req, SnsModel.PublishBatchResponse? r)
+        {
+            if (r?.Successful == null || string.IsNullOrEmpty(req.TopicArn))
+            {
+                return;
+            }
+            var byId = new Dictionary<string, int>(StringComparer.Ordinal);
+            var sent = req.PublishBatchRequestEntries ?? new List<SnsModel.PublishBatchRequestEntry>();
+            for (int i = 0; i < sent.Count; i++)
+            {
+                if (sent[i]?.Id != null && !byId.ContainsKey(sent[i].Id))
+                {
+                    byId[sent[i].Id] = i;
+                }
+            }
+            foreach (var ok in r.Successful)
+            {
+                if (ok == null || string.IsNullOrEmpty(ok.MessageId))
+                {
+                    continue;
+                }
+                SnsModel.PublishBatchRequestEntry? entry = null;
+                KeyValuePair<string, object?>? injected = null;
+                if (ok.Id != null && byId.TryGetValue(ok.Id, out int index))
+                {
+                    entry = sent[index];
+                    injected = e.Injected(index);
+                }
+                e.TopicSpan(TrailbeamRuntime.SpanPublish, req.TopicArn, PublishAttrs(req.TopicArn, ok.MessageId, ok.Id, injected,
+                    entry?.Message, entry?.MessageStructure, entry?.MessageGroupId, ok.SequenceNumber));
+            }
+        }
+
+        private static List<KeyValuePair<string, object?>> PublishAttrs(string topicArn, string messageId, string? entryId,
+            KeyValuePair<string, object?>? injected, string? message, string? messageStructure, string? groupId, string? sequenceNumber)
+        {
+            var b = Attrs();
+            b.Add(new KeyValuePair<string, object?>("aws.sns.topic.arn", topicArn));
+            b.Add(new KeyValuePair<string, object?>("messaging.message.id", messageId));
+            Put(b, "trailbeam.batch_entry_id", entryId);
+            if (injected != null)
+            {
+                b.Add(injected.Value);
+            }
+            // With MessageStructure json, Message holds one text per protocol: not the size any subscriber gets.
+            if (message != null && Capture.AsciiLower(messageStructure ?? string.Empty) != "json")
+            {
+                b.Add(new KeyValuePair<string, object?>("messaging.message.body.size", Capture.Utf8Length(message)));
+            }
+            Fifo(b, groupId, sequenceNumber);
+            return b;
         }
 
         /// <summary>3.3 (section 18): one span per PurgeQueue call, ok or failed. SQS does not say which messages went.</summary>
