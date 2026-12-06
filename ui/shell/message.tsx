@@ -19,7 +19,7 @@ import { stillInDlq } from "../src/model/dlq.ts";
 import { utc } from "../src/queue/model.ts";
 import { MessageFrame, MessagePage, Redrive, UiLink } from "../src/design/index.ts";
 import { ApiError, bodyAccess, getHealth, getJSON, messageHref, tenantHref, useMe } from "./chrome.tsx";
-import { ShellFrame, ShellSearch } from "./frame.tsx";
+import { ShellFrame, ShellSearch, shellPlaceHref } from "./frame.tsx";
 import { SHELL_REDRIVE, redriveGates, useRedrive } from "./redrive.tsx";
 
 type State = { kind: "loading" } | { kind: "missing" } | { kind: "error"; message: string } | { kind: "not-found"; empty: EmptyStateProps }
@@ -51,6 +51,7 @@ export function shellMessageHrefs(id: string): MessageHrefs {
   return {
     messages: "/",
     queue: (name) => `/?queue=${encodeURIComponent(name)}`,
+    place: (kind, name) => shellPlaceHref(kind, name),
     tenant: tenantHref,
     message: messageHref,
     tab: (k: MessageTab) => (k === "body" ? `${here}&tab=body` : here),

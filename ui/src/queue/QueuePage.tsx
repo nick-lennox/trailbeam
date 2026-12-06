@@ -64,6 +64,8 @@ export type QueuePageProps = {
   afterCloudWatch?: ReactNode;
   /** under the page's parts: the host's footnote (times are in UTC, the JSON link) */
   footer?: ReactNode;
+  /** a line under the heading: "There is also a topic called orders-topic", when a topic or stream shares the name (QV-922 §6) */
+  also?: ReactNode;
 };
 
 const SEND = "var(--color-flow-send)";
@@ -120,7 +122,7 @@ const wordsOf = (d: QueuePageData) => (isRabbit(d.queue) ? RABBITMQ_WORDS : SQS_
 const awsOf = (d: QueuePageData) => (isRabbit(d.queue) ? null : d.aws);
 
 /** "14:30 to 14:32", with dates when the window crosses midnight. */
-const fromTo = (fromMs: number, toMs: number) => {
+export const fromTo = (fromMs: number, toMs: number) => {
   const d = spansDays(fromMs, toMs);
   return `${utc(fromMs, { date: d })} to ${utc(toMs, { date: d })}`;
 };
@@ -128,7 +130,7 @@ const fromTo = (fromMs: number, toMs: number) => {
 /* ── small parts ─────────────────────────────────────────────────────── */
 
 /** A part of the page in the hosted panels' frame: a 13px serif title on a 36px header, then the body. */
-function Panel({ title, right, children, className = "", id, label }: { title: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id?: string; label?: string }) {
+export function Panel({ title, right, children, className = "", id, label }: { title: ReactNode; right?: ReactNode; children: ReactNode; className?: string; id?: string; label?: string }) {
   return (
     <section id={id} aria-label={label} className={`flex scroll-mt-16 flex-col overflow-hidden rounded-card border border-line bg-surface shadow-card ${className}`}>
       <header className="flex min-h-9 shrink-0 flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
@@ -141,15 +143,15 @@ function Panel({ title, right, children, className = "", id, label }: { title: R
 }
 
 /** A heading over a group of panels, in the same face as the panels' titles. */
-const GroupTitle = ({ children }: { children: ReactNode }) => <h2 className="font-serif text-[13px] font-semibold text-ink">{children}</h2>;
+export const GroupTitle = ({ children }: { children: ReactNode }) => <h2 className="font-serif text-[13px] font-semibold text-ink">{children}</h2>;
 
 /** Words where a figure would be: "Not known", "No data". Sans, quieter than a value. */
-const Words = ({ children }: { children: ReactNode }) => <span className="font-sans text-sm font-normal text-ink-3">{children}</span>;
+export const Words = ({ children }: { children: ReactNode }) => <span className="font-sans text-sm font-normal text-ink-3">{children}</span>;
 
-type Cell = { label: string; value: ReactNode; note?: ReactNode; tip?: string; href?: string | null };
+export type Cell = { label: string; value: ReactNode; note?: ReactNode; tip?: string; href?: string | null };
 
 /** The figures someone reads first, in one grid of cells, as the hosted issue page draws them. */
-function Figures({ cells, Link }: { cells: Cell[]; Link: ComponentType<LinkProps> }) {
+export function Figures({ cells, Link }: { cells: Cell[]; Link: ComponentType<LinkProps> }) {
   return (
     // each cell draws its right and bottom rule; the panel clips the outer ones, so a short last row leaves no gap
     <dl className="-mr-px -mb-px grid grid-cols-[repeat(auto-fill,minmax(9.5rem,1fr))] border-t border-line">
@@ -169,7 +171,7 @@ function Figures({ cells, Link }: { cells: Cell[]; Link: ComponentType<LinkProps
 }
 
 /** The queue's health: a dot in its color and the reason, never color alone. */
-function HealthMark({ tone, why, tip }: { tone: Tone; why: string; tip?: string }) {
+export function HealthMark({ tone, why, tip }: { tone: Tone; why: string; tip?: string }) {
   return (
     <Tooltip content={tip} tabIndex={tip ? 0 : undefined} className="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface px-2.5 py-0.5 text-sm text-ink">
       <span aria-hidden className="size-2 rounded-full" style={{ background: TONE[tone] }} />{why}
@@ -211,6 +213,7 @@ function Header({ p, d }: { p: QueuePageProps; d: QueuePageData | null }) {
             {d?.sample && <Badge tone="brand">Sample data</Badge>}
             {console && <a className={link} href={console} target="_blank" rel="noreferrer">Open in the SQS console</a>}
           </div>
+          {p.also && <p className="mt-1.5 text-sm text-ink-2">{p.also}</p>}
         </div>
         {(p.picker || p.rangeNote) && (
           <div className="ml-auto flex flex-col items-end gap-1">
@@ -514,10 +517,10 @@ function Spike({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
 }
 
 /* the design system's table cells, as the hosted tables draw them: sans labels, mono values only */
-const TH = "border-b border-line px-3 py-2 text-left text-xs font-medium whitespace-nowrap text-ink-3";
-const TD = "border-b border-line px-3 py-2.5 align-top";
-const NUM = `${TD} ${mono} text-caption text-ink-2 text-right`;
-const ROW = "[&:last-child>td]:border-b-0 hover:bg-sunken";
+export const TH = "border-b border-line px-3 py-2 text-left text-xs font-medium whitespace-nowrap text-ink-3";
+export const TD = "border-b border-line px-3 py-2.5 align-top";
+export const NUM = `${TD} ${mono} text-caption text-ink-2 text-right`;
+export const ROW = "[&:last-child>td]:border-b-0 hover:bg-sunken";
 
 function triggerLine(t: Trigger) {
   return [
@@ -691,7 +694,7 @@ function Causes({ d, p }: { d: QueuePageData; p: QueuePageProps }) {
 const SPAN_TITLES = ["Sends and handled per minute", "Receives and handled per minute", "p95 time in queue (s)", "p95 time in handler (s)"];
 
 /** The page's frame: the design system's top bar with the host's search, and the page's padding. */
-function Frame({ p, children }: { p: QueuePageProps; children: ReactNode }) {
+export function Frame({ p, children }: { p: Pick<QueuePageProps, "search" | "fresh" | "footer">; children: ReactNode }) {
   return (
     <>
       <TopBar search={p.search} fresh={p.fresh} />

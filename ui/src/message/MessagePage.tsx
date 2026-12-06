@@ -29,6 +29,7 @@ import { SystemBadge } from "../design/SystemBadge.tsx";
 import { isKinesisRecord, isSnsDelivery, shownId, systemOf } from "../systems.ts";
 import { Notices, TimelineView, stepTitles } from "../timeline/Timeline.tsx";
 import { MessageLanes } from "./MessageLanes.tsx";
+import { KindTag } from "../now/places.tsx";
 import { messageDetails, messageLanes, type DetailRow } from "./lanes.ts";
 import { answerFor, consumersOf } from "../summary.ts";
 import type { Notice, Timeline } from "../timeline/types.ts";
@@ -88,7 +89,7 @@ function Details({ rows }: { rows: DetailRow[] }) {
 const shortId = (id: string) => (id.length > 14 ? `${id.slice(0, 8)}…` : id);
 
 /** The breadcrumb and the heading, shared with the page's other states (loading, not found) through MessageFrame. */
-function Crumbs({ href, queue, id, Link }: { href: MessageHrefs; queue?: string; id?: string; Link: ComponentType<LinkProps> }) {
+function Crumbs({ href, queue, place, id, Link }: { href: MessageHrefs; queue?: string; place?: { kind: "topic" | "stream"; name: string }; id?: string; Link: ComponentType<LinkProps> }) {
   return (
     <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-1 text-sm text-ink-3">
       <Link href={href.messages} className="hover:text-ink">Messages</Link>
@@ -96,6 +97,18 @@ function Crumbs({ href, queue, id, Link }: { href: MessageHrefs; queue?: string;
         <>
           <ChevronRight size={14} aria-hidden />
           <Link href={href.queue(queue)} className="font-mono text-caption hover:text-ink">{queue}</Link>
+        </>
+      )}
+      {/* the topic an SNS delivery came through, or the stream a record is on, untruncated (it wraps), linking to its page (QV-922 §10) */}
+      {place && (
+        <>
+          <ChevronRight size={14} aria-hidden />
+          <span data-crumb-place={place.kind} className="inline-flex min-w-0 items-center gap-1.5">
+            {href.place
+              ? <Link href={href.place(place.kind, place.name)} className="font-mono text-caption [overflow-wrap:anywhere] hover:text-ink">{place.name}</Link>
+              : <span className="font-mono text-caption text-ink-2 [overflow-wrap:anywhere]">{place.name}</span>}
+            <KindTag>{place.kind}</KindTag>
+          </span>
         </>
       )}
       {id && (
@@ -139,7 +152,8 @@ export function MessagePage(p: MessagePageProps) {
       <div className="px-8 pt-6 pb-12">
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           {/* an SNS delivery straight to a Lambda function is on no queue: its source_queue is the topic's name */}
-          <Crumbs href={href} queue={isSnsDelivery(t) || isKinesisRecord(t) ? undefined : t.source_queue} id={id} Link={Link} />
+          <Crumbs href={href} queue={isSnsDelivery(t) || isKinesisRecord(t) ? undefined : t.source_queue} id={id} Link={Link}
+            place={isSnsDelivery(t) ? { kind: "topic", name: t.current_queue } : isKinesisRecord(t) ? { kind: "stream", name: t.source_queue } : undefined} />
           {/* the message page has no time range: its link is the message (and the tab open), the same for anyone who can see it */}
           <span className="ml-auto flex items-center gap-4 text-xs">
             <CopyText value={id} label="Copy message ID" />

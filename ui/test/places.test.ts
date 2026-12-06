@@ -73,6 +73,8 @@ test("a topic's unfinished deliveries are counted per delivery, not per failed a
   // never below the probably dropped, and never negative when a delivery started before the range
   assert.equal(unfinishedDeliveries(sub({ delivered: 0, processed: 3, probablyDropped: 1 })), 1);
   assert.equal(unfinishedDeliveries(sub({ delivered: 0, processed: 3 })), 0);
+  // a queue subscription's messages are the queue's: delivered and not "processed" here, but nothing unfinished
+  assert.equal(unfinishedDeliveries(sub({ kind: "queue", delivered: 30, processed: 0 })), 0);
   const d = data([{ ...SERVED_FLOWS.find((f) => f.kind === "topic")!, topic: { published: 1, publishers: [], failedNow: false, subscriptions: [dropped] } }]);
   assert.equal(d.queues[0].unfinished, 1);
 });
@@ -112,7 +114,7 @@ test("orders-topic isn't Healthy while notify-fn-go has 4 failed deliveries, and
   assert.deepEqual(d.receives.filter((e) => e.from === "orders-topic").map((e) => e.to), ["orders-from-sns", "notify-fn-go"]);
   // an SNS-fed queue's In/min counts its arrivals: 0.5, not 0.0
   const ofs = d.queues.find((q) => q.name === "orders-from-sns")!;
-  assert.deepEqual([ofs.sentPerMin, ofs.inPerMin, ofs.via], [0, 0.5, [{ topic: "orders-topic", publishers: ["checkout-java"] }]]);
+  assert.deepEqual([ofs.sentPerMin, ofs.inPerMin, ofs.via], [0, 0.5, [{ topic: "orders-topic", publishers: ["checkout-java"], perMin: 0.5 }]]);
   // a DLQ a Lambda reads with nothing deleted: "handled" isn't known, rather than 0
   const lam = data([queue("jobs-dlq", { received: 4, consumers: [{ name: "jobs-fn", n: 4, lambda: true }] })]).queues[0];
   assert.equal(lam.handled, undefined);
@@ -174,9 +176,12 @@ test("a topic or stream selected: its own words, no SQS settings, and its own pa
     assert.match(card, new RegExp(`href="/${kind}\\?name=${name}"`));
     assert.match(text(card), kind === "topic" ? /Topic page/ : /Stream page/);
   }
-  // an SNS-fed queue names the topic its messages came through instead of "No data"
-  const ofs = text(render("orders-from-sns"));
-  assert.match(ofs, /Arrives through orders-topic , published by checkout-java/);
+  // an SNS-fed queue draws the topic its messages came through as a node on the left, instead of "No data" (QV-922 §11)
+  const ofsHtml = render("orders-from-sns");
+  assert.match(ofsHtml, /data-via="orders-topic"/);
+  const ofs = text(ofsHtml);
+  assert.match(ofs, /Topic, from checkout-java orders-topic/);
+  assert.doesNotMatch(ofs, /No data\. No service reported a send/);
   assert.match(ofs, /Arrived 0\.5 \/min/);
 });
 
@@ -241,7 +246,7 @@ test("a queue and a topic of one name stay apart: each keeps its own verdict, se
   assert.deepEqual(d.sends.filter((e) => e.to === "orders-topic").map((e) => e.from), ["legacy-py"]);
   assert.deepEqual(d.sends.filter((e) => e.to === "orders-topic (topic)").map((e) => e.from), ["checkout-java"]);
   // a queue fed by the topic names it by the topic's label
-  assert.deepEqual(d.queues.find((q) => q.name === "orders-from-sns")!.via, [{ topic: "orders-topic (topic)", publishers: ["checkout-java"] }]);
+  assert.deepEqual(d.queues.find((q) => q.name === "orders-from-sns")!.via, [{ topic: "orders-topic (topic)", publishers: ["checkout-java"], perMin: 0.5 }]);
   const list = listOf(render(undefined, d));
   assert.equal((list.match(/<li data-place="topic">/g) ?? []).length, 1);
   assert.match(text(list), /orders-topic \(topic\) topic/);

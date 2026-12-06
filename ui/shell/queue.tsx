@@ -9,17 +9,17 @@
 */
 import { useEffect, useState } from "react";
 import {
-  QUEUE_PRESETS, flowFor, fromSelfHosted, queueQuery, queueWindow, readQueueUrl, utc,
-  type Flow, type FlowsResponse, type QueueHrefs, type QueuePageData, type QueueRange, type QueueUrl, type SeriesResponse,
+  QUEUE_PRESETS, flowFor, fromSelfHosted, queueQuery, queueWindow, readQueueUrl, redirectOf, utc,
+  type Flow, type FlowsResponse, type OtherPlace, type QueueHrefs, type QueuePageData, type QueueRange, type QueueUrl, type SeriesResponse,
 } from "../src/index.ts";
 import { QueueNowLive, QueuePage, TopBar } from "../src/design/index.ts";
 import type { QueueNowResponse } from "../src/index.ts";
 import { TimePicker } from "../src/explorer/index.ts";
-import { custom, preset, type TimeRange } from "../src/model/index.ts";
+import { custom, flowKind, preset, type TimeRange } from "../src/model/index.ts";
 import type { QueueAwsView } from "../src/queue/types.ts";
 import { ApiError, getHealth, getJSON, useMe } from "./chrome.tsx";
 import { eventsHref } from "./events.tsx";
-import { ShellFrame, ShellSearch } from "./frame.tsx";
+import { ShellFrame, ShellSearch, shellOtherHref } from "./frame.tsx";
 
 export const queueHref = (name: string, at?: string | null) => `/queue?${queueQuery({ name, at: at ?? null })}`;
 const atOf = (f: Pick<Flow, "account" | "region">) => (f.account ? `${f.account}:${f.region ?? ""}` : null);
@@ -27,16 +27,16 @@ const SPAN_REFRESH_MS = 30_000;
 const STUCK_LIMIT = 500;
 
 /** The server's default retention in ms ("7d", "36h"), or null for forever or unknown. */
-function retentionMs(text: string | undefined): number | null {
+export function retentionMs(text: string | undefined): number | null {
   const m = /^(\d+)([smhd])$/.exec(text ?? "");
   if (!m) return null;
   return Number(m[1]) * { s: 1_000, m: 60_000, h: 3_600_000, d: 86_400_000 }[m[2] as "s" | "m" | "h" | "d"];
 }
-const daysText = (ms: number) => (ms % 86_400_000 === 0 ? `${ms / 86_400_000} day${ms === 86_400_000 ? "" : "s"}` : `${Math.round(ms / 3_600_000)} hours`);
+export const daysText = (ms: number) => (ms % 86_400_000 === 0 ? `${ms / 86_400_000} day${ms === 86_400_000 ? "" : "s"}` : `${Math.round(ms / 3_600_000)} hours`);
 
 type Loaded =
   | { kind: "loading" }
-  | { kind: "ok"; data: QueuePageData; now: QueueNowResponse | null; consumer: string }
+  | { kind: "ok"; data: QueuePageData; now: QueueNowResponse | null; consumer: string; others: OtherPlace[] }
   | { kind: "unknown" }
   | { kind: "ambiguous"; flows: Flow[] }
   | { kind: "error"; message: string };
@@ -92,17 +92,24 @@ export function QueueShellPage() {
       getJSON<FlowsResponse>(`/api/flows?${win}`).catch(() => null),
       getJSON<{ messages: unknown[]; next_cursor: string | null }>(`/api/stuck?queue=${encodeURIComponent(u0.name)}&limit=${STUCK_LIMIT}`).catch(() => null),
     ]).then(async ([series, flows, stuck]) => {
+      // an old link to a name only a topic or stream has goes to that page, replacing this one (QV-922 §6): when no
+      // queue has the name and exactly one other place does (the rule agreed with QV-924), by that place's key
+      const go = redirectOf(series);
+      if (go) return live && location.replace(shellOtherHref(go));
       const flow = flows ? flowFor(flows.flows, series.queue) : null;
       if (series.series.length === 0 && !flow) {
         // never seen at all, or only outside the range? /api/flows reads an hourly rollup, so a long window is cheap
         const ever = await getJSON<FlowsResponse>(`/api/flows?since_s=${400 * 86_400}`).catch(() => null);
+        // a server before QV-924 sends no `others`: the one topic or stream of that name among the flows, by the same rule
+        const places = series.others ? [] : (ever?.flows ?? []).filter((f) => f.name === series.queue.name && flowKind(f) !== "queue");
+        if (places.length === 1) return live && location.replace(shellOtherHref({ kind: flowKind(places[0]), key: places[0].key, name: places[0].name }));
         if (ever && !flowFor(ever.flows, series.queue)) return live && setState({ kind: "unknown" });
       }
       // "In ‹queue› now" for a queue AWS was read for, as the hosted page draws it; the page still draws without it
       const now = series.aws?.status === "ok" ? await getJSON<QueueNowResponse>(`/api/queues/${encodeURIComponent(series.queue.key)}/now`).catch(() => null) : null;
       if (!live) return;
       const data = fromSelfHosted({ series, flow, stuck: stuck && { count: stuck.messages.length, more: !!stuck.next_cursor }, endsNow: w.endsNow, awsOn });
-      setState({ kind: "ok", data, now, consumer: flow?.consumers.length === 1 ? flow.consumers[0].name : "" });
+      setState({ kind: "ok", data, now, consumer: flow?.consumers.length === 1 ? flow.consumers[0].name : "", others: (series.others ?? []).filter((o) => o.kind !== "queue") });
     }).catch(async (e: Error) => {
       if (e instanceof ApiError && e.status === 400 && /more than one queue/.test(e.message)) {
         const ever = await getJSON<FlowsResponse>(`/api/flows?since_s=${400 * 86_400}`).catch(() => null);
@@ -195,6 +202,9 @@ export function QueueShellPage() {
               hrefs={{ message: (id) => `/message?id=${encodeURIComponent(id)}`, events: (q) => eventsHref(q, preset("1h", Date.now())) }} />
           </div>
         )}
+        also={state.kind === "ok" && state.others.length > 0 && <>{state.others.map((o, i) => (
+          <span key={`${o.kind}:${o.name}`}>{i > 0 && " "}There is also a {o.kind} called <a className="text-brand hover:underline" href={shellOtherHref(o)}>{o.name}</a>.</span>
+        ))}</>}
         footer={<>Times are in UTC. The same data as JSON: <a className="font-mono text-caption text-brand hover:underline" href={json}>{json}</a></>}
       />
     </ShellFrame>

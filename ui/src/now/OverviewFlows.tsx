@@ -244,6 +244,12 @@ export type OverviewFlowsProps = {
   fresh?: Fresh;
 };
 
+/** What a subscription's "4 failed" counts: deliveries that didn't finish, with the attempts and drops behind them. */
+function subNote(x: NonNullable<Queue["subs"]>[number]): string {
+  const n = (v: number, one: string, many: string) => `${fmtNum(v)} ${v === 1 ? one : many}`;
+  return `${n(x.unfinished, "delivery", "deliveries")} didn't finish: ${n(x.failed, "attempt", "attempts")} failed${x.probablyDropped ? `, ${fmtNum(x.probablyDropped)} probably dropped (inferred)` : ""}.`;
+}
+
 /** A flagged row's reason line (QV-922 §3.3): its verdict's word and the figure behind it, dashed "inferred" when worked out. */
 function ReasonLine({ a, className = "" }: { a: Attention; className?: string }) {
   return (
@@ -324,7 +330,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
     if (f.via?.length) {
       const pubs = [...new Set(f.via.flatMap((v) => v.publishers))];
       const from = [...senders, ...pubs].filter((x, i, xs) => xs.indexOf(x) === i);
-      return `${from.join(", ") || "No publisher reported"} through ${f.via.map((v) => v.topic).join(", ")} to ${consumer}`;
+      return `${from.join(", ") || "No publisher reported"} through ${f.via.map((v) => v.topic ?? "a topic not known").join(", ")} to ${consumer}`;
     }
     return [senders.join(", ") || "No producer reported", consumer].join(" to ");
   };
@@ -400,7 +406,20 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
   /* the drawing: nodes on each side sit level with the points their wires meet the card at */
   const PITCH = 76;
   const rights: Part[] = [...conList.map((c) => ({ kind: "consumer" as const, name: c.name })), ...(cfg.dlq ? [{ kind: "dlq" as const }] : [])];
-  const H = Math.max(264, Math.max(ins.length, rights.length) * PITCH + 36);
+  /* fan-out (QV-922 §11): a queue fed by a topic draws the topic as a node on the left, under any direct senders; a
+     topic's subscriptions and a stream's functions are its right-hand nodes, with a failing wire where they fail */
+  const viaNodes = isQueue ? (q.via ?? []).filter((v): v is { topic: string; publishers: string[]; perMin?: number } => !!v.topic) : [];
+  const viaUnknown = isQueue && (q.via ?? []).some((v) => !v.topic);
+  const nLeft = ins.length + viaNodes.length;
+  const subOf = (name: string) => q.subs?.find((x) => x.name === name);
+  const isFlow = (name: string) => flows.some((f) => f.name === name);
+  const wireTone = (name: string): Tone => {
+    // a subscription with deliveries that didn't finish is red; one whose failed attempts a later attempt put right is amber
+    if (kind === "topic") { const x = subOf(name); return x && x.unfinished > 0 ? "bad" : x && x.failed > 0 ? "warn" : "receive"; }
+    if (kind === "stream") return (q.blocking ?? 0) > 0 ? "bad" : (q.willBeRetried ?? 0) > 0 ? "warn" : "receive";
+    return conTone === "ok" ? "receive" : conTone;
+  };
+  const H = Math.max(264, Math.max(nLeft, rights.length) * PITCH + 36);
   const y = (i: number, n: number) => H / 2 + (i - (n - 1) / 2) * PITCH;
   const port = (i: number, n: number) => H / 2 + (i - (n - 1) / 2) * 22;
   const is = (p: Part) => p.kind === part.kind && (p.kind === "producer" ? part.kind === "producer" && part.name === p.name : p.kind === "consumer" ? p.name === con.name : true);
@@ -412,15 +431,26 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
       is(p) ? "border-accent shadow-[0_0_0_3px_color-mix(in_srgb,var(--color-accent)_18%,transparent)]" : tone === "bad" ? "border-critical/60 hover:border-critical" : "border-line-strong hover:border-ink-3"
     }`,
   });
-  const face = (platform: string, role: string, name: string, color: string) => (
+  const face = (platform: string, role: string, name: string, color: string, extra?: ReactNode, icon?: ReactNode) => (
     <span className="flex h-full items-center gap-2.5">
-      <Tooltip content={PLATFORM_LABEL[platform as keyof typeof PLATFORM_LABEL]} className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-canvas"><PlatformIcon platform={platform} size={18} color={color} /></Tooltip>
-      <span className="min-w-0">
+      {icon ?? <Tooltip content={PLATFORM_LABEL[platform as keyof typeof PLATFORM_LABEL]} className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-canvas"><PlatformIcon platform={platform} size={18} color={color} /></Tooltip>}
+      <span className="min-w-0 flex-1">
         <span className="block truncate text-xs text-ink-3"><Key color={color} />{role}</span>
         <Tooltip content={name} className="block text-sm font-medium text-ink"><MiddleTruncate text={name} /></Tooltip>
       </span>
+      {extra}
     </span>
   );
+  /* a subscription's trouble on its node: its deliveries that didn't finish, "4 failed", counted per delivery, not per attempt */
+  const subExtra = (name: string) => {
+    const x = kind === "topic" ? subOf(name) : undefined;
+    if (!x || !x.unfinished) return undefined;
+    return (
+      <Tooltip content={subNote(x)} className="shrink-0 text-right font-mono text-[13px] font-medium text-critical-text tabular-nums">
+        <span data-sub-failed="">{fmtNum(x.unfinished)}</span><span className="block font-sans text-micro font-normal text-ink-3">failed</span>
+      </Tooltip>
+    );
+  };
   const flowRate = (perMin: number) => ({ n: fmtRate(rate(perMin)), bytes: avg === undefined ? undefined : fmtBytes(rate(perMin) * avg) });
   const Verdict = troubled.length ? CircleAlert : CircleCheck;
 
@@ -551,9 +581,55 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
 
         {/* ── the selected flow ── */}
         <div className="grid min-w-0 gap-4">
+          {/* at phone width a topic's or stream's map is one column, top to bottom: who sends, the place, who it reaches (QV-922 §11) */}
+          {!isQueue && (
+            <section aria-label={`${kind === "topic" ? "Topic" : "Stream"} ${q.name}, in one column`} data-map="column" className={`${panel} overflow-hidden sm:hidden`}>
+              <h2 className="px-4 pt-3.5 text-[15px] font-medium text-ink [overflow-wrap:anywhere]">Messages through {q.name}</h2>
+              <p className="px-4 pt-3 text-xs text-ink-3">{kind === "topic" ? "Publishers" : "Putters"}</p>
+              <ul className="mt-1 divide-y divide-line border-y border-line">
+                {ins.length === 0 && <li className="px-4 py-2.5 text-sm text-ink-3">{words.none}</li>}
+                {ins.map((e) => (
+                  <li key={e.from} className="flex items-baseline gap-3 px-4 py-2.5 text-sm">
+                    <span className="min-w-0 flex-1 text-ink [overflow-wrap:anywhere]">{e.from}</span>
+                    <span className="font-mono text-[13px] text-ink-2 tabular-nums">{fmtRate(rate(e.perMin))}/min</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="mx-4 my-3 rounded-lg border border-line-strong bg-surface px-3 py-2.5">
+                <p className="flex items-center gap-2"><KindIcon kind={kind} size={16} /><UiLink href={queuePage} className="min-w-0 text-sm font-medium text-ink [overflow-wrap:anywhere] hover:underline">{q.name}</UiLink><KindTag>{kind}</KindTag></p>
+                <dl className="mt-2 grid grid-cols-3 gap-x-3 text-xs">
+                  <div><dt className="text-ink-3">{words.in}</dt><dd className="font-mono text-[13px] text-ink tabular-nums">{fmtRate(rate(q.inPerMin ?? q.sentPerMin))}/min</dd></div>
+                  <div><dt className="text-ink-3">{words.out}</dt><dd className="font-mono text-[13px] text-ink tabular-nums">{fmtRate(rate(receivedPerMin))}/min</dd></div>
+                  <div><dt className="text-ink-3">Unfinished</dt><dd className={`font-mono text-[13px] tabular-nums ${flow.n ? "text-critical-text" : "text-ink"}`}>{fmtNum(flow.n)}</dd></div>
+                </dl>
+              </div>
+              <p className="px-4 text-xs text-ink-3">{kind === "topic" ? "Subscriptions" : "Functions"}</p>
+              <ul className="mt-1 divide-y divide-line border-t border-line">
+                {found.length === 0 && <li className="px-4 py-2.5 text-sm text-ink-3">{kind === "topic" ? "No subscription reported a delivery." : "No function reported an attempt."}</li>}
+                {found.map((c) => {
+                  const x = subOf(c.name);
+                  const bad = wireTone(c.name) === "bad";
+                  const go = kind === "topic" && x?.kind === "queue" && isFlow(c.name);
+                  return (
+                    <li key={c.name}>
+                      <button type="button" onClick={() => (go ? pick(c.name) : setPart({ kind: "consumer", name: c.name }))} className="flex min-h-11 w-full items-baseline gap-3 px-4 py-2.5 text-left text-sm hover:bg-sunken/60">
+                        <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">
+                          <span className="text-ink">{c.name}</span>
+                          {kind === "topic" && <span className="text-xs text-ink-3"> {x?.kind ?? "function"}</span>}
+                        </span>
+                        {x && x.unfinished > 0 && <Tooltip content={subNote(x)} className="font-mono text-[13px] text-critical-text tabular-nums">{fmtNum(x.unfinished)} failed</Tooltip>}
+                        {!x && bad && <span className="text-xs text-critical-text">blocked</span>}
+                        <span className="font-mono text-[13px] text-ink-2 tabular-nums">{fmtRate(rate(outOf(c.name).perMin))}/min</span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            </section>
+          )}
           <section
             aria-label={`${isQueue ? "Queue" : kind === "topic" ? "Topic" : "Stream"} ${q.name}`}
-            className="overflow-x-auto rounded-card border border-line bg-canvas/60"
+            className={`overflow-x-auto rounded-card border border-line bg-canvas/60 ${isQueue ? "" : "hidden sm:block"}`}
             style={{ backgroundImage: "radial-gradient(color-mix(in srgb, var(--color-ink-3) 26%, transparent) 1px, transparent 1px)", backgroundSize: "16px 16px", backgroundPosition: "8px 8px" }}
           >
             <div className="min-w-[904px] px-6 pt-5">
@@ -562,16 +638,28 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
             </div>
             <div className="grid min-w-[904px] grid-cols-[minmax(160px,210px)_minmax(118px,1fr)_minmax(340px,440px)_minmax(118px,1fr)_minmax(160px,220px)] px-6 pt-2 pb-6">
               <div className="relative self-center" style={{ height: H }}>
-                {ins.length === 0 && (q.via?.length
-                  ? <p className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-sm leading-relaxed text-ink-2">Arrives through {q.via.map((v, i) => <span key={v.topic}>{i > 0 && ", "}<button type="button" onClick={() => pick(v.topic)} className="font-medium text-brand hover:underline">{v.topic}</button></span>)}{q.via.some((v) => v.publishers.length) && <>, published by {[...new Set(q.via.flatMap((v) => v.publishers))].join(", ")}</>}.</p>
+                {nLeft === 0 && (viaUnknown
+                  ? <p className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-sm leading-relaxed text-ink-2">
+                      <Tooltip content="With raw message delivery on, a queue joins its topic only through the publish ID. The publisher's package skipped it, so these arrivals name no topic." tabIndex={0}>Arrived from SNS, but the topic isn&apos;t known: raw delivery without a publish ID.</Tooltip>
+                    </p>
                   : <p className="absolute inset-x-0 top-1/2 -translate-y-1/2 text-sm leading-relaxed text-ink-3">{words.none}</p>)}
                 {ins.map((e, i) => (
-                  <button key={e.from} {...node({ kind: "producer", name: e.from })} style={{ top: y(i, ins.length) }}>
+                  <button key={e.from} {...node({ kind: "producer", name: e.from })} style={{ top: y(i, nLeft) }}>
                     {face(producerPlatform[e.from] ?? (real ? "" : "EKS"), words.producer, e.from, SEND)}
                   </button>
                 ))}
+                {viaNodes.map((v, j) => (
+                  <button key={`via:${v.topic}`} type="button" data-via={v.topic} onClick={() => isFlow(v.topic) && pick(v.topic)} aria-label={`Topic ${v.topic}${v.publishers.length ? `, published to by ${v.publishers.join(", ")}` : ""}`}
+                    className="absolute inset-x-0 h-14 -translate-y-1/2 rounded-lg border border-line-strong bg-surface px-3 text-left transition-[border-color] duration-150 hover:border-ink-3" style={{ top: y(ins.length + j, nLeft) }}>
+                    {face("", v.publishers.length ? `Topic, from ${v.publishers.join(", ")}` : "Topic", v.topic, SEND, undefined,
+                      <span className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-canvas"><KindIcon kind="topic" size={16} /></span>)}
+                  </button>
+                ))}
               </div>
-              <Wires height={H} lines={ins.map((e, i) => ({ key: e.from, y1: y(i, ins.length), y2: port(i, ins.length), tone: "send" as Tone, rate: { ...flowRate(e.perMin), at: "start" as const } }))} />
+              <Wires height={H} lines={[
+                ...ins.map((e, i) => ({ key: e.from, y1: y(i, nLeft), y2: port(i, nLeft), tone: "send" as Tone, rate: { ...flowRate(e.perMin), at: "start" as const } })),
+                ...viaNodes.map((v, j) => ({ key: `via:${v.topic}`, y1: y(ins.length + j, nLeft), y2: port(ins.length + j, nLeft), tone: "send" as Tone, rate: v.perMin === undefined ? undefined : { ...flowRate(v.perMin), at: "start" as const } })),
+              ]} />
 
               {/* the card's row grows to the card, which can be taller than the lanes; the lanes and wires stay centred on it */}
               <div className="flex items-center" style={{ minHeight: H }}>
@@ -641,12 +729,15 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
                 </div>
               </div>
 
-              <Wires height={H} lines={rights.map((k, i) => ({ key: k.kind === "consumer" ? `c:${k.name}` : k.kind, y1: port(i, rights.length), y2: y(i, rights.length), tone: k.kind === "dlq" ? (dlqBad ? "bad" : "ok") : conTone === "ok" ? "receive" : conTone, rate: k.kind === "consumer" ? { ...flowRate(outOf(k.name).perMin), at: "end" as const } : undefined }))} />
+              <Wires height={H} lines={rights.map((k, i) => ({ key: k.kind === "consumer" ? `c:${k.name}` : k.kind, y1: port(i, rights.length), y2: y(i, rights.length), tone: k.kind === "dlq" ? (dlqBad ? "bad" : "ok") : wireTone(k.kind === "consumer" ? k.name : ""), rate: k.kind === "consumer" ? { ...flowRate(outOf(k.name).perMin), at: "end" as const } : undefined }))} />
               <div className="relative self-center" style={{ height: H }}>
                 {rights.map((k, i) =>
                   k.kind === "consumer" ? (
-                    <button key={`c:${k.name}`} {...node(k)} style={{ top: y(i, rights.length) }}>
-                      {face(conList.find((c) => c.name === k.name)?.runtime ?? "", words.consumer, k.name, HANDLE)}
+                    <button key={`c:${k.name}`} {...node(k, wireTone(k.name) === "bad" ? "bad" : "ok")} style={{ top: y(i, rights.length) }}
+                      /* a queue subscribed to the topic opens that queue's flow; a function opens its panel below (QV-922 §11) */
+                      {...(kind === "topic" && subOf(k.name)?.kind === "queue" && isFlow(k.name) ? { onClick: () => pick(k.name), "aria-pressed": false } : {})}>
+                      {face(conList.find((c) => c.name === k.name)?.runtime ?? "", kind === "topic" ? (subOf(k.name)?.kind === "queue" ? "Subscription, queue" : "Subscription, function") : words.consumer, k.name, HANDLE, subExtra(k.name),
+                        kind === "topic" && subOf(k.name)?.kind === "queue" ? <span className="grid size-8 shrink-0 place-items-center rounded-md border border-line bg-canvas"><KindIcon kind="queue" size={16} /></span> : undefined)}
                     </button>
                   ) : (
                     <button key="dlq" {...node({ kind: "dlq" }, dlqBad ? "bad" : "ok")} style={{ top: y(i, rights.length) }}>
@@ -669,14 +760,36 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
 
           {/* ── more about the part that is selected ── */}
           {part.kind !== "queue" && <section className={`${panel} overflow-hidden`} aria-live="polite">
-            {part.kind === "consumer" && (
+            {/* a topic's function subscription: its deliveries in the topic's words, no queue settings (QV-922 §11) */}
+            {part.kind === "consumer" && kind === "topic" && (() => {
+              const x = subOf(con.name);
+              return (
+                <div className="px-5 py-4" data-part="subscription">
+                  <div className="flex items-baseline gap-3">
+                    <h2 className="text-sm font-medium text-ink">{con.name}, a subscription of {q.name}</h2>
+                    {real && <UiLink href={hrefs.events(fieldQuery("consumer", con.name))} className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs font-medium text-brand hover:underline">View its events</UiLink>}
+                  </div>
+                  {x ? (
+                    <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-5">
+                      <Fact k="Delivered">{fmtNum(x.delivered)}</Fact>
+                      <Fact k="Attempts">{fmtNum(x.attempts)}</Fact>
+                      <Fact k="Processed">{x.kind === "queue" ? <Word>On the queue&apos;s page</Word> : fmtNum(x.processed)}</Fact>
+                      <Fact k="Failed attempts">{x.kind === "queue" ? <Word>On the queue&apos;s page</Word> : <span className={x.failed ? "text-critical-text" : ""}>{fmtNum(x.failed)}</span>}</Fact>
+                      <Fact k="Probably dropped">{x.kind === "queue" ? <Word>None</Word> : <Tooltip content="Deliveries whose 3rd attempt, the latest, failed: inferred, since Trailbeam doesn't read the function's retry setting." className={x.probablyDropped ? "text-critical-text" : ""}>{fmtNum(x.probablyDropped)}</Tooltip>}</Fact>
+                    </dl>
+                  ) : <p className="mt-3 text-sm text-ink-3">No delivery from {q.name} to {con.name} was reported in {range.long}.</p>}
+                  <p className="mt-4 text-xs text-ink-3">Counted in {range.long}. Lambda retries a failed attempt. After the 3rd failed attempt a delivery is probably dropped.</p>
+                </div>
+              );
+            })()}
+            {part.kind === "consumer" && kind !== "topic" && (
               <div className="px-5 py-4">
                 <div className="flex items-baseline gap-3">
-                  <h2 className="text-sm font-medium text-ink">{con.name}, the consumer of {q.name}</h2>
+                  <h2 className="text-sm font-medium text-ink">{con.name}, the {kind === "stream" ? "function reading" : "consumer of"} {q.name}</h2>
                   {(!real || found.length > 0) && <UiLink href={hrefs.events(fieldQuery("consumer", con.name))} className="ml-auto inline-flex shrink-0 items-center gap-1 text-xs font-medium text-brand hover:underline">View its events</UiLink>}
                 </div>
                 <dl className="mt-4 grid grid-cols-2 gap-x-6 gap-y-4 sm:grid-cols-5">
-                  <Fact k="Receives">{fmtRate(rate(out.perMin))}/min</Fact>
+                  <Fact k={kind === "stream" ? "Attempts" : "Receives"}>{fmtRate(rate(out.perMin))}/min</Fact>
                   <Fact k="p95 processing time">{p95 !== null
                     ? <Tooltip content={own ? `From ${con.name}'s deletes and processing errors in the range: the handler's span for Lambda, and from the end of the receive to the start of the delete for other consumers.${fromCapped}` : undefined}>{fmtMs(p95)}</Tooltip>
                     : <NoData />}</Fact>
@@ -715,7 +828,7 @@ export function OverviewFlows({ data, sample = NO_SAMPLE, flow: initialFlow, cop
               </div>
             )}
             {/* the messages it received lately, one row each */}
-            {part.kind === "consumer" && slots.partMessages?.({ queue: q.name, part: "consumer", consumer: found.length ? con.name : undefined, count: 0, perMin: out.perMin, max: cfg.maxReceiveCount, real })}
+            {part.kind === "consumer" && isQueue && slots.partMessages?.({ queue: q.name, part: "consumer", consumer: found.length ? con.name : undefined, count: 0, perMin: out.perMin, max: cfg.maxReceiveCount, real })}
 
             {part.kind === "producer" && (
               <div className="px-5 py-4">

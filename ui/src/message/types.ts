@@ -6,6 +6,8 @@ export type MessageHrefs = {
   messages: string;
   /** a queue's messages */
   queue: (name: string) => string;
+  /** a topic's or stream's own page (QV-922 §10): the breadcrumb of an SNS delivery or a Kinesis record links there; without it the name is not a link */
+  place?: (kind: "topic" | "stream", name: string) => string;
   /** a tenant's messages; without it the tenant is not a link */
   tenant?: (name: string) => string;
   /** another message's timeline (the messages an SNS publish reached) */

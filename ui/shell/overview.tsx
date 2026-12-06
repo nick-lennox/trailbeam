@@ -12,8 +12,8 @@
 */
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
-  LAMBDA_DELETES_HINT, REFRESH_S, flowsHref, flowsWindow, fmtBytes, lambdaDeletes, overviewRangeOf, pinnedFlowsHref, queueQuery, queueRangeOf,
-  readFlowsUrl, selfHostedFlowsData, timeKey, storeIsEmpty, overviewNowPaths, anyAwsRead, type CausePage, type Flow, type FlowsResponse, type FlowsUrl, type QueuesNowResponse,
+  LAMBDA_DELETES_HINT, REFRESH_S, flowsHref, flowsWindow, fmtBytes, lambdaDeletes, overviewRangeOf, pinnedFlowsHref, queueRangeOf,
+  readFlowsUrl, selfHostedFlowsData, timeKey, storeIsEmpty, overviewNowPaths, anyAwsRead, type CausePage, type Flow, type FlowsResponse, type FlowsUrl, type PlaceKind, type QueuesNowResponse,
   type QueueNowAnswer,
 } from "../src/index.ts";
 import { attentionOf, attentionText } from "../src/now/places.tsx";
@@ -24,7 +24,7 @@ import {
 import { ApiError, CopyLink, getHealth, getJSON } from "./chrome.tsx";
 import { eventsHref, timelineEventsQuery } from "./events.tsx";
 import { qs } from "./lists.tsx";
-import { ShellFrame, ShellSearch, shellPlaceHref } from "./frame.tsx";
+import { ShellFrame, ShellSearch, shellPlaceAt } from "./frame.tsx";
 import { issuesHref } from "./issues.tsx";
 import { RABBITMQ, systemOfQueueUrl } from "../src/systems.ts";
 
@@ -247,13 +247,17 @@ export function OverviewPage() {
   const nameOf = (label: string) => byLabel.get(label)?.name ?? label;
   const range = phrase(u.time);
   const asked = state.kind === "ok" ? state.got.window : { fromMs: u.time.from, toMs: u.time.to };
+  /* a place's page, by label: its name, account and region, and the Overview's range */
+  const placeLink = (kind: PlaceKind, label: string) => {
+    const f = byLabel.get(label);
+    return shellPlaceAt(kind, { name: f?.name ?? label, at: f ? atOf(f) : null, range: queueRangeOf(u.time, asked) });
+  };
   const hrefs: OverviewFlowsHrefs = {
     range: (id) => flowsHref({ ...u, time: preset(id === "24h" ? "1d" : id, Date.now()) }),
-    queue: ({ name }) => {
-      const f = byLabel.get(name);
-      return `/queue?${queueQuery({ name: f?.name ?? name, at: f ? atOf(f) : null, range: queueRangeOf(u.time, asked) })}`;
-    },
-    place: ({ kind, name }) => shellPlaceHref(kind, byLabel.get(name)?.name ?? name),
+    queue: ({ name }) => placeLink("queue", name),
+    // a topic's or stream's page by its name, account and region, over the Overview's range (QV-922 §6): asked by key,
+    // so a topic whose subscribers are all queues is found
+    place: ({ kind, name }) => placeLink(kind, name),
     issues: (queue) => overviewIssuesHref(u.time, nameOf(queue)),
     cause: (c) => c.href ?? overviewIssuesHref(u.time, null),
     events: (query) => eventsHref(query, u.time),
@@ -265,7 +269,7 @@ export function OverviewPage() {
     const d = state.kind === "ok" ? state.got.data : null;
     const i = d?.info[f.queue];
     const a = attentionOf(i && { health: i.health, why: i.why, figure: i.figure, inferred: i.inferred });
-    return { name: f.queue, kind: flowKind(f), health: i?.health ?? null, why: a ? attentionText(a) : i?.why ?? null, dlqOf: d?.queues.find((q) => q.name === f.queue)?.dlqOf ?? null };
+    return { name: f.queue, href: placeLink(flowKind(f), f.queue), kind: flowKind(f), health: i?.health ?? null, why: a ? attentionText(a) : i?.why ?? null, dlqOf: d?.queues.find((q) => q.name === f.queue)?.dlqOf ?? null };
   });
 
   if (state.kind !== "ok" && state.kind !== "empty-store") {

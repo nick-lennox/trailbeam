@@ -177,8 +177,9 @@ export type TopicSubscription = {
  * counts failed attempts: one delivery dropped after 3 attempts is 3 failed and 1 probably dropped). The server's
  * count when it sends one; else the deliveries with no successful run, and never fewer than the probably dropped.
  */
-export const unfinishedDeliveries = (s: Pick<TopicSubscription, "delivered" | "processed" | "probablyDropped" | "unfinished">): number =>
-  s.unfinished ?? Math.max(s.probablyDropped, s.delivered - s.processed, 0);
+export const unfinishedDeliveries = (s: Pick<TopicSubscription, "kind" | "delivered" | "processed" | "probablyDropped" | "unfinished">): number =>
+  // a queue subscription's messages are handled on the queue, and counted on its own row: none here
+  s.kind === "queue" ? 0 : s.unfinished ?? Math.max(s.probablyDropped, s.delivered - s.processed, 0);
 /** What topicHealth reads: a topic's figures from /api/flows. */
 export type TopicFigures = { published: number; subscriptions: TopicSubscription[]; failedNow: boolean };
 /** What streamHealth reads: a stream's figures from /api/flows. */
