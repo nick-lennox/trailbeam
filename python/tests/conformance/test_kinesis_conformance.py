@@ -51,12 +51,18 @@ def listed(s, key=KEY, now=NOW):
     return item
 
 
-def attempt(n, seq, outcome, retry, inv=None, error_type=None, account="111122223333", function="orders-fn"):
-    """Attempt ``n`` of the function at the record, ten seconds apart; ``outcome`` None: no outcome."""
-    t = T0 + (2 + 10 * (n - 1)) * SEC
+ARRIVAL = T0 // 1_000_000 + 500
+NO_ARRIVAL = object()
+
+
+def attempt(n, seq, outcome, retry, inv=None, error_type=None, account="111122223333", function="orders-fn",
+            arrival_ms=ARRIVAL, after=0):
+    """Attempt ``n`` of the function at the record, ten seconds apart, ``after`` ns later; ``outcome`` None: no
+    outcome. ``arrival_ms``: the record's arrival time (NO_ARRIVAL: none)."""
+    t = T0 + after + (2 + 10 * (n - 1)) * SEC
     inv = inv or f"req-{n}"
-    out = [kinesis_receive(F, t, seq, inv, arrival_ms=T0 // 1_000_000 + 500, order=(None, 10 * n), account=account,
-                               function=function)]
+    out = [kinesis_receive(F, t, seq, inv, arrival_ms=None if arrival_ms is NO_ARRIVAL else arrival_ms,
+                           order=(None, 10 * n), account=account, function=function)]
     if outcome is not None:
         out.append(kinesis_outcome(F, t + SEC // 2, seq, outcome, retry, inv, error_type=error_type,
                                    order=(10 * n + 1, 10 * n + 1), account=account, function=function))
@@ -72,7 +78,7 @@ def test_put_delivery_and_outcome_are_one_record(new_store):
     assert (sent["queue"], sent["shard_id"], sent["sequence_number"]) == ("orders-stream", SHARD, SEQ)
     assert (rec["receive_count"], rec["start_observed"], rec["shard_id"]) == (None, False, SHARD)
     assert rec["stream_arn"] == "arn:aws:kinesis:us-east-1:111122223333:stream/orders-stream"
-    assert rec["arrival_timestamp_ms"] == T0 // 1_000_000 + 500
+    assert rec["arrival_timestamp_ms"] == ARRIVAL
     assert (out["outcome"], out["retry"], out["will_be_retried"], out["delivery"]) == ("success", "none", False, 1)
     assert t["state"] == "processed" and t["send_observed"] is True and codes(t) == []
     assert "deleted_by_lambda" not in types(t)  # no queue, no inferred delete
@@ -245,6 +251,66 @@ def test_one_sequence_number_returned_to_two_puts_is_flagged(new_store):
     assert t["state"] == "processed" and codes(t) == ["kinesis_records_merged"]
     assert "returned this shard and sequence number to 2 puts" in t["notices"][0]["message"]
     assert "The state is that of" not in t["notices"][0]["message"]  # one ARN: nothing to choose
+
+
+RUN2 = 50 * 60 * SEC  # a second test run, fifty minutes later
+ARRIVAL2 = ARRIVAL + RUN2 // 1_000_000
+
+
+def test_a_stream_created_again_is_told_apart_by_arrival_time(new_store):
+    """QV-885: moto, or a stream deleted and created again, gives a new record sequence number 1 under the same ARN.
+    The puts were not traced, so only the arrival time (set once by Kinesis, the same on every delivery) tells the
+    records apart: each record's attempts are counted apart, and the key is flagged. Each record failed once, so
+    neither is blocking its shard."""
+    fail = ("failed_exception", "from_this_record")
+    s = new_store()
+    put(s, *attempt(1, "1", *fail, inv="run1-1", error_type="ValueError"),
+        *attempt(11, "1", *fail, inv="run2-1", error_type="ValueError", arrival_ms=ARRIVAL2, after=RUN2))
+    t = queries.message(s, KEY1, NOW, LT)
+    assert t["state"] == "will_be_retried" and t["kinesis"]["failed_in_a_row"] == 1
+    assert t["kinesis"]["shard_blocked"] is False
+    assert codes(t) == ["send_not_observed", "kinesis_will_be_retried", "kinesis_records_merged"]
+    merged = t["notices"][-1]["message"]
+    assert "the deliveries carry 2 different arrival times" in merged
+    assert "The state is that of the record whose attempts are worst off." in merged
+    # one entry per stream ARN and function: the deciding record's, with its own attempts
+    assert t["kinesis"]["functions"] == [{"function": "orders-fn", "stream_arn": ARN_A, "state": "will_be_retried",
+                                          "attempts": 1, "failed_in_a_row": 1}]
+    assert sorted(e["arrival_timestamp_ms"] for e in t["events"] if e["type"] == "received") == [ARRIVAL, ARRIVAL2]
+    assert listed(s, KEY1)["state"] == "will_be_retried"
+
+    # The new record fails twice at the checkpoint: it is blocking, counted from its own attempts only.
+    put(s, *attempt(12, "1", *fail, inv="run2-2", error_type="ValueError", arrival_ms=ARRIVAL2, after=RUN2))
+    t = queries.message(s, KEY1, NOW, LT)
+    assert t["state"] == "blocking_shard" and t["kinesis"]["failed_in_a_row"] == 2
+    assert t["kinesis"]["functions"][0]["attempts"] == 2
+    assert codes(t) == ["send_not_observed", "kinesis_shard_blocked", "kinesis_records_merged"]
+    assert listed(s, KEY1)["state"] == "blocking_shard"
+
+
+def test_the_old_records_failure_does_not_hide_the_new_records_success(new_store):
+    """QV-885: the first run's record blocked its shard, then the stream was created again and the new record with
+    that key was processed. The state stays that of the record worst off, and the key is flagged."""
+    fail = ("failed_exception", "from_this_record")
+    s = new_store()
+    put(s, *attempt(1, "1", *fail, inv="r1-1", error_type="ValueError"),
+        *attempt(2, "1", *fail, inv="r1-2", error_type="ValueError"),
+        *attempt(11, "1", "success", "none", inv="r2-1", arrival_ms=ARRIVAL2, after=RUN2))
+    t = queries.message(s, KEY1, NOW, LT)
+    assert t["state"] == "blocking_shard" and t["kinesis"]["failed_in_a_row"] == 2
+    assert codes(t)[-1] == "kinesis_records_merged"
+
+
+def test_an_attempt_without_an_arrival_time_joins_its_record(new_store):
+    """QV-885: an attempt whose span has no arrival time is counted with the record's other attempts when they all
+    carry one arrival time, and the key is not flagged."""
+    fail = ("failed_exception", "from_this_record")
+    s = new_store()
+    put(s, *attempt(1, "1", *fail, error_type="ValueError"),
+        *attempt(2, "1", *fail, error_type="ValueError", arrival_ms=NO_ARRIVAL))
+    t = queries.message(s, KEY1, NOW, LT)
+    assert t["state"] == "blocking_shard" and t["kinesis"]["failed_in_a_row"] == 2
+    assert codes(t) == ["send_not_observed", "kinesis_shard_blocked"]
 
 
 def test_one_record_with_one_arn_is_not_flagged(new_store):

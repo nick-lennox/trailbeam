@@ -342,15 +342,16 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
         outcomes[latest["faas_invocation_id"]]["outcome"] == "success"
     kfacts = kinesis_mod.facts(rows) if stream_record else None
     if stream_record:
-        # Each (stream ARN, function) lane has its own state; the record's is that of the lane worst off (K7, QV-869)
+        # Each (stream ARN, function, arrival time) lane has its own state; the record's is that of the lane worst
+        # off (K7, QV-869, QV-885). ``functions`` shows the worst lane of each stream ARN and function.
         def lane_state(f) -> str:
             return kinesis_mod.record_state(f["latest_retry"], f["latest_outcome"] is not None,
                                             f["latest"] is not None and now_ns - f["latest"]["time_ns"] <= timeout_ns,
                                             f["failed_in_a_row"], f["latest"] is not None)
         state = lane_state(kfacts)
         kfunctions = [{"function": f["function"], "stream_arn": f["stream_arn"], "state": lane_state(f),
-                       "attempts": f["attempts"], "failed_in_a_row": f["failed_in_a_row"]} for f in kfacts["lanes"]]
-        kothers = len({f["function"] for f in kfacts["lanes"]} - {kfacts["function"]})
+                       "attempts": f["attempts"], "failed_in_a_row": f["failed_in_a_row"]} for f in kfacts["functions"]]
+        kothers = len({f["function"] for f in kfacts["functions"]} - {kfacts["function"]})
     elif sns_delivery:
         last_out = attempt_out.get(latest["row"]) if latest is not None else None
         state = sns_mod.delivery_state(len(receives), last_out["outcome"] if last_out is not None else None,
@@ -471,9 +472,6 @@ def build(rows: list, now_ns: int, lambda_timeout_s: int = DEFAULT_LAMBDA_TIMEOU
     return out
 
 
-MAX_ARRIVAL_MS = 253_402_300_799_999  # the last millisecond of the year 9999, the latest a datetime can hold
-
-
 def _kinesis_fields(ev: dict, r) -> None:
     """The shard, sequence number and stream of a Kinesis put or receive (K3, K4), and Kinesis's arrival time."""
     a = kinesis_mod.attributes(r)
@@ -481,9 +479,8 @@ def _kinesis_fields(ev: dict, r) -> None:
                         (kinesis_mod.SEQUENCE_NUMBER, "sequence_number")):
         if isinstance(a.get(name), str):
             ev[field] = a[name]
-    ms = a.get(kinesis_mod.ARRIVAL_MS)
     # K4: a time a date can hold (up to the year 9999), so a wrong value from any producer can't fail the timeline.
-    if r["kind"] == "receive" and isinstance(ms, int) and not isinstance(ms, bool) and 0 < ms <= MAX_ARRIVAL_MS:
+    if r["kind"] == "receive" and (ms := kinesis_mod.arrival_ms(r)) is not None:
         ev["arrival_timestamp"] = iso(ms * 1_000_000)
         ev["arrival_timestamp_ms"] = ms
 

@@ -4958,7 +4958,7 @@ components:
             function: {type: [string, 'null'], description: 'The function (`faas.name`) whose attempts decide the state: of the functions reading the stream, the one worst off (span-contract-kinesis.md K7). Null with no attempt.'}
             functions:
               type: array
-              description: 'One entry per stream ARN and function whose attempts the record has, in the order first seen. Each function on a stream has its own event source mapping and checkpoint, so each has its own state; `state` is the worst of them.'
+              description: 'One entry per stream ARN and function whose attempts the record has, in the order first seen. Each function on a stream has its own event source mapping and checkpoint, so each has its own state; `state` is the worst of them. When the key holds several records of one ARN, told apart by their arrival times (K7), the entry is that of the record worst off.'
               items:
                 type: object
                 additionalProperties: false
@@ -5752,8 +5752,8 @@ components:
             `sns_probably_dropped`, 3 or more attempts failed and the event was probably discarded. A Kinesis record
             (span-contract-kinesis.md K7): `kinesis_will_be_retried`, Lambda delivers it again;
             `kinesis_shard_blocked`, it keeps failing at the checkpoint and holds back its shard;
-            `kinesis_records_merged`, the key's steps are of more than one record (two or more stream ARNs, or two or
-            more puts given this sequence number).
+            `kinesis_records_merged`, the key's steps are of more than one record (two or more stream ARNs, two or
+            more puts given this sequence number, or two or more arrival times on its deliveries).
           enum: [order_conflict, default_key, key_mismatch, unmatched_handle, send_not_observed, dlq_move_not_seen, published_twice, requeue_loop, x_death_not_a_move, sns_attempt_failed, sns_probably_dropped, kinesis_will_be_retried, kinesis_shard_blocked, kinesis_records_merged]
         message: {type: string, description: The notice in words.}
         queue: {type: string, description: '`requeue_loop`: the queue. `x_death_not_a_move`: the queue x-death names.'}
