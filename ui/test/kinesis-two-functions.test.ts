@@ -60,7 +60,7 @@ test("the blocked-shard note is under the deciding function's latest outcome, no
 });
 
 test("the headline is about the deciding function's attempts, then names the other function's state", () => {
-  assert.equal(answerFor(after), "Put on stream search-stream on shard shardId-000000000000 and delivered to search-fn, whose handler failed it 2 times in a row. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back search-fn's processing of the later records of the shard (with a ParallelizationFactor above 1, only those with its partition key). Reading the stream with its own checkpoint, billing-fn processed it.");
+  assert.equal(answerFor(after), "Put on stream search-stream on shard shardId-000000000000 and delivered to search-fn, whose handler failed it 2 times in a row. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back search-fn's processing of the later records of the shard (with a ParallelizationFactor above 1, at least those with its partition key). Reading the stream with its own checkpoint, billing-fn processed it.");
   // search-fn failed it, so the reason is search-fn's failure, not billing-fn's success
   assert.equal(answerFor(retried), "Put on stream search-stream on shard shardId-000000000000 and delivered to search-fn, whose handler failed it on attempt 1, so Lambda delivers it again unless the retries have run out. Reading the stream with its own checkpoint, billing-fn processed it.");
   assert.doesNotMatch(answerFor(retried), /whose handler succeeded/);

@@ -2836,7 +2836,7 @@
     "label": "Kinesis shard blocked by stream-fn, which raised KeyError",
     "basis": "spans",
     "inferred": false,
-    "why": "The function failed this record at its shard's checkpoint again and again. Lambda processes a shard in order, so no later record of the shard (with a ParallelizationFactor above 1, of its partition key) is processed until it succeeds, the event source mapping's retries run out or the record expires. Trailbeam doesn't read those settings. 1 of these records was put to the shard after the blocking record and has not been delivered: it is waiting behind it (inferred; with a ParallelizationFactor above 1, only the records with its partition key wait).",
+    "why": "The function failed this record at its shard's checkpoint again and again. Lambda processes a shard in order, so no later record of the shard (with a ParallelizationFactor above 1, at least none with its partition key) is processed until it succeeds, the event source mapping's retries run out or the record expires. Trailbeam doesn't read those settings. 1 of these records was put to the shard after the blocking record and has not been delivered: it is waiting behind it (inferred; with a ParallelizationFactor above 1, Lambda only promises that the records with its partition key wait).",
     "queue": "orders-stream",
     "queueKey": "kinesis://stream/orders-stream",
     "consumer": "stream-fn",

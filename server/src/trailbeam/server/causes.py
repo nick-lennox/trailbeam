@@ -106,8 +106,8 @@ SNS_DROPPED_WHY = (f"Where the function failed {sns.DEFAULT_ATTEMPTS} or more at
                    f"queue, which Trailbeam doesn't read: probably dropped.")
 KINESIS_WHY = {
     "shard_blocked": "The function failed this record at its shard's checkpoint again and again. Lambda processes a "
-                     "shard in order, so no later record of the shard (with a ParallelizationFactor above 1, of its "
-                     "partition key) is processed until it succeeds, the event source mapping's retries run out or "
+                     "shard in order, so no later record of the shard (with a ParallelizationFactor above 1, at least "
+                     "none with its partition key) is processed until it succeeds, the event source mapping's retries run out or "
                      "the record expires. Trailbeam doesn't read those settings.",
     "behind_failure": "The function handled this record, but an earlier record of its batch failed. Lambda checkpoints "
                       "a batch at its lowest failed record and delivers every record from there again.",
@@ -117,8 +117,8 @@ KINESIS_WHY = {
 }
 # QV-940: a never-delivered record later in a blocked shard than the blocking record waits behind it (group())
 KINESIS_WAITING_WHY = ("{n} of these records {were} put to the shard after the blocking record and {have} not been "
-                       "delivered: {they} waiting behind it (inferred; with a ParallelizationFactor above 1, only the "
-                       "records with its partition key wait).")
+                       "delivered: {they} waiting behind it (inferred; with a ParallelizationFactor above 1, Lambda only "
+                       "promises that the records with its partition key wait).")
 
 
 def kinesis_waiting_why(n: int) -> str:
