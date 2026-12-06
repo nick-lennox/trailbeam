@@ -114,20 +114,27 @@ export function healthOf(q: QueueLive | undefined, p95Ms: number | null = null):
   return health(q, p95Ms)?.tone ?? null;
 }
 
-/** The verdict with its reason, in a word or two, for the queue card's pill. */
-export function health(q: QueueLive | undefined, p95Ms: number | null = null): { tone: Tone; why: string } | null {
+const n = (x: number) => x.toLocaleString("en-US");
+const dur = (s: number) => (s < 60 ? `${Math.round(s)} s` : s < 3600 ? `${Math.round(s / 60)} min` : s < 86_400 ? `${Math.round(s / 360) / 10} h` : `${Math.round(s / 8640) / 10} d`);
+
+/**
+ * The verdict with its reason, in a word or two, for the queue card's pill, and the figure behind it for the
+ * Overview's reason line (QV-922 §3.3).
+ */
+export function health(q: QueueLive | undefined, p95Ms: number | null = null): { tone: Tone; why: string; figure: string } | null {
   if (!q || q.status !== "ok") return null;
   const w = q.windows[0];
   const ret = retentionPct(q.oldestS, q.retentionS);
-  if (ret !== null && ret >= 90) return { tone: "critical", why: "Near retention" };
-  if (w && (dlqChange(w, (q.readAt ?? w.toMs) - 3_600_000) ?? 0) > 0) return { tone: "critical", why: "DLQ growing" };
+  if (ret !== null && ret >= 90) return { tone: "critical", why: "Near retention", figure: `oldest message ${dur(q.oldestS!)}, ${Math.round(ret)}% of its ${dur(q.retentionS!)} retention` };
+  const grew = w ? dlqChange(w, (q.readAt ?? w.toMs) - 3_600_000) ?? 0 : 0;
+  if (grew > 0) return { tone: "critical", why: "DLQ growing", figure: `${n(grew)} more in ${q.dlq ?? "its DLQ"} in the past hour` };
   const vis = visibilityPct(p95Ms, q.visibilityTimeoutS);
   const drain = w ? drainS(q.visible, w.sent, w.deleted, w.periodS) : null;
-  if (drain === Infinity && (q.visible ?? 0) > 0) return { tone: "warning", why: "Backlog growing" };
-  if ((q.oldestS ?? 0) > 300) return { tone: "warning", why: "Old messages" };
-  if (vis !== null && vis >= 80) return { tone: "warning", why: "Near timeout" };
-  if ((q.dlqDepth ?? 0) > 0) return { tone: "warning", why: "In the DLQ" };
-  if ((q.nearDlq?.count ?? 0) > 0) return { tone: "warning", why: "Near the DLQ" };
-  if ((q.stuck ?? 0) > 0) return { tone: "warning", why: "Stuck messages" };
-  return { tone: "good", why: "Healthy" };
+  if (drain === Infinity && (q.visible ?? 0) > 0) return { tone: "warning", why: "Backlog growing", figure: `${n(q.visible!)} waiting, and sends outpace deletes` };
+  if ((q.oldestS ?? 0) > 300) return { tone: "warning", why: "Old messages", figure: `oldest message ${dur(q.oldestS!)}` };
+  if (vis !== null && vis >= 80) return { tone: "warning", why: "Near timeout", figure: `p95 processing ${Math.round(vis)}% of the ${q.visibilityTimeoutS} s visibility timeout` };
+  if ((q.dlqDepth ?? 0) > 0) return { tone: "warning", why: "In the DLQ", figure: `${n(q.dlqDepth!)} in ${q.dlq ?? "its DLQ"}` };
+  if ((q.nearDlq?.count ?? 0) > 0) return { tone: "warning", why: "Near the DLQ", figure: `${n(q.nearDlq!.count)} on their last allowed receive` };
+  if ((q.stuck ?? 0) > 0) return { tone: "warning", why: "Stuck messages", figure: `${n(q.stuck!)} not finished` };
+  return { tone: "good", why: "Healthy", figure: "" };
 }

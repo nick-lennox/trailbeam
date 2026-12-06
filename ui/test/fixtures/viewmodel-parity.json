@@ -2477,7 +2477,11 @@
       }
      ],
      "avgBytes": 110,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/payments",
@@ -2509,7 +2513,11 @@
      "dlq": {
       "name": "payments-dlq",
       "received": 1
-     }
+     },
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/billing",
@@ -2532,7 +2540,11 @@
       }
      ],
      "avgBytes": null,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/orders.fifo",
@@ -2561,7 +2573,11 @@
       }
      ],
      "avgBytes": 5.5,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": null,
+     "arrived": 0,
+     "via": []
     },
     {
      "key": "123456789012/us-east-1/payments-dlq",
@@ -2584,7 +2600,11 @@
       }
      ],
      "avgBytes": null,
-     "dlq": null
+     "dlq": null,
+     "kind": "queue",
+     "dlqOf": "123456789012/us-east-1/payments",
+     "arrived": 0,
+     "via": []
     }
    ],
    "causes": [
@@ -8946,7 +8966,10 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 4
     },
     {
      "name": "payments",
@@ -8957,7 +8980,10 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 1
     },
     {
      "name": "billing",
@@ -8968,7 +8994,9 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0
     },
     {
      "name": "orders.fifo",
@@ -8979,7 +9007,10 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 2
     },
     {
      "name": "payments-dlq",
@@ -8990,7 +9021,11 @@
      "stuck": 0,
      "dlq": 0,
      "health": "good",
-     "spark": []
+     "spark": [],
+     "kind": "queue",
+     "inPerMin": 0,
+     "handled": 0,
+     "dlqOf": "payments"
     }
    ],
    "sends": [

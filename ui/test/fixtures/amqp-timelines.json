@@ -5310,7 +5310,11 @@
    "dlq": {
     "name": "orders.dlq",
     "received": 2
-   }
+   },
+   "kind": "queue",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": []
   },
   {
    "key": "amqp://rabbitmq/%2F/classic",
@@ -5339,7 +5343,11 @@
     }
    ],
    "avgBytes": null,
-   "dlq": null
+   "dlq": null,
+   "kind": "queue",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": []
   },
   {
    "key": "amqp://rabbitmq/%2F/fan.a",
@@ -5368,7 +5376,11 @@
     }
    ],
    "avgBytes": null,
-   "dlq": null
+   "dlq": null,
+   "kind": "queue",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": []
   },
   {
    "key": "amqp://rabbitmq/%2F/fan.b",
@@ -5397,7 +5409,11 @@
     }
    ],
    "avgBytes": null,
-   "dlq": null
+   "dlq": null,
+   "kind": "queue",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": []
   },
   {
    "key": "amqp://rabbitmq/%2F/orders.dlq",
@@ -5420,7 +5436,11 @@
     }
    ],
    "avgBytes": null,
-   "dlq": null
+   "dlq": null,
+   "kind": "queue",
+   "dlqOf": "amqp://rabbitmq/%2F/orders",
+   "arrived": 0,
+   "via": []
   },
   {
    "key": "amqp://rabbitmq/%2F/exchange/amq.default",
@@ -5443,7 +5463,11 @@
    ],
    "consumers": [],
    "avgBytes": null,
-   "dlq": null
+   "dlq": null,
+   "kind": "queue",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": []
   }
  ]
 }

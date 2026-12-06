@@ -146,7 +146,7 @@ def test_the_fixture_is_a_schema_5_file():
 def test_a_file_from_main_upgrades_in_place_and_keeps_every_span(from_main):
     before = raw(from_main)
     db = Database(from_main, store_bodies=frozenset({"orders"}))
-    assert db.migrated == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36]
+    assert db.migrated == [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37]
     db.close()
     assert raw(from_main) == before  # every row, every column, same row IDs
     assert meta_version(from_main) == str(LATEST)
@@ -178,7 +178,8 @@ def test_a_file_from_main_upgrades_in_place_and_keeps_every_span(from_main):
                                        (33, "redrive log", True),
                                        (34, "triage of causes and their threads", True),
                                        (35, "SNS to Lambda: first seen is the publish (QV-894)", True),
-                                       (36, "SNS to Lambda and Kinesis: stuck until processed (QV-919)", True)]
+                                       (36, "SNS to Lambda and Kinesis: stuck until processed (QV-919)", True),
+                                       (37, "topics and streams as their own kind (QV-924)", True)]
     assert schema(from_main) == schema_new_file(from_main + ".new")
 
 
@@ -327,11 +328,11 @@ def test_schema_35_gives_an_sns_to_lambda_delivery_its_publish_as_first_seen(tmp
     db.close()
     c = sqlite3.connect(path)
     c.execute("UPDATE messages SET first_ns = ? WHERE mid = ?", (T0 + 2 * SEC, key))  # as written before 35
-    c.execute("UPDATE schema_version SET version = 34 WHERE version = 36")  # its version set back by hand
+    c.execute("UPDATE schema_version SET version = 34 WHERE version = ?", (LATEST,))  # its version set back by hand
     c.commit()
     c.close()
     db = Database(path)
-    assert db.migrated == [35, 36]
+    assert db.migrated == list(range(35, LATEST + 1))
     assert {s["mid"]: (s["first_ns"], s["first_clock"]) for s in db.summaries([key, "m-sqs"])} == {
         key: (T0 + SEC, "host"), "m-sqs": (T0, "host")}
     db.close()
@@ -361,11 +362,11 @@ def test_schema_36_puts_unprocessed_sns_to_lambda_deliveries_and_kinesis_records
     db.close()
     c = sqlite3.connect(path)
     c.execute("UPDATE messages SET stuck_open = 0 WHERE mid LIKE '~aws.%'")  # as written before 36
-    c.execute("UPDATE schema_version SET version = 35 WHERE version = 36")  # its version set back by hand
+    c.execute("UPDATE schema_version SET version = 35 WHERE version = ?", (LATEST,))  # its version set back by hand
     c.commit()
     c.close()
     db = Database(path)
-    assert db.migrated == [36]
+    assert db.migrated == list(range(36, LATEST + 1))
     assert {s["mid"]: s["stuck_open"] for s in db.summaries(keys)} == want
     db.close()
 

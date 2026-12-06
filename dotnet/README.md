@@ -3,16 +3,16 @@
 **Pre-release, not published yet.** This package is being built in stages under QV-320. The NuGet package ID
 `Trailbeam.Sqs` is a placeholder until the board decides how Trailbeam publishes to NuGet.
 
-Add one line at startup, before the first SQS client is created, and every SQS call made through the AWS SDK for
-.NET v4 emits the spans of the [Trailbeam span contract](../contract/span-contract.md):
+Add one line at startup, before the first SQS or SNS client is created, and every SQS call and SNS publish made
+through the AWS SDK for .NET v4 emits the spans of the [Trailbeam span contract](../contract/span-contract.md):
 
 ```csharp
 Trailbeam.Sqs.TrailbeamSqs.Register();
 ```
 
-`Register` adds a pipeline handler to every `AmazonSQSClient` created after it, through the SDK's
-`RuntimePipelineCustomizerRegistry`, which is the hook OpenTelemetry.Instrumentation.AWS uses too. A client
-created before the call isn't traced. In an ASP.NET Core or worker app, put it at the top of `Program.cs`, before
+`Register` adds a pipeline handler to every `AmazonSQSClient` and `AmazonSimpleNotificationServiceClient` created
+after it, through the SDK's `RuntimePipelineCustomizerRegistry`, which is the hook OpenTelemetry.Instrumentation.AWS
+uses too. A client created before the call isn't traced. In an ASP.NET Core or worker app, put it at the top of `Program.cs`, before
 `builder.Services.AddAWSService<IAmazonSQS>()` resolves a client. Calling it again does nothing.
 
 It works with no other tracing, and beside OpenTelemetry.Instrumentation.AWS 1.21.0, in either registration order
@@ -21,7 +21,9 @@ CI. Trailbeam has its own always-on tracer provider and exporter, so the applica
 `OTEL_EXPORTER_OTLP_*` settings (its headers, for one) never apply to Trailbeam's spans. It doesn't change or
 suppress the stock spans.
 
-Requires the AWS SDK for .NET v4 (`AWSSDK.SQS` 4.0.2.5 or later) on .NET 8 or later. It is also built for .NET
+Requires the AWS SDK for .NET v4 (`AWSSDK.SQS` and `AWSSDK.SimpleNotificationService` 4.0.2.5 or later) on .NET 8 or
+later. The package also depends on `Amazon.Lambda.Core` 2.5.0 and `Amazon.Lambda.SNSEvents` 2.1.0 or later, for the
+[SNS Lambda wrapper](#aws-lambda); an application on version 3 of either gets that one, which the tests run on. It is also built for .NET
 Standard 2.0 (.NET Framework 4.7.2 and later), which is not tested yet. It depends on `OpenTelemetry.Exporter.OpenTelemetryProtocol`
 1.15.3 or later. .NET has no relocation, so if your application uses OpenTelemetry too, both share one copy of
 its assemblies, at the higher of the two versions. CI runs the kit on .NET 10 with `AWSSDK.SQS` 4.1 and
@@ -36,12 +38,25 @@ OpenTelemetry 1.21. The version matrix is a later stage of QV-320.
 | `DeleteMessage`, `DeleteMessageBatch` | one `trailbeam delete` per receipt handle, with its result and error code |
 | `ChangeMessageVisibility`, `ChangeMessageVisibilityBatch` | one `trailbeam change_visibility` per receipt handle |
 | `PurgeQueue` | one `trailbeam purge` |
+| SNS `Publish`, `PublishBatch` to a topic | one `trailbeam publish` per message SNS accepted, with the topic, SNS's message ID, body size and FIFO fields (contract section 21.1). A publish to a phone number or mobile endpoint, a failed publish and a failed batch entry have none. |
 
-The handler hooks only SQS clients: SNS publishes, EventBridge `PutEvents` and S3 uploads are not recorded. Its
-receives read no SNS, EventBridge or S3 fields from the body, so the timeline of a message that came through one of
-them starts at its first receive, with no step for where it came from (contract sections 21, 23, 25 and 27; the
-Python and Node.js packages do). With body capture on, a captured SNS or EventBridge body is only labelled
-`trailbeam.body.envelope`.
+**SNS publishes** (contract section 21). Before a publish is sent, the handler gives each message a
+`trailbeam.publish_id` message attribute, a new UUID, and records it on the message's span. Trailbeam joins the
+publish to what each subscriber received: an SQS queue's receives (when that consumer runs the Python or Node.js
+package, which read the envelope or the attribute), and a Lambda function's deliveries (any language's
+[SNS wrapper](#aws-lambda), this one included). So the publish is the first step of each subscriber's timeline,
+and lists every message it reached. A message with `MessageStructure` `json` (SNS sends it no attributes), 10
+attributes already (SNS would drop it on a raw-delivery subscription), or that would pass SNS's 256 KiB limit with
+the ID gets none, and its span says why (`trailbeam.sns.publish_id_skipped`). `TRAILBEAM_SNS_INJECT=off` turns
+the attribute off; the spans stay. The handler adds the attribute to a copy of the message's attribute
+dictionary and puts yours back once the call returns, as it does for a receive, so your dictionaries are never
+changed. The SNS message body is never read beyond its size.
+
+The SQS receives read no SNS, EventBridge or S3 fields from the body, so the timeline of an SQS message that came
+through one of them starts at its first receive, with no step for where it came from, and a .NET SQS consumer's
+receives are not joined to an SNS publish (contract sections 21.3, 23, 25 and 27; the Python and Node.js packages
+do). EventBridge `PutEvents` and S3 uploads are not recorded. With body capture on, a captured SNS or EventBridge
+body is only labelled `trailbeam.body.envelope`.
 
 To read the receive count and the other system attributes, the handler adds their names to each
 `ReceiveMessage` request before the SDK marshals it. It also asks for the tenant message attribute (if you
@@ -67,6 +82,7 @@ Environment variables, as for the Python, Node.js and Java packages:
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | `unknown_service`, and a random `service.instance.id` |
 | `OTEL_RESOURCE_ATTRIBUTES=service.version=1.4.2` | no version. With it, Trailbeam shows each consumer's version on the timeline and on the lists, which can be filtered by `version`. |
 | `TRAILBEAM_MAX_QUEUE_SIZE` | 16384 spans waiting for export |
+| `TRAILBEAM_SNS_INJECT` | on. `off`, `false`, `0` or `no`: publishes get no `trailbeam.publish_id` (contract section 21.4). |
 
 ### Tenants and message bodies
 
@@ -98,12 +114,46 @@ have left before it continues can call `TrailbeamSqs.Flush(TimeSpan)`. Diagnosti
 
 ## AWS Lambda
 
-Not yet: the wrapper for `Amazon.Lambda.SQSEvents` is the next stage of QV-320.
+**A function subscribed to an SNS topic** (contract section 29, revision 3.8). Wrap your handler's body in one
+call:
+
+```csharp
+public Task FunctionHandler(SNSEvent snsEvent, ILambdaContext context) =>
+    TrailbeamSnsLambdaWrapper.HandleAsync(snsEvent, context, async (e, c) =>
+    {
+        // your code, unchanged
+    });
+```
+
+`HandleAsync` also takes a handler that returns a value, and `Handle` a synchronous one. Or extend
+`TrailbeamSnsHandler`, put your code in `HandleSnsEventAsync(SNSEvent, ILambdaContext)`, and set the function's
+handler to `MyAssembly::MyNamespace.AlertsHandler::FunctionHandler` (the Lambda runtime finds the inherited
+method, and reads the `LambdaSerializer` attribute from your assembly as usual). Its constructor calls
+`TrailbeamSqs.Register()`.
+
+For each `aws:sns` record, the wrapper emits a `trailbeam receive` of kind `sns.deliver`, exported before your code
+runs, with the topic, SNS's `MessageId`, its timestamp, the publish ID if the publisher added one, and the
+subscription, and a `trailbeam outcome` of kind `sns.outcome` after it: `success`, or `failed_exception` with the
+exception's type name (`InvalidOperationException`, what the .NET Lambda runtime reports as `errorType`). What your
+code returns or throws reaches Lambda unchanged, so Lambda retries a failed event as usual. Trailbeam joins the
+deliveries to a recorded publish (from any package), so publish, each attempt and its outcome are one message per
+subscribed function, and says when the function probably dropped the event after Lambda's retries. The exception's
+message is recorded, redacted, only for topics in `TRAILBEAM_CAPTURE_ERROR_QUEUES`. `Sns.Message`, `Subject` and
+the signature are never read.
+
+The spans' parent is the current `Activity` (OpenTelemetry's Lambda instrumentation starts one around the handler),
+else the invocation's X-Ray header (`_X_AMZN_TRACE_ID`). Each execution environment is one consumer, named by its
+log stream. Spans are flushed before your code runs and after it, for at most 2 seconds each.
+
+Not yet: the wrapper for `Amazon.Lambda.SQSEvents` (an SQS-triggered function) and for Kinesis (QV-936). The
+conformance kit's Lambda scenario starts with SQS steps, so the SNS wrapper is checked by unit tests against the
+contract's vectors and AWS's sample event, read by the Lambda runtime's own serializer, not on the kit's Lambda
+emulator.
 
 ## Building
 
 ```
-dotnet test dotnet/test/Trailbeam.Sqs.Tests                    # unit tests (contract vectors, a real client over a stub HTTP layer)
+dotnet test dotnet/test/Trailbeam.Sqs.Tests                    # unit tests (contract vectors, real SQS and SNS clients over a stub HTTP layer, the SNS Lambda wrapper)
 dotnet build -c Release conformance/drivers/dotnet             # the conformance driver
 python conformance/kit.py run conformance/drivers/dotnet/driver.json
 ```

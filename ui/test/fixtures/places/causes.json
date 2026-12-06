@@ -1,0 +1,509 @@
+{
+ "older_than_s": 300,
+ "from_ms": null,
+ "to_ms": null,
+ "capped": false,
+ "read_limit": 5000,
+ "total": 14,
+ "in_dead_letter_queue": 5,
+ "groups": [
+  {
+   "id": "77ca462b7d9d",
+   "key": "v1|111122223333/us-east-1/orders-from-sns|fulfilment-dotnet|not_deleted",
+   "kind": "not_deleted",
+   "signature": "not_deleted",
+   "label": "fulfilment-dotnet received it and didn't delete it before its visibility timeout ran out (inferred)",
+   "basis": "inferred",
+   "inferred": true,
+   "why": "The consumer received it and no delete or outcome followed before its visibility timeout ran out, so SQS makes it visible again. The queue's visibility timeout wasn't read from AWS, so SQS's default of 30 s was assumed for when the message becomes visible again.",
+   "queue": "orders-from-sns",
+   "queueKey": "111122223333/us-east-1/orders-from-sns",
+   "consumer": "fulfilment-dotnet",
+   "outcome": "dead_lettered",
+   "count": 7,
+   "counts": {
+    "dead_lettered": 5,
+    "stuck": 2,
+    "filtered": 0
+   },
+   "dlqInferred": 0,
+   "firstMs": 1796432831020,
+   "lastMs": 1796434271020,
+   "times": [
+    1796432831020,
+    1796432858020,
+    1796433191020,
+    1796433551020,
+    1796433911020,
+    1796434058020,
+    1796434271020
+   ],
+   "tenants": [],
+   "sampleError": null,
+   "sampleMid": "48e8e709-1589-4661-9d1e-1a3183100668",
+   "examples": [
+    "48e8e709-1589-4661-9d1e-1a3183100668",
+    "6a2bd709-9ae0-43fd-a233-d2103390e5fd",
+    "1f74d833-c335-4868-82c1-9e1c5836b344",
+    "38d31099-1b7a-42b3-b5b1-092c286c7751",
+    "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+    "fc972414-37de-4abb-88dc-d30f69ab7dbb",
+    "2acad275-b1fb-4e01-b059-8b9e1415fe79"
+   ],
+   "earlier": [],
+   "retrying": 0,
+   "versions": [
+    {
+     "version": "5.0.3",
+     "count": 7,
+     "firstMs": 1796432831020,
+     "lastMs": 1796434271020
+    }
+   ]
+  },
+  {
+   "id": "3c4fc176495a",
+   "key": "v1|orders-topic|notify-fn-go|exc:TimeoutError:",
+   "kind": "exc",
+   "signature": "exc:TimeoutError:",
+   "label": "notify-fn-go raised TimeoutError (SNS delivery, Lambda may retry)",
+   "basis": "spans",
+   "inferred": false,
+   "why": "SNS invokes the function asynchronously, so Lambda retries a failed attempt, by default twice (about 1 and then 2 minutes later), then discards the event unless the function has an on-failure destination or a dead-letter queue. Trailbeam doesn't read those settings.",
+   "queue": "orders-topic",
+   "queueKey": "orders-topic",
+   "consumer": "notify-fn-go",
+   "outcome": "stuck",
+   "count": 4,
+   "counts": {
+    "dead_lettered": 0,
+    "stuck": 4,
+    "filtered": 0
+   },
+   "dlqInferred": 0,
+   "firstMs": 1796432618020,
+   "lastMs": 1796433878020,
+   "times": [
+    1796432618020,
+    1796433038020,
+    1796433458020,
+    1796433878020
+   ],
+   "tenants": [],
+   "sampleError": null,
+   "sampleMid": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:ae3b53b8-ea2d-4029-9412-bdcafa0b540c",
+   "examples": [
+    "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:ae3b53b8-ea2d-4029-9412-bdcafa0b540c",
+    "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:90d13c7d-9ab9-412c-aa96-da226093fc0f",
+    "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:7bc5407b-2036-4402-9390-fdae19017f4d",
+    "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:035155ae-5f09-49e8-8bd2-0feacf7e3bab"
+   ],
+   "earlier": [],
+   "retrying": 0,
+   "versions": [
+    {
+     "version": "1.2.0",
+     "count": 4,
+     "firstMs": 1796432618020,
+     "lastMs": 1796433878020
+    }
+   ]
+  },
+  {
+   "id": "c702ca4339e6",
+   "key": "v1|111122223333/us-east-1/refunds|refunds-fn|exc:KeyError:",
+   "kind": "exc",
+   "signature": "exc:KeyError:",
+   "label": "refunds-fn raised KeyError",
+   "basis": "spans",
+   "inferred": false,
+   "why": null,
+   "queue": "refunds",
+   "queueKey": "111122223333/us-east-1/refunds",
+   "consumer": "refunds-fn",
+   "outcome": "stuck",
+   "count": 3,
+   "counts": {
+    "dead_lettered": 0,
+    "stuck": 3,
+    "filtered": 0
+   },
+   "dlqInferred": 0,
+   "firstMs": 1796433218020,
+   "lastMs": 1796433818020,
+   "times": [
+    1796433218020,
+    1796433518020,
+    1796433818020
+   ],
+   "tenants": [],
+   "sampleError": null,
+   "sampleMid": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+   "examples": [
+    "0f325933-d094-4fa1-9df8-1656b5b69fae",
+    "41016667-a5d0-4970-93dc-57f0157ffb7e",
+    "0840f175-e713-4565-8c64-d1ebcf62e2fb"
+   ],
+   "earlier": [
+    {
+     "what": "raised an exception",
+     "n": 6
+    }
+   ],
+   "retrying": 3,
+   "versions": [
+    {
+     "version": "1.0.0",
+     "count": 3,
+     "firstMs": 1796433218020,
+     "lastMs": 1796433818020
+    }
+   ]
+  }
+ ],
+ "dead_letter_queues": [
+  {
+   "key": "111122223333/us-east-1/orders-from-sns-dlq",
+   "name": "orders-from-sns-dlq",
+   "account": "111122223333",
+   "region": "us-east-1",
+   "messageIds": [
+    "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+    "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+    "38d31099-1b7a-42b3-b5b1-092c286c7751",
+    "1f74d833-c335-4868-82c1-9e1c5836b344",
+    "48e8e709-1589-4661-9d1e-1a3183100668"
+   ],
+   "sources": [
+    "orders-from-sns"
+   ],
+   "newest": 1796434271020
+  }
+ ],
+ "cause": null,
+ "messages": [
+  {
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:035155ae-5f09-49e8-8bd2-0feacf7e3bab",
+   "state": "failed",
+   "source_queue": "orders-topic",
+   "current_queue": "orders-topic",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 1,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "notify-fn-go",
+     "client_id": "notify-fn-go",
+     "service_version": "1.2.0"
+    }
+   ],
+   "first_seen": "2026-12-05T01:03:36.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:03:38.020000Z",
+   "age_s": 2222.963,
+   "age_across_clocks": false,
+   "cause": "3c4fc176495a"
+  },
+  {
+   "message_id": "2acad275-b1fb-4e01-b059-8b9e1415fe79",
+   "state": "not_deleted",
+   "source_queue": "orders-from-sns",
+   "current_queue": "orders-from-sns-dlq",
+   "in_dead_letter_queue": true,
+   "dead_letter_queue_move": "observed",
+   "deliveries": 4,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "fulfilment-dotnet",
+     "client_id": "fulfil-1",
+     "service_version": "5.0.3"
+    }
+   ],
+   "first_seen": "2026-12-05T01:05:38.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:07:11.020000Z",
+   "age_s": 2101.963,
+   "age_across_clocks": false,
+   "cause": "77ca462b7d9d"
+  },
+  {
+   "message_id": "fc972414-37de-4abb-88dc-d30f69ab7dbb",
+   "state": "not_deleted",
+   "source_queue": "orders-from-sns",
+   "current_queue": "orders-from-sns",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 1,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "fulfilment-dotnet",
+     "client_id": "fulfil-1",
+     "service_version": "5.0.3"
+    }
+   ],
+   "first_seen": "2026-12-05T01:07:38.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:07:38.020000Z",
+   "age_s": 1981.963,
+   "age_across_clocks": false,
+   "cause": "77ca462b7d9d"
+  },
+  {
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:7bc5407b-2036-4402-9390-fdae19017f4d",
+   "state": "failed",
+   "source_queue": "orders-topic",
+   "current_queue": "orders-topic",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 1,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "notify-fn-go",
+     "client_id": "notify-fn-go",
+     "service_version": "1.2.0"
+    }
+   ],
+   "first_seen": "2026-12-05T01:10:36.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:10:38.020000Z",
+   "age_s": 1802.963,
+   "age_across_clocks": false,
+   "cause": "3c4fc176495a"
+  },
+  {
+   "message_id": "fa34fab1-258c-4eff-9ed6-bde6540ce35b",
+   "state": "not_deleted",
+   "source_queue": "orders-from-sns",
+   "current_queue": "orders-from-sns-dlq",
+   "in_dead_letter_queue": true,
+   "dead_letter_queue_move": "observed",
+   "deliveries": 4,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "fulfilment-dotnet",
+     "client_id": "fulfil-1",
+     "service_version": "5.0.3"
+    }
+   ],
+   "first_seen": "2026-12-05T01:11:38.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:13:11.020000Z",
+   "age_s": 1741.963,
+   "age_across_clocks": false,
+   "cause": "77ca462b7d9d"
+  },
+  {
+   "message_id": "0840f175-e713-4565-8c64-d1ebcf62e2fb",
+   "state": "not_deleted",
+   "source_queue": "refunds",
+   "current_queue": "refunds",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 3,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "refunds-fn",
+     "client_id": "refunds-fn",
+     "service_version": "1.0.0"
+    }
+   ],
+   "first_seen": "2026-12-05T01:12:36.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:13:38.020000Z",
+   "age_s": 1683.963,
+   "age_across_clocks": false,
+   "cause": "c702ca4339e6"
+  },
+  {
+   "message_id": "41016667-a5d0-4970-93dc-57f0157ffb7e",
+   "state": "not_deleted",
+   "source_queue": "refunds",
+   "current_queue": "refunds",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 3,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "refunds-fn",
+     "client_id": "refunds-fn",
+     "service_version": "1.0.0"
+    }
+   ],
+   "first_seen": "2026-12-05T01:17:36.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:18:38.020000Z",
+   "age_s": 1383.963,
+   "age_across_clocks": false,
+   "cause": "c702ca4339e6"
+  },
+  {
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:90d13c7d-9ab9-412c-aa96-da226093fc0f",
+   "state": "failed",
+   "source_queue": "orders-topic",
+   "current_queue": "orders-topic",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 1,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "notify-fn-go",
+     "client_id": "notify-fn-go",
+     "service_version": "1.2.0"
+    }
+   ],
+   "first_seen": "2026-12-05T01:17:36.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:17:38.020000Z",
+   "age_s": 1382.963,
+   "age_across_clocks": false,
+   "cause": "3c4fc176495a"
+  },
+  {
+   "message_id": "38d31099-1b7a-42b3-b5b1-092c286c7751",
+   "state": "not_deleted",
+   "source_queue": "orders-from-sns",
+   "current_queue": "orders-from-sns-dlq",
+   "in_dead_letter_queue": true,
+   "dead_letter_queue_move": "observed",
+   "deliveries": 4,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "fulfilment-dotnet",
+     "client_id": "fulfil-1",
+     "service_version": "5.0.3"
+    }
+   ],
+   "first_seen": "2026-12-05T01:17:38.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:19:11.020000Z",
+   "age_s": 1381.963,
+   "age_across_clocks": false,
+   "cause": "77ca462b7d9d"
+  },
+  {
+   "message_id": "0f325933-d094-4fa1-9df8-1656b5b69fae",
+   "state": "not_deleted",
+   "source_queue": "refunds",
+   "current_queue": "refunds",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 3,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "refunds-fn",
+     "client_id": "refunds-fn",
+     "service_version": "1.0.0"
+    }
+   ],
+   "first_seen": "2026-12-05T01:22:36.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:23:38.020000Z",
+   "age_s": 1083.963,
+   "age_across_clocks": false,
+   "cause": "c702ca4339e6"
+  },
+  {
+   "message_id": "1f74d833-c335-4868-82c1-9e1c5836b344",
+   "state": "not_deleted",
+   "source_queue": "orders-from-sns",
+   "current_queue": "orders-from-sns-dlq",
+   "in_dead_letter_queue": true,
+   "dead_letter_queue_move": "observed",
+   "deliveries": 4,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "fulfilment-dotnet",
+     "client_id": "fulfil-1",
+     "service_version": "5.0.3"
+    }
+   ],
+   "first_seen": "2026-12-05T01:23:38.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:25:11.020000Z",
+   "age_s": 1021.963,
+   "age_across_clocks": false,
+   "cause": "77ca462b7d9d"
+  },
+  {
+   "message_id": "~aws.sns~21be56ed-a058-49f5-8c98-aedd2564c486:ae3b53b8-ea2d-4029-9412-bdcafa0b540c",
+   "state": "failed",
+   "source_queue": "orders-topic",
+   "current_queue": "orders-topic",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 1,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "notify-fn-go",
+     "client_id": "notify-fn-go",
+     "service_version": "1.2.0"
+    }
+   ],
+   "first_seen": "2026-12-05T01:24:36.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:24:38.020000Z",
+   "age_s": 962.963,
+   "age_across_clocks": false,
+   "cause": "3c4fc176495a"
+  },
+  {
+   "message_id": "6a2bd709-9ae0-43fd-a233-d2103390e5fd",
+   "state": "not_deleted",
+   "source_queue": "orders-from-sns",
+   "current_queue": "orders-from-sns",
+   "in_dead_letter_queue": false,
+   "dead_letter_queue_move": null,
+   "deliveries": 1,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "fulfilment-dotnet",
+     "client_id": "fulfil-1",
+     "service_version": "5.0.3"
+    }
+   ],
+   "first_seen": "2026-12-05T01:27:38.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:27:38.020000Z",
+   "age_s": 781.963,
+   "age_across_clocks": false,
+   "cause": "77ca462b7d9d"
+  },
+  {
+   "message_id": "48e8e709-1589-4661-9d1e-1a3183100668",
+   "state": "not_deleted",
+   "source_queue": "orders-from-sns",
+   "current_queue": "orders-from-sns-dlq",
+   "in_dead_letter_queue": true,
+   "dead_letter_queue_move": "observed",
+   "deliveries": 4,
+   "successful_deliveries": 0,
+   "consumers": [
+    {
+     "service_name": "fulfilment-dotnet",
+     "client_id": "fulfil-1",
+     "service_version": "5.0.3"
+    }
+   ],
+   "first_seen": "2026-12-05T01:29:38.020000Z",
+   "first_seen_clock": "host",
+   "last_seen": "2026-12-05T01:31:11.020000Z",
+   "age_s": 661.963,
+   "age_across_clocks": false,
+   "cause": "77ca462b7d9d"
+  }
+ ],
+ "listed": 14
+}

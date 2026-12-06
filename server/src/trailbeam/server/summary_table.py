@@ -512,8 +512,8 @@ def write(conn: sqlite3.Connection, sums: list, deltas: Optional["rollup.Deltas"
 
 
 def rebuild_queue_events(conn: sqlite3.Connection, chunk: int = 5000) -> int:
-    """queue_events, queue_rollup and messages.qevents_json from every message's spans (migration 17). Returns the
-    messages."""
+    """queue_events, queue_rollup and messages.qevents_json from every message's spans (migrations 17 and 37).
+    Returns the messages."""
     from . import queues, timeline
     conn.execute("DELETE FROM queue_events")
     conn.execute("DELETE FROM queue_rollup")
@@ -527,7 +527,8 @@ def rebuild_queue_events(conn: sqlite3.Connection, chunk: int = 5000) -> int:
             return n
         for rowid, mid, rows_json in batch:
             spans = sorted(cur.execute(_ROWS, (rows_json,)).fetchall(), key=lambda r: (r["time_ns"], r["row"]))
-            ev = queues.events(spans, timeline.deduplicated_sends(spans)) if spans else []
+            pubs = publishes(conn, sns.message_keys(spans)) if spans and sns.is_delivery(mid) else ()
+            ev = queues.events(spans, timeline.deduplicated_sends(spans), pubs) if spans else []
             conn.execute("UPDATE messages SET qevents_json = ? WHERE rowid = ?", (json.dumps(ev), rowid))
             conn.executemany(_ADD_QEVENT, _qevents(mid, ev))
             _qroll(conn, ev)

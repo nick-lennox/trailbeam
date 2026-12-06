@@ -1,7 +1,9 @@
 "use client";
 
 import { useEffect, useState, type ElementType, type MouseEvent, type ReactNode } from "react";
-import { Layers, Menu, Moon, Sun, X } from "lucide-react";
+import { Menu, Moon, Sun, X } from "lucide-react";
+import { KindIcon } from "../now/places.tsx";
+import type { PlaceKind } from "../queue/model.ts";
 import { Logo } from "./Logo.tsx";
 import { Tooltip } from "./Tooltip.tsx";
 import { useAppTheme } from "./theme.tsx";
@@ -33,10 +35,49 @@ export type SidebarItem = {
   /** What opens under the item. */
   below?: ReactNode;
 };
-export type SidebarQueue = { name: string; href: string; health?: string | null };
+/**
+ * A queue, topic or stream in the sidebar (QV-922 §4), linking to its page. `why` is its reason line's text, said on
+ * the dot's hover. `dlqOf`: the source queue's name, when this is its dead-letter queue: it is listed under it.
+ */
+export type SidebarPlace = { name: string; href: string; health?: string | null; why?: string | null; kind?: PlaceKind; dlqOf?: string | null };
+/** The sidebar's entries before topics and streams: a SidebarPlace without a kind is a queue. */
+export type SidebarQueue = SidebarPlace;
+
+const GROUPS: { kind: PlaceKind; title: string }[] = [{ kind: "queue", title: "Queues" }, { kind: "topic", title: "Topics" }, { kind: "stream", title: "Streams" }];
+/** A group shows the flagged entries and the first ones up to this many, then "Show ‹n› more". */
+export const SIDEBAR_GROUP_MAX = 12;
+const flagged = (p: SidebarPlace) => p.health === "warning" || p.health === "critical";
+
+/**
+ * The sidebar's groups (QV-922 §4): Queues, Topics and Streams in that order, each only when it has entries; within one,
+ * flagged first, then by name, with each dead-letter queue under its source. `shown` is what shows before "Show more":
+ * every flagged entry and the first ones up to SIDEBAR_GROUP_MAX, a source's dead-letter queues with it.
+ */
+export function sidebarGroups(places: SidebarPlace[]): { kind: PlaceKind; title: string; rows: { place: SidebarPlace; sub: boolean }[]; shown: number }[] {
+  return GROUPS.flatMap(({ kind, title }) => {
+    const mine = places.filter((p) => (p.kind ?? "queue") === kind);
+    if (!mine.length) return [];
+    const names = new Set(mine.map((p) => p.name));
+    const isSub = (p: SidebarPlace) => !!p.dlqOf && p.dlqOf !== p.name && names.has(p.dlqOf) && !mine.find((x) => x.name === p.dlqOf)?.dlqOf;
+    const byName = (a: SidebarPlace, b: SidebarPlace) => a.name.localeCompare(b.name);
+    // a source whose dead-letter queue is flagged sorts with the flagged, so the dead-letter queue is never behind "Show more"
+    const subsOf = (t: SidebarPlace) => mine.filter((p) => isSub(p) && p.dlqOf === t.name);
+    const hot = (t: SidebarPlace) => flagged(t) || subsOf(t).some(flagged);
+    const tops = mine.filter((p) => !isSub(p)).sort((a, b) => Number(hot(b)) - Number(hot(a)) || byName(a, b));
+    const rows: { place: SidebarPlace; sub: boolean }[] = [];
+    let shown = 0;
+    for (const t of tops) {
+      const subs = subsOf(t).sort(byName);
+      const fits = hot(t) || rows.length < SIDEBAR_GROUP_MAX;
+      rows.push({ place: t, sub: false }, ...subs.map((p) => ({ place: p, sub: true })));
+      if (fits && shown === rows.length - 1 - subs.length) shown = rows.length;
+    }
+    return [{ kind, title, rows, shown }];
+  });
+}
 
 export function Sidebar({
-  home = "/", groups, queues, top, foot, account,
+  home = "/", groups, queues, places, top, foot, account,
 }: {
   /** Where the wordmark goes. */
   home?: string;
@@ -44,6 +85,8 @@ export function Sidebar({
   groups: SidebarItem[][];
   /** The queues, each linking to its page; leave it out for no Queues section. */
   queues?: SidebarQueue[];
+  /** The queues, topics and streams, in groups by kind (QV-922 §4); it takes the place of `queues`. */
+  places?: SidebarPlace[];
   top?: ReactNode;
   foot?: ReactNode;
   account?: ReactNode;
@@ -74,6 +117,7 @@ export function Sidebar({
   }, [open]);
   // a link to the page already shown changes no path, so a click on any link closes it too
   const onNavClick = (e: MouseEvent) => { if ((e.target as Element).closest?.("a")) setOpen(false); };
+  const list = places ?? queues;
   const logo = <Link href={home}><Logo tone={theme === "night" ? "sky" : "day"} /></Link>;
   return (
     <>
@@ -126,29 +170,16 @@ export function Sidebar({
             )),
           ])}
         </nav>
-        {queues && (
+        {list && (list.length === 0 ? (
           <>
             <div className="mt-6 px-5 text-xs font-medium text-ink-3">Queues</div>
-            {queues.length === 0 ? (
-              <p className="mt-2 px-5 text-xs leading-relaxed text-ink-3">None yet. A queue appears when a service reports a call on it.</p>
-            ) : (
-              <div className="mt-2 grid min-h-0 gap-0.5 overflow-y-auto px-2 text-caption">
-                {queues.map((q) => (
-                  <Link key={q.name} href={q.href} className="flex items-center gap-2 rounded-md px-2.5 py-1 text-ink-2 hover:bg-surface/70 hover:text-ink">
-                    <Layers size={13} className="shrink-0 text-ink-3" />
-                    <span className="truncate">{q.name}</span>
-                    {q.health && (
-                      <span
-                        className={`ml-auto size-1.5 shrink-0 rounded-full ${q.health === "good" ? "bg-good" : q.health === "warning" ? "bg-warning" : "bg-critical"}`}
-                        aria-label={q.health}
-                      />
-                    )}
-                  </Link>
-                ))}
-              </div>
-            )}
+            <p className="mt-2 px-5 text-xs leading-relaxed text-ink-3">None yet. A queue appears when a service reports a call on it.</p>
           </>
-        )}
+        ) : (
+          <div className="mt-2 grid min-h-0 content-start gap-0.5 overflow-y-auto pb-2">
+            {sidebarGroups(list).map((g) => <SidebarGroup key={g.kind} group={g} />)}
+          </div>
+        ))}
         <div className="mt-auto grid gap-2 p-3">
           {foot}
           <div className="flex items-center gap-2 rounded-lg px-2.5 py-1.5">
@@ -184,5 +215,38 @@ function SidebarLink({ item: { href, label, icon: Icon, badge }, on }: { item: S
       {label}
       {!!badge && <span className="ml-auto rounded-full bg-serious-soft px-1.5 font-mono text-micro font-medium text-serious-text">{badge}</span>}
     </Link>
+  );
+}
+
+function SidebarGroup({ group }: { group: ReturnType<typeof sidebarGroups>[number] }) {
+  const { Link } = useNav();
+  const [all, setAll] = useState(false);
+  const rows = all ? group.rows : group.rows.slice(0, group.shown);
+  const more = group.rows.length - group.shown;
+  return (
+    <section aria-label={group.title}>
+      <div className="mt-4 px-5 text-xs font-medium text-ink-3">{group.title}</div>
+      <div className="mt-2 grid gap-0.5 px-2 text-caption">
+        {rows.map(({ place: p, sub }) => (
+          <Link key={`${p.kind ?? "queue"}:${p.name}`} href={p.href} className={`flex items-center gap-2 rounded-md py-1 pr-2.5 text-ink-2 hover:bg-surface/70 hover:text-ink max-md:min-h-11 ${sub ? "pl-7" : "pl-2.5"}`}>
+            {!sub && <KindIcon kind={p.kind ?? "queue"} size={13} />}
+            {sub ? <Tooltip content={`Dead-letter queue of ${p.dlqOf}`} className="truncate">{p.name}</Tooltip> : <span className="truncate">{p.name}</span>}
+            {p.health && (
+              <Tooltip content={p.why || undefined} className="ml-auto inline-flex shrink-0">
+                <span
+                  className={`size-1.5 rounded-full ${p.health === "good" ? "bg-good" : p.health === "warning" ? "bg-warning" : "bg-critical"}`}
+                  aria-label={p.why ? `${p.health}: ${p.why}` : p.health}
+                />
+              </Tooltip>
+            )}
+          </Link>
+        ))}
+        {more > 0 && (
+          <button type="button" onClick={() => setAll((v) => !v)} aria-expanded={all} className="rounded-md px-2.5 py-1 text-left text-ink-3 hover:bg-surface/70 hover:text-ink max-md:min-h-11">
+            {all ? "Show fewer" : `Show ${more} more`}
+          </button>
+        )}
+      </div>
+    </section>
   );
 }

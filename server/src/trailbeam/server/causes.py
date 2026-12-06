@@ -28,7 +28,8 @@ classified by the rules above, its title saying it is an SNS delivery that Lambd
 after DEFAULT_ATTEMPTS attempts. A record is decided by its latest attempt only, as Lambda retries a shard from its
 checkpoint: ``shard_blocked`` when it keeps failing there (``blocking_shard``), its failure when it will be retried,
 ``behind_failure`` when it succeeded but an earlier record of its batch failed, and ``never_received`` (put, never
-delivered) when no attempt was seen.
+delivered) when no attempt was seen. :func:`group` then joins a never-delivered record to the ``shard_blocked`` group
+of a record before it in its shard (QV-940): it waits behind that record, and is not missing a consumer.
 
 Triage (triage.py) needs to know when each message's failure reached the server: a classified message carries the
 ``seq`` of the span that decided its cause (store.next_seq; NaN when not known: a span stored before the server kept
@@ -45,7 +46,7 @@ from datetime import datetime, timezone
 from typing import Callable, Iterable, Optional
 from urllib.parse import unquote, urlsplit
 
-from . import kinesis, purge, queues, sns, summary, timeline
+from . import kinesis, purge, queues, sns, summary, systems, timeline
 from .systems import RABBITMQ
 
 KEY_VERSION = "v1"
@@ -114,6 +115,17 @@ KINESIS_WHY = {
                       "of it. A consumer without Trailbeam, or none at all, may be reading the stream, or its event "
                       "source mapping may be behind or disabled.",
 }
+# QV-940: a never-delivered record later in a blocked shard than the blocking record waits behind it (group())
+KINESIS_WAITING_WHY = ("{n} of these records {were} put to the shard after the blocking record and {have} not been "
+                       "delivered: {they} waiting behind it (inferred; with a ParallelizationFactor above 1, only the "
+                       "records with its partition key wait).")
+
+
+def kinesis_waiting_why(n: int) -> str:
+    """KINESIS_WAITING_WHY said for ``n`` records."""
+    one = n == 1
+    return KINESIS_WAITING_WHY.format(n=n, were="was" if one else "were", have="has" if one else "have",
+                                      they="it is" if one else "they are")
 KINESIS_RETRY_WHY = ("Lambda checkpoints a Kinesis batch at its lowest failed record and delivers the record again, "
                      "until it succeeds, the event source mapping's retries run out or it expires. Trailbeam doesn't "
                      "read those settings.")
@@ -142,14 +154,17 @@ def via_label(kind: str, consumer: str, base: str, via: str, dropped: int, count
     return f"{base} ({note}Kinesis, Lambda will retry)"
 
 
-def via_why(kind: str, via: str, dropped: int, count: int, why: Optional[str]) -> Optional[str]:
-    """The ``why`` of an SNS-to-Lambda or Kinesis cause: what Lambda does next, after the SQS one's (``why``) if any."""
+def via_why(kind: str, via: str, dropped: int, count: int, why: Optional[str], waiting: int = 0) -> Optional[str]:
+    """The ``why`` of an SNS-to-Lambda or Kinesis cause: what Lambda does next, after the SQS one's (``why``) if any.
+    ``waiting``: how many of a ``shard_blocked`` group's records are never-delivered ones waiting behind it."""
     if kind == "in_flight":
         return why
     if via == "sns":
         extra = SNS_DROPPED_WHY if dropped == count else SNS_WHY if not dropped else f"{SNS_WHY} {SNS_DROPPED_WHY}"
     else:
         extra = KINESIS_WHY.get(kind, KINESIS_RETRY_WHY)
+        if waiting:
+            extra = f"{extra} {kinesis_waiting_why(waiting)}"
     return f"{why} {extra}" if why and kind not in KINESIS_WHY else extra
 
 
@@ -474,6 +489,7 @@ def group(items: list, first_seen_ms: Optional[dict] = None, assign: Optional[di
     def at_of(x):
         return first_seen_ms.get(x["mid"], x["evidenceMs"])
 
+    blockers = _shard_blockers(items)
     fifo_first: dict = {}
     for x in items:
         if not x.get("group") or not x["queue"].endswith(".fifo"):
@@ -486,6 +502,8 @@ def group(items: list, first_seen_ms: Optional[dict] = None, assign: Optional[di
             first = fifo_first.get((x["queueKey"], x["group"]))
             if first is not None and first < at_of(x):
                 x = {**x, "kind": "fifo_blocked", "signature": f"fifo_blocked:{x['group']}"}
+        elif x["kind"] == "never_received" and x.get("via") == "kinesis":
+            x = _behind_blocker(x, blockers)
         all_.append(x)
     if keep is not None:
         all_ = [x for x in all_ if keep(x)]
@@ -511,12 +529,15 @@ def group(items: list, first_seen_ms: Optional[dict] = None, assign: Optional[di
                  "count": 0, "counts": {"dead_lettered": 0, "stuck": 0, "filtered": 0}, "dlqInferred": 0,
                  "firstMs": math.inf, "lastMs": -math.inf, "times": [], "tenants": [], "sampleError": None,
                  "sampleMid": x["mid"], "examples": [], "earlier": [], "retrying": 0, "versions": [], "arrivals": [],
-                 "_first": (math.inf, None), "_x": x, "_earlier": {}, "_versions": {}, "_dropped": 0}
+                 "_first": (math.inf, None), "_x": x, "_earlier": {}, "_versions": {}, "_dropped": 0,
+                 "_waiting": 0}
             out[key] = g
         g["count"] += 1
         g["counts"][x["outcome"]] += 1
         if x.get("dropped"):
             g["_dropped"] += 1
+        if x.get("waiting"):
+            g["_waiting"] += 1
         if x["dlqInferred"] and x["outcome"] == "dead_lettered":
             g["dlqInferred"] += 1
         if x["outcome"] == "stuck" and x["kind"] in FAILED and x["deliveries"] >= 2:
@@ -562,12 +583,13 @@ def group(items: list, first_seen_ms: Optional[dict] = None, assign: Optional[di
     for g in out.values():
         first, x, earlier, versions = g.pop("_first"), g.pop("_x"), g.pop("_earlier"), g.pop("_versions")
         dropped = g.pop("_dropped")  # SNS: how many of the group's deliveries were probably dropped
+        waiting = g.pop("_waiting")  # Kinesis: how many of the group's records wait behind the blocking one
         n = len(prints.get((x["queueKey"], x["consumer"], x["errorType"]), ())) if g["signature"].endswith(":*") else 0
         g["label"] = (x.get("amqp") and amqp_cause_label(g["kind"], g["consumer"])) or cause_label(
             g["kind"], g["consumer"], x["fn"], x["errorType"], None if n else first[1], x["errorCode"], x.get("group"), n)
         if x.get("via"):
             g["label"] = via_label(g["kind"], g["consumer"], g["label"], x["via"], dropped, g["count"], x["errorType"])
-            g["why"] = via_why(g["kind"], x["via"], dropped, g["count"], g["why"])
+            g["why"] = via_why(g["kind"], x["via"], dropped, g["count"], g["why"], waiting)
         if not _finite(g["firstMs"]):
             g["firstMs"] = g["lastMs"] = NAN
         # newest evidence first, for the examples
@@ -579,6 +601,42 @@ def group(items: list, first_seen_ms: Optional[dict] = None, assign: Optional[di
                                                                  v["version"]))
         groups.append(g)
     return sorted(groups, key=functools.cmp_to_key(_by_rank))
+
+
+def _record_place(mid: str) -> Optional[tuple]:
+    """(stream, shard ID, sequence number as an int) of a Kinesis record's key (kinesis.record_key); None if it
+    doesn't parse. Neither a stream name nor a shard ID holds a ``:`` (kinesis.valid_stream, valid_shard)."""
+    parts = systems.split(mid)[1].split(":")
+    if len(parts) != 3 or not kinesis.valid_sequence(parts[2]):
+        return None
+    return parts[0], parts[1], int(parts[2])
+
+
+def _shard_blockers(items: list) -> dict:
+    """The ``shard_blocked`` records of each Kinesis shard, (queueKey, stream, shard) -> [(sequence number, item)],
+    lowest sequence number first."""
+    out: dict = {}
+    for x in items:
+        if x["kind"] == "shard_blocked" and x.get("via") == "kinesis" and (p := _record_place(x["mid"])):
+            out.setdefault((x["queueKey"], p[0], p[1]), []).append((p[2], x))
+    for v in out.values():
+        v.sort(key=lambda e: (e[0], e[1]["consumer"]))
+    return out
+
+
+def _behind_blocker(x: dict, blockers: dict) -> dict:
+    """A never-delivered Kinesis record, joined to the ``shard_blocked`` group of the first record before it in its
+    shard that blocks it (QV-940): Lambda keeps retrying the shard from that record, so this one waits, and its cause
+    is that record's, not a missing consumer. A never-delivered record is in no function's lane, so any function's
+    blocking record counts. Without one before it, it stays never_received. Its own error and version stay empty."""
+    p = _record_place(x["mid"])
+    if not p:
+        return x
+    before = next((b for seq, b in blockers.get((x["queueKey"], p[0], p[1]), ()) if seq < p[2]), None)
+    if before is None:
+        return x
+    return {**x, "kind": "shard_blocked", "signature": before["signature"], "consumer": before["consumer"],
+            "errorType": before["errorType"], "fn": before["fn"], "waiting": True}
 
 
 def _by_rank(a: dict, b: dict) -> int:

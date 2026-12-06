@@ -75,6 +75,7 @@ export {
   QUEUE_PRESETS, DEFAULT_QUEUE_RANGE, STEPS_S, FAILING_NOW, SPAN_HEALTH_NOTE, NO_VERDICT, chartSummary, collapseMarkers, consoleUrl, coverageText, fmtMs, fmtRate,
   grid, onGrid, pageStep, perMin, presetLabel, presetMs, queueQuery, queueWindow, readQueueUrl, spanFiguresOf, spanHealth, totalsIn, utc, windowText,
   type QueuePreset, type QueueRange, type QueueUrl, type SpanFigures,
+  NOW_MS, STREAM_NOT_READ_MS, kindOfKey, streamHealth, topicHealth, type PlaceKind, type StreamFigures, type TopicFigures, type TopicSubscription, type Verdict,
 } from "./queue/model.ts";
 export { bucketOf, flowFor, fromSelfHosted, type ApiBucket, type Flow, type FlowsResponse, type SeriesResponse } from "./queue/selfhosted.ts";
 export type * from "./queue/types.ts";

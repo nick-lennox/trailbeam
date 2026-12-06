@@ -64,8 +64,10 @@ moto numbers each shard's records `1, 2, 3...` under one account and region
 ([`moto/kinesis/models.py`](https://github.com/getmoto/moto/blob/master/moto/kinesis/models.py), `Shard.put_record`)
 [verified: moto 5.2.6], so every recreated test stream gives the same keys again. The key has no account or region
 because a put rarely carries them: `PutRecord(s)` called with `StreamName` has no ARN (K3), and the client knows no
-account. With them in the key, such a put would join no delivery. K7 says how Trailbeam shows a key that holds more
-than one record. `aws.sqs.queue.url`, the receipt-handle attributes and `trailbeam.receive_count` are never set:
+account. With them in the key, such a put would join no delivery. What still tells such records apart is the
+arrival time: Kinesis sets `approximateArrivalTimestamp` once, when it writes the record, and every Lambda delivery of
+the record carries the same value (K4). K7 says how Trailbeam shows a key that holds more than one record, and which
+cases it can't tell apart. `aws.sqs.queue.url`, the receipt-handle attributes and `trailbeam.receive_count` are never set:
 Kinesis has none of them.
 
 ## K3. `trailbeam put_record`
@@ -207,22 +209,31 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
   another function's success, and another function's success never resets the count of failures in a row. Each
   `received` and `lambda_outcome` step names its `function`, and the `kinesis` object lists each function's state
   (`functions`).
-- **More than one record under one key** (K2). The attempts of each stream ARN are counted apart: the state above is
-  worked out for each ARN's attempts, and the record shows the worst (`blocking_shard`, then `will_be_retried`, then an
-  attempt with no outcome yet, then `processed`; a tie goes to the ARN seen last), with that ARN as its `stream_arn` (and with several functions, per ARN and function).
-  So a success in one account never hides another account's record blocking its shard. When the key's spans name two
-  or more stream ARNs, or two or more puts were given this sequence number (Kinesis never gives one to two records of
-  one stream, so these are different records), the record has the notice `kinesis_records_merged`. Its steps stay on
-  one timeline, each with its own `stream_arn` when its span had one; a put without an ARN can't be told apart.
+- **More than one record under one key** (K2). The attempts are counted apart per stream ARN, function and arrival
+  time (`trailbeam.kinesis.arrival_timestamp_ms`, K4): the state above is worked out for each, and the record shows the
+  worst (`blocking_shard`, then `will_be_retried`, then an attempt with no outcome yet, then `processed`; a tie goes to
+  the one seen last), with its ARN as the record's `stream_arn`. So a success in one account never hides another
+  account's record blocking its shard, and the attempts at a stream's record are never added to those at an earlier
+  record with its key (a stream created again under its old name, or moto), even when no put was traced. An attempt
+  without an arrival time is counted with the attempts of its ARN and function when those carry one arrival time, and
+  apart when they carry several. The record has the notice `kinesis_records_merged` when the key's spans name two or
+  more stream ARNs; when two or more puts were given this sequence number (Kinesis never gives one to two records of
+  one stream, so these are different records); or when the deliveries carry two or more arrival times. A put is not
+  compared with the arrival times, since a hand-written test event carries a made-up one. Its steps stay on one timeline, each with its own `stream_arn` when its span had one.
+  **Not told apart:** records with one ARN and no traced puts whose deliveries carry no arrival time (a hand-written
+  test event without one, or with one out of K4's range), and records written in the same millisecond. Their
+  attempts are counted as one record's, with no notice.
   Trailbeam does not read the mapping's retry settings, so a record whose retries ran out, or that expired, stays in
   the last state it was seen in.
 - The timeline has a `kinesis` object: the stream, its ARN (the deciding ARN when there are several), the shard, the sequence number, `shard_blocked` (the state
   is `blocking_shard`), `failed_in_a_row`, the deciding `function`, and `functions`: per stream ARN and function, its
-  state, attempts and failures in a row.
+  state, attempts and failures in a row (those of the record worst off, when the key holds several).
 - Such a record is on no queue: no purge applies to it and no delete is inferred. Until it is `processed` it is on
   the Stuck list and in Issues (`GET /api/causes`, QV-919): `shard_blocked` while it is `blocking_shard`,
   `behind_failure` when it was handled but an earlier record of its batch failed, `never_received` when it was put
-  and never delivered, else its latest attempt's failure. Only the latest attempt decides.
+  and never delivered, else its latest attempt's failure. Only the latest attempt decides. A record put and never
+  delivered while a record with a lower sequence number in the same shard of the same stream is `blocking_shard`
+  waits behind that record: it is counted in that record's `shard_blocked` issue, not as `never_received` (QV-940).
 
 In the API (`GET /api/messages/{message_id}`, [`openapi.yaml`](openapi.yaml)) the new states are values of `State` and
 the new notices of `Notice`. Each store keeps the spans as message rows (no schema change).

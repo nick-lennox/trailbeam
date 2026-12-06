@@ -64,6 +64,10 @@ def build_parser(prog: str = "trailbeam", description: str = "") -> argparse.Arg
     p.add_argument("--stuck-after", type=_positive_int,
                    default=_env(_positive_int, "TRAILBEAM_STUCK_AFTER_S", 300),
                    help="seconds after which a message without a final delete is stuck (env TRAILBEAM_STUCK_AFTER_S, default 300)")
+    p.add_argument("--stream-not-read", type=_positive_int,
+                   default=_env(_positive_int, "TRAILBEAM_STREAM_NOT_READ_S", 300),
+                   help="seconds after which a Kinesis record put with no attempt seen is \"not read yet\" on its "
+                        "stream's page and in /api/flows (env TRAILBEAM_STREAM_NOT_READ_S, default 300)")
     p.add_argument("--lambda-timeout", type=_positive_int,
                    default=_env(_positive_int, "TRAILBEAM_LAMBDA_TIMEOUT_S", 900),
                    help="seconds after which a Lambda receive without an outcome is inferred killed "
@@ -422,6 +426,7 @@ def serve(a: argparse.Namespace, on_listening=None) -> None:
     try:
         httpd = make_server(db, a.host, a.port, stuck_after_s=a.stuck_after,
                             lambda_timeout_s=a.lambda_timeout, max_receive_counts=a.max_receive_count,
+                            stream_not_read_s=a.stream_not_read,
                             purger=purger, auth=auth.Auth(token) if token else None,
                             gate=IngestGate(a.ingest_max_pending, a.ingest_max_wait), trace_link=a.trace_link,
                             trusted_proxies=TrustedProxies(trusted_proxies(a)), proxy_auth=proxy_auth, oidc=sso,

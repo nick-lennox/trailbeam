@@ -1043,11 +1043,13 @@ it to the receives, through one of two keys:
 One publish to a topic with several queue subscriptions reaches each queue as a different SQS message, with its own
 SQS message ID. All of them join the one publish.
 
-The Python and Node.js packages implement this section. The Go add-on implements the publish (21.1, 21.2: SNS clients
-built with its middleware, QV-937), but its receives read neither the `trailbeam.publish_id` attribute nor the
-envelope. The Java (section 20) and .NET add-ons hook no SNS client, so a publish from them is not recorded, and their
-receives carry no SNS attributes either. With body capture on, the Java and .NET add-ons
-label a captured SNS or EventBridge body `trailbeam.body.envelope` (section 15); that is the only use they make of it.
+The Python and Node.js packages implement this section. The .NET add-on implements the publish side, 21.1 and 21.2
+(its pipeline handler hooks SNS clients too, QV-935), and its SNS Lambda wrapper reads the publish ID (section 29).
+The Go add-on implements the publish side too (SNS clients built with its middleware, QV-937), and its SNS Lambda
+wrapper reads the publish ID as well. The Java add-on (section 20) hooks no SNS client, so a publish from it is not
+recorded. The SQS receives of the Java, .NET and Go add-ons read neither the `trailbeam.publish_id` attribute nor the envelope, so they
+carry no SNS attributes. With body capture on, the Java and .NET add-ons label a captured SNS or EventBridge body
+`trailbeam.body.envelope` (section 15); that is the only use their SQS receives make of it.
 
 ### 21.1 `trailbeam publish`
 
@@ -1644,11 +1646,12 @@ it tries twice more, about 1 and then 2 minutes later, and then **discards** the
 on-failure destination or a dead-letter queue ([error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)).
 That loss is what 3.8 makes visible.
 
-The Python, Node.js, Java and Go Lambda wrappers implement this section. A Java handler takes one event type, so the
-jar has a wrapper of its own for SNS, `TrailbeamSnsLambdaWrapper` (and the base class `TrailbeamSnsHandler`); Python's
-and Node.js's one wrapper handles both. Go's is `trailbeamsqs.WrapSNSHandler`, for SNS events only (QV-937); .NET has
-no Lambda wrapper. HTTP/S subscribers and FIFO
-topics are not covered (Lambda supports SNS triggers for standard topics only).
+The Python, Node.js, Java, .NET and Go Lambda wrappers implement this section. A Java handler takes one event type, so
+the jar has a wrapper of its own for SNS, `TrailbeamSnsLambdaWrapper` (and the base class `TrailbeamSnsHandler`); Python's
+and Node.js's one wrapper handles both. The .NET add-on has the same two names (QV-935): `TrailbeamSnsLambdaWrapper.HandleAsync`
+around the handler's body, or the base class `TrailbeamSnsHandler`; it has no wrapper for SQS or Kinesis events yet. Go's
+is `trailbeamsqs.WrapSNSHandler` (and `WrapSNSHandlerWithResult`), for SNS events only (QV-937). HTTP/S subscribers and
+FIFO topics are not covered (Lambda supports SNS triggers for standard topics only).
 
 ### 29.1 `sns.deliver`
 
@@ -1701,7 +1704,7 @@ and:
 | `trailbeam.kind` | string | must | `sns.outcome` |
 | `messaging.operation.type` | string | must | `process` |
 | `trailbeam.outcome` | string | must | `success` (the handler returned) or `failed_exception` (it threw) |
-| `trailbeam.error_type` | string | must if `failed_exception` | as section 4.4 |
+| `trailbeam.error_type` | string | must if `failed_exception` | as section 4.4; in .NET the type's name (`InvalidOperationException`), which is what the .NET Lambda runtime reports as `errorType` |
 | `trailbeam.error_message` | string | may | as section 15.5, with the **topic's** name in the error-text list (`capture.error_queues`) |
 
 Lambda ignores what an asynchronous invocation returns, so there is no `batchItemFailures` and no
@@ -1789,6 +1792,15 @@ Verified (2026-11-28):
   on-failure destination or a dead-letter queue is set: [error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html).
 - The Python, Node.js and Java wrappers on the Lambda base images' Runtime Interface Emulator, with events of that
   shape: the conformance kit's step 6 ([`SCENARIO-LAMBDA.md`](../conformance/SCENARIO-LAMBDA.md)).
+- The .NET wrapper (QV-935, 2026-12-05) in unit tests only: the sample event and the `sns.subscription_arns` and
+  `sns.receive` vectors, read by the runtime's own serializer (`Amazon.Lambda.Serialization.SystemTextJson`), and
+  locally, its spans and a .NET publish exported to the open-source server, which joined them as 29.3 says. The
+  kit's Lambda scenario starts with SQS steps, which the .NET add-on has no wrapper for. That the .NET Lambda runtime
+  finds a handler method inherited from `TrailbeamSnsHandler`, reads the serializer from the function's assembly and
+  sets `_X_AMZN_TRACE_ID` before each invocation is read from its source
+  ([`UserCodeLoader.cs`](https://github.com/aws/aws-lambda-dotnet/blob/master/Libraries/src/Amazon.Lambda.RuntimeSupport/Bootstrap/UserCodeLoader.cs),
+  [`LambdaBootstrap.cs`](https://github.com/aws/aws-lambda-dotnet/blob/master/Libraries/src/Amazon.Lambda.RuntimeSupport/Bootstrap/LambdaBootstrap.cs)),
+  not run.
 
 Not verified (they need a run on AWS):
 
