@@ -143,8 +143,14 @@ CASES = [
          tl(f"{KIN}113", [recv(1, T0 + 10 * S, service="stream-fn", queue="orders-stream"),
                           {"type": "lambda_outcome", "delivery": 1, "outcome": "success", "retry": "after_earlier_failure",
                            **end(T0 + 11 * S)}], queue="orders-stream", state="will_be_retried"), queue_url=KIN_URL),
-    case("Kinesis: put, never delivered",
+    # QV-940: a record put after 111 to its shard waits behind it: it joins 111's shard_blocked group
+    case("Kinesis: put after the blocking record of its shard, never delivered: waiting behind it",
          tl(f"{KIN}114", [], queue="orders-stream", state="not_delivered"), queue_url=KIN_URL),
+    case("Kinesis: put to another shard, never delivered: no record blocks it, so never received",
+         tl("~aws.kinesis~orders-stream:shardId-000000000001:115", [], queue="orders-stream", state="not_delivered"),
+         queue_url=KIN_URL),
+    case("Kinesis: before the blocking record of its shard, never delivered: not behind it, so never received",
+         tl(f"{KIN}110", [], queue="orders-stream", state="not_delivered"), queue_url=KIN_URL),
 ] + [
     # more than MAX_FINGERPRINTS error texts for one exception class: one group for the class
     case(f"merged: error text {i}", tl(f"m-many-{i:02}", [recv(1, T0 + i * S, service="search"),

@@ -231,7 +231,9 @@ the body list (`capture.body_queues`, `TRAILBEAM_CAPTURE_BODY_QUEUES`):
 - Such a record is on no queue: no purge applies to it and no delete is inferred. Until it is `processed` it is on
   the Stuck list and in Issues (`GET /api/causes`, QV-919): `shard_blocked` while it is `blocking_shard`,
   `behind_failure` when it was handled but an earlier record of its batch failed, `never_received` when it was put
-  and never delivered, else its latest attempt's failure. Only the latest attempt decides.
+  and never delivered, else its latest attempt's failure. Only the latest attempt decides. A record put and never
+  delivered while a record with a lower sequence number in the same shard of the same stream is `blocking_shard`
+  waits behind that record: it is counted in that record's `shard_blocked` issue, not as `never_received` (QV-940).
 
 In the API (`GET /api/messages/{message_id}`, [`openapi.yaml`](openapi.yaml)) the new states are values of `State` and
 the new notices of `Notice`. Each store keeps the spans as message rows (no schema change).

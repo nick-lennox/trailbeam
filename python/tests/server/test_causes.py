@@ -40,6 +40,32 @@ def test_the_fixture_has_every_kind():
     assert kinds == set(causes.BASIS)
 
 
+def test_a_never_delivered_kinesis_record_behind_a_blocked_one_is_in_its_issue():
+    """QV-940: a record put after the blocking record of its shard waits behind it, so it is counted in the
+    shard_blocked issue; one on another shard, another stream, or before the blocking record is never_received."""
+    f = json.loads(FIXTURE.read_text())
+    xs = [x for x in _classified(f) if x.get("via") == "kinesis"]
+    put = next(x for x in xs if x["mid"].endswith(":114"))
+    xs += [{**put, "mid": "~aws.kinesis~orders-stream:shardId-000000000000:1000"},
+           {**put, "mid": "~aws.kinesis~other-stream:shardId-000000000000:1000", "queue": "other-stream",
+            "queueKey": "other-stream"}]
+    assign: dict = {}
+    by = {g["id"]: g for g in causes.group(xs, None, assign)}
+    kind = {mid.rsplit("~", 1)[1]: by[gid]["kind"] for mid, gid in assign.items()}
+    assert kind == {
+        "orders-stream:shardId-000000000000:111": "shard_blocked", "orders-stream:shardId-000000000000:114": "shard_blocked",
+        "orders-stream:shardId-000000000000:1000": "shard_blocked",  # numbers compare as numbers, not text
+        "orders-stream:shardId-000000000000:110": "never_received", "orders-stream:shardId-000000000001:115": "never_received",
+        "other-stream:shardId-000000000000:1000": "never_received",
+        "orders-stream:shardId-000000000000:112": "exc", "orders-stream:shardId-000000000000:113": "behind_failure"}
+    blocked = next(g for g in by.values() if g["kind"] == "shard_blocked")
+    assert (blocked["count"], blocked["consumer"]) == (3, "stream-fn")
+    assert blocked["label"] == "Kinesis shard blocked by stream-fn, which raised KeyError"
+    assert blocked["why"].endswith("2 of these records were put to the shard after the blocking record and have not "
+                                   "been delivered: they are waiting behind it (inferred; with a ParallelizationFactor "
+                                   "above 1, only the records with its partition key wait).")
+
+
 def test_fingerprint():
     assert causes.fingerprint("order 9f3c2a71-5d2e-4c1e-b7a0-38e1d2f4a6c9 not found") == "order <uuid> not found"
     assert causes.fingerprint("Stripe timed out after 10000 ms") == "Stripe timed out after <n> ms"
