@@ -1164,9 +1164,57 @@
    "visibilityS": null
   },
   {
-   "name": "Kinesis: put, never delivered",
+   "name": "Kinesis: put after the blocking record of its shard, never delivered: waiting behind it",
    "timeline": {
     "message_id": "~aws.kinesis~orders-stream:shardId-000000000000:114",
+    "source_queue": "orders-stream",
+    "current_queue": "orders-stream",
+    "in_dead_letter_queue": false,
+    "dead_letter_queue_move": null,
+    "state": "not_delivered",
+    "deliveries": 0,
+    "first_seen": "2025-11-14T00:26:40.000Z",
+    "events": [
+     {
+      "type": "sent",
+      "queue": "orders-stream",
+      "end_unix_nano": "1763080000000000000"
+     }
+    ]
+   },
+   "queueUrl": "kinesis://stream/orders-stream",
+   "tenant": null,
+   "group": null,
+   "visibilityS": null
+  },
+  {
+   "name": "Kinesis: put to another shard, never delivered: no record blocks it, so never received",
+   "timeline": {
+    "message_id": "~aws.kinesis~orders-stream:shardId-000000000001:115",
+    "source_queue": "orders-stream",
+    "current_queue": "orders-stream",
+    "in_dead_letter_queue": false,
+    "dead_letter_queue_move": null,
+    "state": "not_delivered",
+    "deliveries": 0,
+    "first_seen": "2025-11-14T00:26:40.000Z",
+    "events": [
+     {
+      "type": "sent",
+      "queue": "orders-stream",
+      "end_unix_nano": "1763080000000000000"
+     }
+    ]
+   },
+   "queueUrl": "kinesis://stream/orders-stream",
+   "tenant": null,
+   "group": null,
+   "visibilityS": null
+  },
+  {
+   "name": "Kinesis: before the blocking record of its shard, never delivered: not behind it, so never received",
+   "timeline": {
+    "message_id": "~aws.kinesis~orders-stream:shardId-000000000000:110",
     "source_queue": "orders-stream",
     "current_queue": "orders-stream",
     "in_dead_letter_queue": false,
@@ -1690,6 +1738,8 @@
   "~aws.kinesis~orders-stream:shardId-000000000000:112": 1763080000000.0,
   "~aws.kinesis~orders-stream:shardId-000000000000:113": 1763080000000.0,
   "~aws.kinesis~orders-stream:shardId-000000000000:114": 1763080000000.0,
+  "~aws.kinesis~orders-stream:shardId-000000000001:115": 1763080000000.0,
+  "~aws.kinesis~orders-stream:shardId-000000000000:110": 1763080000000.0,
   "m-many-00": 1763080000000.0,
   "m-many-01": 1763080000000.0,
   "m-many-02": 1763080000000.0,
@@ -2284,6 +2334,48 @@
     "evidenceMs": 1763080000000
    },
    {
+    "mid": "~aws.kinesis~orders-stream:shardId-000000000001:115",
+    "queue": "orders-stream",
+    "queueKey": "kinesis://stream/orders-stream",
+    "tenant": null,
+    "group": null,
+    "errorType": null,
+    "errorCode": null,
+    "fn": null,
+    "error": null,
+    "earlier": [],
+    "dlqInferred": false,
+    "deliveries": 0,
+    "version": null,
+    "via": "kinesis",
+    "kind": "never_received",
+    "signature": "never_received",
+    "consumer": "",
+    "outcome": "stuck",
+    "evidenceMs": 1763080000000
+   },
+   {
+    "mid": "~aws.kinesis~orders-stream:shardId-000000000000:110",
+    "queue": "orders-stream",
+    "queueKey": "kinesis://stream/orders-stream",
+    "tenant": null,
+    "group": null,
+    "errorType": null,
+    "errorCode": null,
+    "fn": null,
+    "error": null,
+    "earlier": [],
+    "dlqInferred": false,
+    "deliveries": 0,
+    "version": null,
+    "via": "kinesis",
+    "kind": "never_received",
+    "signature": "never_received",
+    "consumer": "",
+    "outcome": "stuck",
+    "evidenceMs": 1763080000000
+   },
+   {
     "mid": "m-many-00",
     "queue": "orders",
     "queueKey": "111111111111/us-east-1/orders",
@@ -2737,6 +2829,85 @@
     "versions": []
    },
    {
+    "id": "bcde0ee4afa6",
+    "key": "v1|kinesis://stream/orders-stream|stream-fn|shard_blocked",
+    "kind": "shard_blocked",
+    "signature": "shard_blocked",
+    "label": "Kinesis shard blocked by stream-fn, which raised KeyError",
+    "basis": "spans",
+    "inferred": false,
+    "why": "The function failed this record at its shard's checkpoint again and again. Lambda processes a shard in order, so no later record of the shard (with a ParallelizationFactor above 1, of its partition key) is processed until it succeeds, the event source mapping's retries run out or the record expires. Trailbeam doesn't read those settings. 1 of these records was put to the shard after the blocking record and has not been delivered: it is waiting behind it (inferred; with a ParallelizationFactor above 1, only the records with its partition key wait).",
+    "queue": "orders-stream",
+    "queueKey": "kinesis://stream/orders-stream",
+    "consumer": "stream-fn",
+    "outcome": "stuck",
+    "count": 2,
+    "counts": {
+     "dead_lettered": 0,
+     "stuck": 2,
+     "filtered": 0
+    },
+    "dlqInferred": 0,
+    "firstMs": 1763080000000,
+    "lastMs": 1763080021000,
+    "times": [
+     1763080021000,
+     1763080000000
+    ],
+    "tenants": [],
+    "sampleError": null,
+    "sampleMid": "~aws.kinesis~orders-stream:shardId-000000000000:111",
+    "examples": [
+     "~aws.kinesis~orders-stream:shardId-000000000000:111",
+     "~aws.kinesis~orders-stream:shardId-000000000000:114"
+    ],
+    "earlier": [
+     {
+      "what": "raised an exception",
+      "n": 1
+     }
+    ],
+    "retrying": 1,
+    "versions": []
+   },
+   {
+    "id": "60f3a48e0e3d",
+    "key": "v1|kinesis://stream/orders-stream||never_received",
+    "kind": "never_received",
+    "signature": "never_received",
+    "label": "Put to the stream, never delivered to an instrumented function (inferred)",
+    "basis": "inferred",
+    "inferred": true,
+    "why": "The record was put to the stream and no instrumented Lambda function has reported a delivery of it. A consumer without Trailbeam, or none at all, may be reading the stream, or its event source mapping may be behind or disabled.",
+    "queue": "orders-stream",
+    "queueKey": "kinesis://stream/orders-stream",
+    "consumer": "",
+    "outcome": "stuck",
+    "count": 2,
+    "counts": {
+     "dead_lettered": 0,
+     "stuck": 2,
+     "filtered": 0
+    },
+    "dlqInferred": 0,
+    "firstMs": 1763080000000,
+    "lastMs": 1763080000000,
+    "times": [
+     1763080000000,
+     1763080000000
+    ],
+    "tenants": [],
+    "sampleError": null,
+    "sampleMid": "~aws.kinesis~orders-stream:shardId-000000000000:110",
+    "examples": [
+     "~aws.kinesis~orders-stream:shardId-000000000001:115",
+     "~aws.kinesis~orders-stream:shardId-000000000000:110"
+    ],
+    "earlier": [],
+    "retrying": 0,
+    "versions": []
+   },
+   {
     "id": "8f7b9acbe2a7",
     "key": "v1|111111111111/us-east-1/orders|orders-worker|reported_failure",
     "kind": "reported_failure",
@@ -2774,46 +2945,6 @@
      },
      {
       "what": "no outcome",
-      "n": 1
-     }
-    ],
-    "retrying": 1,
-    "versions": []
-   },
-   {
-    "id": "bcde0ee4afa6",
-    "key": "v1|kinesis://stream/orders-stream|stream-fn|shard_blocked",
-    "kind": "shard_blocked",
-    "signature": "shard_blocked",
-    "label": "Kinesis shard blocked by stream-fn, which raised KeyError",
-    "basis": "spans",
-    "inferred": false,
-    "why": "The function failed this record at its shard's checkpoint again and again. Lambda processes a shard in order, so no later record of the shard (with a ParallelizationFactor above 1, of its partition key) is processed until it succeeds, the event source mapping's retries run out or the record expires. Trailbeam doesn't read those settings.",
-    "queue": "orders-stream",
-    "queueKey": "kinesis://stream/orders-stream",
-    "consumer": "stream-fn",
-    "outcome": "stuck",
-    "count": 1,
-    "counts": {
-     "dead_lettered": 0,
-     "stuck": 1,
-     "filtered": 0
-    },
-    "dlqInferred": 0,
-    "firstMs": 1763080021000,
-    "lastMs": 1763080021000,
-    "times": [
-     1763080021000
-    ],
-    "tenants": [],
-    "sampleError": null,
-    "sampleMid": "~aws.kinesis~orders-stream:shardId-000000000000:111",
-    "examples": [
-     "~aws.kinesis~orders-stream:shardId-000000000000:111"
-    ],
-    "earlier": [
-     {
-      "what": "raised an exception",
       "n": 1
      }
     ],
@@ -3241,41 +3372,6 @@
     "versions": []
    },
    {
-    "id": "60f3a48e0e3d",
-    "key": "v1|kinesis://stream/orders-stream||never_received",
-    "kind": "never_received",
-    "signature": "never_received",
-    "label": "Put to the stream, never delivered to an instrumented function (inferred)",
-    "basis": "inferred",
-    "inferred": true,
-    "why": "The record was put to the stream and no instrumented Lambda function has reported a delivery of it. A consumer without Trailbeam, or none at all, may be reading the stream, or its event source mapping may be behind or disabled.",
-    "queue": "orders-stream",
-    "queueKey": "kinesis://stream/orders-stream",
-    "consumer": "",
-    "outcome": "stuck",
-    "count": 1,
-    "counts": {
-     "dead_lettered": 0,
-     "stuck": 1,
-     "filtered": 0
-    },
-    "dlqInferred": 0,
-    "firstMs": 1763080000000,
-    "lastMs": 1763080000000,
-    "times": [
-     1763080000000
-    ],
-    "tenants": [],
-    "sampleError": null,
-    "sampleMid": "~aws.kinesis~orders-stream:shardId-000000000000:114",
-    "examples": [
-     "~aws.kinesis~orders-stream:shardId-000000000000:114"
-    ],
-    "earlier": [],
-    "retrying": 0,
-    "versions": []
-   },
-   {
     "id": "9eb199a70000",
     "key": "v1|111111111111/us-east-1/jobs.fifo||fifo_blocked:g1",
     "kind": "fifo_blocked",
@@ -3444,7 +3540,9 @@
    "~aws.kinesis~orders-stream:shardId-000000000000:111": "bcde0ee4afa6",
    "~aws.kinesis~orders-stream:shardId-000000000000:112": "73ef8de85d7e",
    "~aws.kinesis~orders-stream:shardId-000000000000:113": "e5390463f047",
-   "~aws.kinesis~orders-stream:shardId-000000000000:114": "60f3a48e0e3d",
+   "~aws.kinesis~orders-stream:shardId-000000000000:114": "bcde0ee4afa6",
+   "~aws.kinesis~orders-stream:shardId-000000000001:115": "60f3a48e0e3d",
+   "~aws.kinesis~orders-stream:shardId-000000000000:110": "60f3a48e0e3d",
    "m-many-00": "7819c4846154",
    "m-many-01": "7819c4846154",
    "m-many-02": "7819c4846154",
@@ -3724,8 +3822,8 @@
     0,
     0
    ],
-   "8f7b9acbe2a7": [
-    1,
+   "bcde0ee4afa6": [
+    2,
     0,
     0,
     0,
@@ -3735,7 +3833,18 @@
     0,
     0
    ],
-   "bcde0ee4afa6": [
+   "60f3a48e0e3d": [
+    2,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+   ],
+   "8f7b9acbe2a7": [
     1,
     0,
     0,
@@ -3868,17 +3977,6 @@
     0
    ],
    "ca0e028c1962": [
-    1,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0,
-    0
-   ],
-   "60f3a48e0e3d": [
     1,
     0,
     0,
