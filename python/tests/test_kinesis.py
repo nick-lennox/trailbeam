@@ -102,12 +102,18 @@ def test_put_record_vectors(hooks, case):
 
 
 def test_a_put_records_call_gets_spans_for_its_first_500_entries_only():
-    # K3: Kinesis rejects a call of more than 500 entries whole; one span per entry would flood the exporter
+    # K3: Kinesis rejects a call of more than 500 entries whole; one span per entry would flood the exporter, and so
+    # would 500 identical ones when the producer retries the call (QV-911): such a call gets one span
     params = {"StreamName": "orders", "Records": [{"Data": b"x", "PartitionKey": "k"}] * 100000}
     got = _kinesis.put_record_attrs(_capture.Config(), "PutRecords", params, None, "ValidationException")
-    assert len(got) == _kinesis.MAX_PUT_ENTRIES == 500
-    assert [a["trailbeam.kinesis.entry_index"] for a in got] == list(range(500))
-    assert {a["trailbeam.kinesis.entries_dropped"] for a in got} == {99500}
+    assert len(got) == 1
+    assert got[0]["trailbeam.kinesis.entry_index"] == 0 and got[0]["trailbeam.kinesis.entries_dropped"] == 99999
+    assert got[0]["trailbeam.result"] == "failed" and got[0]["trailbeam.error_code"] == "ValidationException"
+    params["Records"] = params["Records"][:501]
+    assert len(_kinesis.put_record_attrs(_capture.Config(), "PutRecords", params, None, "ValidationException")) == 1
+    params["Records"] = params["Records"][:500]  # one Kinesis could take: every entry failed with the call
+    got = _kinesis.put_record_attrs(_capture.Config(), "PutRecords", params, None, "AccessDeniedException")
+    assert len(got) == 500 and "trailbeam.kinesis.entries_dropped" not in got[0]
     # an emulator that answers more than 500 entries gets no more spans either
     ok = {"ShardId": "shardId-000000000000", "SequenceNumber": "1"}
     got = _kinesis.put_record_attrs(_capture.Config(), "PutRecords", {"StreamName": "orders", "Records": [{}] * 501},

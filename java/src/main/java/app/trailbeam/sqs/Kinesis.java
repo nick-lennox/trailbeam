@@ -135,6 +135,15 @@ final class Kinesis {
   static final int MAX_PUT_ENTRIES = 500;
 
   /**
+   * K3: how many entries of a put request get spans. A request of more than {@link #MAX_PUT_ENTRIES} entries that
+   * failed as a whole gets one, for its first entry: its other spans would all say the same, and a producer that
+   * retries it would fill the exporter's queue anyway.
+   */
+  static int putSpanLimit(int requestEntries, boolean callFailed) {
+    return callFailed && requestEntries > MAX_PUT_ENTRIES ? 1 : MAX_PUT_ENTRIES;
+  }
+
+  /**
    * One entry of a PutRecord(s) request: the size of its data in bytes, and how to copy the data out (null if it has
    * none). The data is read only when capture is on. Its partition key is never read (K6).
    */
@@ -180,7 +189,8 @@ final class Kinesis {
    * {@code callError}, and every entry with it. An entry Kinesis accepted carries its shard ID and sequence number; a
    * failed one its error code and no key. A null entry, or one with no result, gets no span. {@code requestEntries}
    * is the number of entries in the request: only the first {@link #MAX_PUT_ENTRIES} get spans (so {@code entries}
-   * need hold no more), and each of those then carries {@code trailbeam.kinesis.entries_dropped}.
+   * need hold no more), and each of those then carries {@code trailbeam.kinesis.entries_dropped}. When the request
+   * has more and the call failed as a whole, only the first entry gets one (see {@link #putSpanLimit}).
    */
   static List<Map<String, Object>> putRecordAttrs(Capture.Config config, String operation, String[] stream,
                                                   List<Entry> entries, int requestEntries, List<Result> results,
@@ -190,8 +200,9 @@ final class Kinesis {
       return out;
     }
     boolean batch = "PutRecords".equals(operation);
-    long dropped = Math.max(0, requestEntries - MAX_PUT_ENTRIES);
-    int n = Math.min(entries.size(), MAX_PUT_ENTRIES);
+    int limit = putSpanLimit(requestEntries, results == null);
+    long dropped = Math.max(0, requestEntries - limit);
+    int n = Math.min(entries.size(), limit);
     for (int i = 0; i < n; i++) {
       Entry entry = entries.get(i);
       if (entry == null) {
