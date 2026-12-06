@@ -1045,14 +1045,16 @@ SQS message ID. All of them join the one publish.
 
 The Python and Node.js packages implement this section. The .NET add-on implements the publish side, 21.1 and 21.2
 (its pipeline handler hooks SNS clients too, QV-935), and its SNS Lambda wrapper reads the publish ID (section 29).
-The Java (section 20) and Go add-ons hook no SNS client, so a publish from them is not recorded. The SQS receives of
-the Java, .NET and Go add-ons read neither the `trailbeam.publish_id` attribute nor the envelope, so they carry no
-SNS attributes. With body capture on, the Java and .NET add-ons label a captured SNS or EventBridge body
+The Go add-on implements the publish side too (SNS clients built with its middleware, QV-937), and its SNS Lambda
+wrapper reads the publish ID as well. The Java add-on (section 20) hooks no SNS client, so a publish from it is not
+recorded. The SQS receives of the Java, .NET and Go add-ons read neither the `trailbeam.publish_id` attribute nor the envelope, so they
+carry no SNS attributes. With body capture on, the Java and .NET add-ons label a captured SNS or EventBridge body
 `trailbeam.body.envelope` (section 15); that is the only use their SQS receives make of it.
 
 ### 21.1 `trailbeam publish`
 
-The client hooks of SNS clients (boto3 `sns` clients in Python; `SNSClient` passed to `instrument` in Node.js)
+The client hooks of SNS clients (boto3 `sns` clients in Python; `SNSClient` passed to `instrument` in Node.js; SNS
+clients built with `trailbeamsqs.AppendMiddlewares` in Go)
 emit one `trailbeam publish` per message SNS accepted, from the response: one for a `Publish`, one per
 `Successful[]` entry of a `PublishBatch`. A failed publish or entry has no span. A `Publish` without a `TopicArn`
 (to a phone number, or with `TargetArn` to a mobile endpoint) has no span and is not changed: it has no topic, so
@@ -1644,12 +1646,12 @@ it tries twice more, about 1 and then 2 minutes later, and then **discards** the
 on-failure destination or a dead-letter queue ([error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)).
 That loss is what 3.8 makes visible.
 
-The Python, Node.js, Java and .NET Lambda wrappers implement this section. A Java handler takes one event type, so the
-jar has a wrapper of its own for SNS, `TrailbeamSnsLambdaWrapper` (and the base class `TrailbeamSnsHandler`); Python's and
-Node.js's one wrapper handles both. The .NET add-on has the same two names (QV-935): `TrailbeamSnsLambdaWrapper.HandleAsync`
-around the handler's body, or the base class `TrailbeamSnsHandler`; it has no wrapper for SQS or Kinesis events yet. Go
-has no Lambda wrapper. HTTP/S subscribers and FIFO topics are not covered (Lambda supports SNS triggers for standard
-topics only).
+The Python, Node.js, Java, .NET and Go Lambda wrappers implement this section. A Java handler takes one event type, so
+the jar has a wrapper of its own for SNS, `TrailbeamSnsLambdaWrapper` (and the base class `TrailbeamSnsHandler`); Python's
+and Node.js's one wrapper handles both. The .NET add-on has the same two names (QV-935): `TrailbeamSnsLambdaWrapper.HandleAsync`
+around the handler's body, or the base class `TrailbeamSnsHandler`; it has no wrapper for SQS or Kinesis events yet. Go's
+is `trailbeamsqs.WrapSNSHandler` (and `WrapSNSHandlerWithResult`), for SNS events only (QV-937). HTTP/S subscribers and
+FIFO topics are not covered (Lambda supports SNS triggers for standard topics only).
 
 ### 29.1 `sns.deliver`
 

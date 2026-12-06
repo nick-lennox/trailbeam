@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/service/sns"
 	"github.com/aws/aws-sdk-go-v2/service/sqs"
 	"github.com/aws/aws-sdk-go-v2/service/sqs/types"
 	"github.com/aws/smithy-go"
@@ -23,12 +24,13 @@ const (
 	deserializeID = "TrailbeamSQSParent"
 )
 
-// AppendMiddlewares adds Trailbeam's middleware to apiOptions, so that every SQS client built from them
-// emits Trailbeam spans. Pass the APIOptions of the aws.Config the clients are made from:
+// AppendMiddlewares adds Trailbeam's middleware to apiOptions, so that every SQS and SNS client built from
+// them emits Trailbeam spans. Pass the APIOptions of the aws.Config the clients are made from:
 //
 //	trailbeamsqs.AppendMiddlewares(&cfg.APIOptions)
 //
-// Clients of other services are left alone. Adding it twice (to the config and again to one client's
+// SNS clients get a trailbeam publish per message published to a topic (contract section 21). Clients of
+// other services are left alone. Adding it twice (to the config and again to one client's
 // options) emits each span once.
 func AppendMiddlewares(apiOptions *[]func(*middleware.Stack) error) {
 	*apiOptions = append(*apiOptions, addMiddlewares)
@@ -50,11 +52,12 @@ func addMiddlewares(stack *middleware.Stack) error {
 	return nil
 }
 
-// call is the state of one SQS call, shared by the two middlewares through the context.
+// call is the state of one SQS or SNS call, shared by the two middlewares through the context.
 type call struct {
 	operation string
 	issued    int64
 	start     time.Time
+	injected  []injection // SNS: section 21.2's decision per entry
 
 	once   sync.Once
 	mu     sync.Mutex
@@ -99,14 +102,20 @@ func initialize(ctx context.Context, in middleware.InitializeInput, next middlew
 	func() {
 		defer func() { _ = recover() }()
 		r := get()
-		infoOnce("active", "trailbeam: middleware active, SQS calls are traced (trailbeam "+Version+
+		infoOnce("active", "trailbeam: middleware active, SQS and SNS calls are traced (trailbeam "+Version+
 			", exporting to "+r.endpoint+")")
-		if p, ok := in.Parameters.(*sqs.ReceiveMessageInput); ok && p != nil {
-			in.Parameters = withReceiveAttributeNames(p)
+		var injected []injection
+		switch p := in.Parameters.(type) {
+		case *sqs.ReceiveMessageInput:
+			if p != nil {
+				in.Parameters = withReceiveAttributeNames(p)
+			}
+		case *sns.PublishInput, *sns.PublishBatchInput:
+			in.Parameters, injected = injectPublishIDs(r.snsInject, p)
 		}
 		// Section 2a: the issued tick just before the start time is read.
 		issued := tick()
-		c = &call{operation: op, issued: issued, start: time.Now()}
+		c = &call{operation: op, issued: issued, start: time.Now(), injected: injected}
 		ctx = context.WithValue(ctx, callKey{}, c)
 	}()
 	out, md, err = next.HandleInitialize(ctx, in)
@@ -143,7 +152,18 @@ func readParent(ctx context.Context, in middleware.DeserializeInput, next middle
 }
 
 func operationName(params interface{}) string {
-	switch params.(type) {
+	switch p := params.(type) {
+	case *sns.PublishInput:
+		// A Publish without a TopicArn (to a phone number, or TargetArn) has no topic: no span, no change.
+		if p == nil || str(p.TopicArn) == "" {
+			return ""
+		}
+		return "Publish"
+	case *sns.PublishBatchInput:
+		if p == nil || str(p.TopicArn) == "" {
+			return ""
+		}
+		return "PublishBatch"
 	case *sqs.SendMessageInput:
 		return "SendMessage"
 	case *sqs.SendMessageBatchInput:
@@ -235,6 +255,14 @@ func finish(r *runtime, c *call, params, result interface{}, err error, end time
 		}
 	case *sqs.PurgeQueueInput:
 		onPurge(e, p, result, err)
+	case *sns.PublishInput:
+		if res, ok := result.(*sns.PublishOutput); ok && res != nil && err == nil {
+			onPublish(e, p, res)
+		}
+	case *sns.PublishBatchInput:
+		if res, ok := result.(*sns.PublishBatchOutput); ok && res != nil && err == nil {
+			onPublishBatch(e, p, res)
+		}
 	default:
 		onSettle(e, params, result, err)
 	}
