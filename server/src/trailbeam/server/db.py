@@ -36,7 +36,7 @@ from typing import Callable, Iterable, Iterator, Optional
 
 from . import body_table, eventbridge, migrations, purge, queues, rollup, s3, sns, summary_table
 from .events import HOUR_NS, KINDS as STEP_KINDS, hour_split, service_sql as events_service_sql
-from .otlp import AMQP_KINDS, RECORD_FIELDS
+from .otlp import AMQP_KINDS, INT64_MAX, RECORD_FIELDS
 from .store import (MAX_CANCELS, next_seq, SETTLE_KINDS, SETTLE_KINDS_SQL, TENANT_MAX_CHARS, Cutoffs, PurgeStep, Store, StoreFull,
                     StuckCandidate, TenantActivity, WriterBusy)
 
@@ -816,9 +816,53 @@ class SqliteStore(Store):
         out: list = []
         with self.reader() as c, _snapshot(c):
             for k in keys:
-                out += c.execute("SELECT at_ms, kind, value, service, version FROM queue_events WHERE queue_key = ? "
-                                 "AND at_ms BETWEEN ? AND ?", (k, from_ms, to_ms)).fetchall()
+                out += c.execute("SELECT at_ms, kind, value, service, version, peer, mid FROM queue_events "
+                                 "WHERE queue_key = ? AND at_ms BETWEEN ? AND ?", (k, from_ms, to_ms)).fetchall()
         return [tuple(r) for r in out]
+
+    def place_entries(self, from_ms: int, to_ms: int, name: Optional[str] = None) -> list[tuple]:
+        """The publishes by spans_kind_time, the failed puts by spans_put_failed (schema 37): each a range of its
+        index, the rows' own columns read for each entry. One read transaction."""
+        # a time past 2262 is no 64-bit integer (QV-904): the range is cut there
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        on = " AND queue = ?" if name is not None else ""
+        p = (lo, hi) + ((name,) if name is not None else ())
+        with self.reader() as c, _snapshot(c):
+            # no service.version for a publish: Postgres's sns_publishes doesn't keep it, and both stores answer alike
+            pubs = c.execute("SELECT time_ns / 1000000, 'publish', json_extract(attributes, '$.\"aws.sns.topic.arn\"'), "
+                             "service_name, NULL, NULL FROM spans INDEXED BY spans_kind_time "
+                             f"WHERE kind = 'publish' AND time_ns BETWEEN ? AND ?{on}", p).fetchall()
+            puts = c.execute("SELECT time_ns / 1000000, 'put_failed', queue_url, service_name, service_version, "
+                             "error_code FROM spans INDEXED BY spans_put_failed WHERE kind = 'send' AND mid IS NULL "
+                             f"AND time_ns BETWEEN ? AND ? AND result = 'failed' AND queue_url LIKE 'kinesis://%'{on}",
+                             p).fetchall()
+        return [tuple(r) for r in pubs + puts]
+
+    def place_entry_counts(self, from_ms: int, to_ms: int, since_ms: Optional[int] = None) -> list[tuple]:
+        """place_entries' two index ranges, added up in SQL per topic ARN or stream, service and error code."""
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        since = INT64_MAX if since_ms is None else min(since_ms * 1_000_000, INT64_MAX)
+        with self.reader() as c, _snapshot(c):
+            pubs = c.execute("SELECT 'publish', json_extract(attributes, '$.\"aws.sns.topic.arn\"') AS arn, service_name, "
+                             "NULL, COUNT(*), SUM(time_ns >= ?), MAX(time_ns) / 1000000 FROM spans INDEXED BY "
+                             "spans_kind_time WHERE kind = 'publish' AND time_ns BETWEEN ? AND ? GROUP BY arn, "
+                             "service_name", (since, lo, hi)).fetchall()
+            puts = c.execute("SELECT 'put_failed', queue_url, service_name, error_code, COUNT(*), SUM(time_ns >= ?), "
+                             "MAX(time_ns) / 1000000 FROM spans INDEXED BY spans_put_failed WHERE kind = 'send' AND "
+                             "mid IS NULL AND time_ns BETWEEN ? AND ? AND result = 'failed' AND queue_url LIKE "
+                             "'kinesis://%' GROUP BY queue_url, service_name, error_code", (since, lo, hi)).fetchall()
+        return [tuple(r) for r in pubs + puts]
+
+    def publish_count(self, from_ms: int, to_ms: int) -> int:
+        lo, hi = min(from_ms * 1_000_000, INT64_MAX), min((to_ms + 1) * 1_000_000 - 1, INT64_MAX)
+        return int(self.query("SELECT COUNT(*) AS n FROM spans INDEXED BY spans_kind_time WHERE kind = 'publish' "
+                              "AND time_ns BETWEEN ? AND ?", (lo, hi))[0]["n"])
+
+    def topic_peers(self, from_ms: int, to_ms: int) -> list[str]:
+        """One range of queue_rollup's primary key (hour first); arrived rows are few per queue and hour."""
+        return sorted(r["peer"] for r in self.query(
+            "SELECT DISTINCT peer FROM queue_rollup WHERE hour BETWEEN ? AND ? AND kind = 'arrived' "
+            "AND peer LIKE 'sns://topic/%'", (from_ms // 3_600_000, to_ms // 3_600_000)))
 
     def queue_flows(self, from_ms: int, to_ms: int, now_ms: Optional[int] = None) -> tuple:
         """queue_rollup for the hours ``rollup.plan`` says, plus or minus the queue events of the parts of hours it

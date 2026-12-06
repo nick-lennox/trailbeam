@@ -175,6 +175,8 @@ def queue_page(store, now_ms: int, first_ms: int, mid_ms: int, last_ms: int) -> 
     return {
         "queue_keys": keys,
         "queue_series": series,
+        # what belongs to no message: publishes and failed Kinesis puts (QV-924)
+        "place_entries": sorted((list(e) for e in store.place_entries(0, now_ms)), key=lambda e: json.dumps(e)),
         "flows": {
             "all": queue_mod.flows(*store.queue_flows(0, now_ms, now_ms)),
             "first half": queue_mod.flows(*store.queue_flows(first_ms, mid_ms, now_ms)),

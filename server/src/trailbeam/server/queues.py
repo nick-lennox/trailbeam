@@ -71,15 +71,22 @@ import re
 from typing import Iterable, NamedTuple, Optional
 from urllib.parse import quote, unquote, urlsplit
 
-from . import rabbitmq
+from . import kinesis, rabbitmq, sns
 
 SEND, RECEIVE, WAIT, NO_SEND = "send", "receive", "wait", "no_send"
 DELETE, DELETE_FAILED, LAMBDA_OK, FAILED, VISIBILITY = "delete", "delete_failed", "lambda_ok", "failed", "visibility"
 DLQ_SEEN, AT_MAX, DLQ_RECEIVE = "dlq_seen", "at_max", "dlq_receive"
+# Topics and streams (QV-924; module docstring "Kinds")
+ARRIVED, DROPPED, RETRY, BLOCKING, UNREAD = "arrived", "dropped", "retry", "blocking", "unread"
+WILL_RETRY = "will_retry"
+UNFINISHED = "unfinished"  # an SNS delivery to Lambda whose latest attempt failed (QV-925)
 KINDS = (SEND, RECEIVE, WAIT, NO_SEND, DELETE, DELETE_FAILED, LAMBDA_OK, FAILED, VISIBILITY, DLQ_SEEN, AT_MAX,
-         DLQ_RECEIVE)
+         DLQ_RECEIVE, ARRIVED, DROPPED, RETRY, BLOCKING, UNREAD, WILL_RETRY, UNFINISHED)
 HANDLER_KINDS = (DELETE, DELETE_FAILED, LAMBDA_OK, FAILED)  # p95 time in handler
-FLOW_KINDS = (SEND, RECEIVE, DELETE, DELETE_FAILED, VISIBILITY, DLQ_RECEIVE)  # what the flows count: queue_rollup's
+# what the flows count: queue_rollup's. WAIT, NO_SEND, LAMBDA_OK and FAILED and the kinds from ARRIVED on are counted
+# from schema 37 (Postgres 31), which built the rollup again with them (QV-924).
+FLOW_KINDS = (SEND, RECEIVE, DELETE, DELETE_FAILED, VISIBILITY, DLQ_RECEIVE, WAIT, NO_SEND, LAMBDA_OK, FAILED, ARRIVED,
+              DROPPED, RETRY, BLOCKING, UNREAD, WILL_RETRY, UNFINISHED)
 _FLOW_SQL = ", ".join(f"'{k}'" for k in FLOW_KINDS)
 FLOW_KINDS_SQL = f"kind IN ({_FLOW_SQL})"
 
@@ -92,10 +99,34 @@ _ACCOUNT = re.compile(r"^\d{12}$")
 _ARN = re.compile(r"^arn:[^:]+:sqs:([^:]*):([^:]*):(.+)$")
 
 
+QUEUE, TOPIC, STREAM = "queue", "topic", "stream"
+PLACE_KINDS = (QUEUE, TOPIC, STREAM)
+TOPIC_PREFIX = "sns://topic/"
+_TOPIC_ARN = re.compile(r"^arn:[^:]+:sns:([^:]*):([^:]*):([^:]+)$")
+
+
 class Place(NamedTuple):
     name: str
     account: Optional[str]
     region: Optional[str]
+    kind: str = QUEUE
+
+
+def kind_of(k: str) -> str:
+    """The kind of place a stored key is (QV-922 design 12.3): ``sns://topic/`` a topic, ``kinesis://stream/`` a
+    stream, anything else a queue (SQS, RabbitMQ). The UI's twin (trailbeam-app, @trailbeam/ui) keeps this rule."""
+    if k.startswith(TOPIC_PREFIX):
+        return TOPIC
+    if k.startswith(kinesis.PLACE_PREFIX):
+        return STREAM
+    return QUEUE
+
+
+def topic_key(arn: Optional[str]) -> Optional[str]:
+    """``sns://topic/<account>/<region>/<name>`` of a topic ARN (QV-922 design decision 3), so a topic is never
+    keyed as the SQS queue of the same name; None for no ARN."""
+    m = _TOPIC_ARN.match(arn or "")
+    return f"{TOPIC_PREFIX}{m.group(2)}/{m.group(1)}/{m.group(3)}" if m else None
 
 
 def parse_url(url: Optional[str]) -> Optional[Place]:
@@ -139,7 +170,12 @@ def place_key(p: Place) -> str:
 
 
 def place_of_key(k: str) -> Place:
-    """The name, account and region a key says: an account key, a URL or a bare name."""
+    """The name, account, region and kind a key says: a topic or stream key, an account key, a URL or a bare name."""
+    if k.startswith(TOPIC_PREFIX):
+        account, region, name = (k[len(TOPIC_PREFIX):].split("/", 2) + ["", ""])[:3]
+        return Place(name, account or None, region or None, TOPIC)
+    if k.startswith(kinesis.PLACE_PREFIX):
+        return Place(k[len(kinesis.PLACE_PREFIX):], None, None, STREAM)
     parts = k.split("/")
     if len(parts) >= 3 and _ACCOUNT.match(parts[0]) and "://" not in k:
         return Place("/".join(parts[2:]), parts[0], parts[1] or None)
@@ -148,20 +184,23 @@ def place_of_key(k: str) -> Place:
 
 
 def _fits(a: Place, b: Place) -> bool:
-    """Two places can be one queue: the same name, and account and region the same where both say one."""
-    return (a.name == b.name and (a.account is None or b.account is None or a.account == b.account)
+    """Two places can be one queue: the same kind and name, and account and region the same where both say one. A
+    topic or stream never fits a queue of its name (QV-922 design decision 3)."""
+    return (a.name == b.name and a.kind == b.kind and (a.account is None or b.account is None or a.account == b.account)
             and (a.region is None or b.region is None or a.region == b.region))
 
 
-def resolve(asked: str, keys: Iterable[str]) -> tuple:
+def resolve(asked: str, keys: Iterable[str], kind: Optional[str] = QUEUE) -> tuple:
     """The stored keys that are the queue ``asked`` (a key, or a name), its own key first, and its place.
 
     A queue's spans don't all say as much about where it is: spans without a URL are keyed by the name, a local
     emulator's URL names no region, and a dead-letter move names its source queue by ARN, which always has both.
     A key that says less (``orders``, ``000000000000//orders``) belongs to the one key that says more and fits it
     (``_top``), when there is one: as the hosted app's flows give spans without a URL to the one queue of that
-    name. A queue with no stored key is itself, with no events. ValueError: a name more than one queue has."""
-    places = {k: place_of_key(k) for k in keys}
+    name. A queue with no stored key is itself, with no events. ValueError: a name more than one queue has.
+    ``kind``: the kind of place asked for (a key of another kind is not one, nor is a name only another kind has);
+    None for any kind."""
+    places = {k: p for k in keys if (p := place_of_key(k)).kind == kind or kind is None}
     if asked not in places:
         named = [k for k, p in places.items() if p.name == asked]
         tops = sorted({_top(k, places) or k for k in named})
@@ -221,9 +260,39 @@ def _body_size(r) -> Optional[int]:
     return int(v) if isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0 else None
 
 
-def events(rows, deduplicated: Iterable[int] = ()) -> list:
+def _mid(rows) -> Optional[str]:
+    try:
+        return rows[0]["mid"] if rows else None
+    except (IndexError, KeyError):
+        return None
+
+
+def _subscription(r) -> Optional[str]:
+    """Which subscription an SNS delivery to Lambda is (its ``peer``): the subscription's ID when the span named a valid
+    one, else ``fn:<faas.name>``, as sns.delivery_key tells deliveries apart."""
+    a = sns.attributes(r)
+    arn = a.get(sns.TOPIC_ARN)
+    sid = sns.subscription_id(arn, a.get(sns.SUBSCRIPTION_ARN)) if sns.valid_topic_arn(arn) else None
+    if sid is not None:
+        return sid
+    return f"fn:{r['faas_name']}" if r["faas_name"] else None
+
+
+def _shard(r) -> Optional[str]:
+    v = sns.attributes(r).get(kinesis.SHARD_ID)
+    return v if kinesis.valid_shard(v) else None
+
+
+def events(rows, deduplicated: Iterable[int] = (), publishes: Iterable = ()) -> list:
     """A message's queue events (module docstring), from every row of it in (time_ns, row) order. ``deduplicated``:
-    the rows of sends SQS deduplicated (timeline.deduplicated_sends)."""
+    the rows of sends SQS deduplicated (timeline.deduplicated_sends). ``publishes``: for an SNS delivery straight to
+    Lambda, the publish rows its receives may join (summary.summarize's), for its time from publish to delivery."""
+    rows = list(rows)
+    mid = _mid(rows)
+    if mid is not None and sns.is_delivery(mid):
+        return _topic_events(rows, publishes)
+    if mid is not None and kinesis.is_record(mid):
+        return _stream_events(rows)
     deduplicated = set(deduplicated)
     out: list = []
     amqp = rabbitmq.is_rabbitmq(rows)
@@ -292,6 +361,14 @@ def events(rows, deduplicated: Iterable[int] = ()) -> list:
             add(first, WAIT, max(0, _ms(first["time_ns"]) - _ms(min(s["time_ns"] for s in sends))))
         else:
             add(first, NO_SEND)
+    if receives and not sends and not amqp:
+        # came through an SNS topic (contract 21.3): the envelope names it; a raw delivery names only a publish ID
+        got = sns.arrived_from(receives)
+        if got is not None:
+            add(got[0], ARRIVED, None, None, topic_key(got[1]))
+        elif any(sns.receive_keys(r)[1] for r in receives):
+            first = next(r for r in receives if sns.receive_keys(r)[1])
+            add(first, ARRIVED)
 
     # observed moves (summary.summarize's reports): once per (source, DLQ), at the earliest receive reporting it
     reports: dict = {}
@@ -316,6 +393,93 @@ def events(rows, deduplicated: Iterable[int] = ()) -> list:
             if on_source:
                 top = max(on_source, key=lambda r: (r["receive_count"], r["time_ns"], r["row"]))
                 add(top, AT_MAX, top["receive_count"])
+    out.sort(key=lambda e: (e[0], e[1], e[2]))
+    return out
+
+
+def _event(r, kind, k, value=None, peer=None) -> list:
+    return [_ms(r["time_ns"]), kind, k, r["service_name"], _lambda(r), value, peer, _version(r)]
+
+
+def _topic_events(rows, publishes) -> list:
+    """An SNS delivery straight to Lambda (contract section 29): its attempts and outcomes on the topic's key (the
+    ARN its spans carry; topic_key), each with its subscription as ``peer``; ``wait`` from the publish it joins to its
+    first attempt, else ``no_send``; ``unfinished`` at its latest attempt when that attempt's outcome is a failure;
+    and ``dropped`` there too when it is probably dropped (an unfinished delivery with DEFAULT_ATTEMPTS or more)."""
+    arn = next((a for r in rows if sns.valid_topic_arn(a := sns.attributes(r).get(sns.TOPIC_ARN))), None)
+    receives = [r for r in rows if r["kind"] == "receive"]
+    k = topic_key(arn) or (receives[0]["queue"] if receives else rows[0]["queue"])
+    out: list = []
+    outcomes = sns.attempt_outcomes(rows)
+    for r in rows:
+        if r["kind"] == "receive":
+            out.append(_event(r, RECEIVE, k, None, _subscription(r)))
+        elif r["kind"] == "outcome":
+            rec = next((x for x in reversed(receives) if outcomes.get(x["row"]) is r), None)
+            out.append(_event(r, LAMBDA_OK if r["outcome"] == "success" else FAILED, k, _handler_ms(rec, r),
+                              _subscription(r)))
+    if receives:
+        first = receives[0]
+        published = sns.first_publish_ns(rows, publishes)
+        if published is not None:
+            out.append(_event(first, WAIT, k, max(0, _ms(first["time_ns"]) - _ms(published)), _subscription(first)))
+        else:
+            out.append(_event(first, NO_SEND, k, None, _subscription(first)))
+        latest = receives[-1]
+        o = outcomes.get(latest["row"])
+        if o is not None and o["outcome"] != "success":
+            out.append(_event(latest, UNFINISHED, k, len(receives), _subscription(latest)))
+            if len(receives) >= sns.DEFAULT_ATTEMPTS:
+                out.append(_event(latest, DROPPED, k, len(receives), _subscription(latest)))
+    out.sort(key=lambda e: (e[0], e[1], e[2]))
+    return out
+
+
+def _stream_events(rows) -> list:
+    """A Kinesis record (contract/span-contract-kinesis.md): its put, attempts and outcomes on the stream's key, each
+    with its shard as ``peer``. An outcome is ``lambda_ok`` only when Lambda checkpointed past the record (retry
+    ``none``), ``failed`` when it failed, and ``retry`` too whenever Lambda will deliver the record again. ``wait`` is
+    from the record's arrival on the stream (its ApproximateArrivalTimestamp, Kinesis's clock) to its first attempt;
+    ``blocking`` is at the latest attempt of a record blocking its shard, the failures in a row its value; ``unread`` is
+    at the put of a record no attempt of has been seen."""
+    out: list = []
+    receives = [r for r in rows if r["kind"] == "receive"]
+    sends = [r for r in rows if r["kind"] == "send"]
+    by_row = {r["row"]: r for r in receives}
+    by_outcome = {id(o): by_row.get(rr) for rr, o in sns.attempt_outcomes(rows).items()}  # outcome -> its attempt
+    for r in rows:
+        k = key(r["queue"], r["queue_url"])
+        if r["kind"] == "send":
+            out.append(_event(r, SEND, k, _body_size(r), _shard(r)))
+        elif r["kind"] == "receive":
+            out.append(_event(r, RECEIVE, k, None, _shard(r)))
+        elif r["kind"] == "outcome":
+            retry = sns.attributes(r).get(kinesis.RETRY)
+            ms = _handler_ms(by_outcome.get(id(r)), r)
+            if r["outcome"] != "success":
+                out.append(_event(r, FAILED, k, ms, _shard(r)))
+            elif retry == kinesis.RETRY_NONE:
+                out.append(_event(r, LAMBDA_OK, k, ms, _shard(r)))
+            if retry in (kinesis.RETRY_FROM_HERE, kinesis.RETRY_AFTER):
+                out.append(_event(r, RETRY, k, None if r["outcome"] != "success" else ms, _shard(r)))
+    if receives:
+        first = receives[0]
+        arrived = sns.attributes(first).get(kinesis.ARRIVAL_MS)
+        if isinstance(arrived, str) and arrived.isdigit():
+            arrived = int(arrived)
+        if isinstance(arrived, int) and not isinstance(arrived, bool) and arrived > 0:
+            out.append(_event(first, WAIT, key(first["queue"], first["queue_url"]),
+                              max(0, _ms(first["time_ns"]) - arrived), _shard(first)))
+        f = kinesis.facts(rows)
+        r = f["latest"]
+        if r is not None and f["failed_in_a_row"] >= kinesis.BLOCKED_AFTER:
+            out.append(_event(r, BLOCKING, key(r["queue"], r["queue_url"]), f["failed_in_a_row"], _shard(r)))
+        elif r is not None and r["row"] in f["attempt_out"] and f["latest_retry"] in (kinesis.RETRY_FROM_HERE,
+                                                                                     kinesis.RETRY_AFTER):
+            out.append(_event(r, WILL_RETRY, key(r["queue"], r["queue_url"]), None, _shard(r)))
+    elif sends:
+        r = sends[0]
+        out.append(_event(r, UNREAD, key(r["queue"], r["queue_url"]), None, _shard(r)))
     out.sort(key=lambda e: (e[0], e[1], e[2]))
     return out
 
@@ -482,12 +646,13 @@ def rollup_sums(added: Iterable = (), removed: Iterable = ()) -> dict:
 
 def labels(places: dict) -> dict:
     """{key: the name as shown, unique}: the name, or with what tells it apart from the others of that name (the
-    region within one account, else the account, else the key). queue-url.ts ``queueLabels``."""
+    region within one account, else the account, else the key). queue-url.ts ``queueLabels``. Unique within a kind:
+    a topic and a queue of one name are told apart by their kind (their routes differ), not their label."""
     by: dict = {}
     for k, p in places.items():
-        by.setdefault(p.name, []).append(k)
+        by.setdefault((p.kind, p.name), []).append(k)
     out = {}
-    for name, same in by.items():
+    for (_, name), same in by.items():
         for k in same:
             if len(same) == 1:
                 out[k] = name
@@ -498,15 +663,39 @@ def labels(places: dict) -> dict:
     return out
 
 
-def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterable) -> list:
+NOW_MS = 300_000  # "now" on a topic or stream (QV-922 design 5): the last 5 minutes, as spanHealth's
+STREAM_NOT_READ_MS = 300_000  # a record put this long ago with no attempt is "not read yet" (TRAILBEAM_STREAM_NOT_READ_S)
+
+
+def entry_place(where: Optional[str]) -> Optional[str]:
+    """The key of the topic or stream a place_entries row is on: a topic ARN's topic_key, a stream's place as is."""
+    if where is None:
+        return None
+    return where if where.startswith(kinesis.PLACE_PREFIX) else topic_key(where)
+
+
+def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterable, entries: Iterable = (),
+          now_counts: Optional[Iterable] = None, fresh_unread: Optional[dict] = None,
+          now_ms: Optional[int] = None) -> list:
     """The flows (module docstring), as the hosted app's ``Flow`` objects. ``keys``: every queue key with events;
     ``last_seen``: {key: its latest event's at_ms}; ``counts``: (key, kind, service, lambda, peer, n, vn, vsum) in
     the range, added up (vn, vsum: how many had a value, and their sum); ``links``: (dead-letter queue key, source
     key) pairs ever seen, with ``counts``' dlq_receive rows giving how many in the range.
 
+    Topics and streams (QV-924): ``entries``, the range's Store.place_entry_counts (publishes and failed puts, which
+    belong to no message, added up in the store); ``now_counts``, ``counts`` over the last NOW_MS to ``now_ms`` (None: the range ends before it);
+    ``fresh_unread``, {stream key: its ``unread`` events put less than the not-read threshold before now}, which are
+    not "not read yet". Every flow has a ``kind`` (kind_of); a queue its ``arrived`` and ``via`` (what came through
+    a topic), ``dlqOf``; a topic its ``topic`` and a stream its ``stream`` figures (QV-922 design 12.1).
+
     A key that says less about where its queue is goes to the one queue it fits (``resolve``), so a queue's spans
-    without a URL join it. Ordered by sends and receives, most first, then by the name shown."""
-    keys = sorted(set(keys))
+    without a URL join it. Ordered by entries and receives, most first, then by the name shown."""
+    entries = list(entries)
+    counts = list(counts)
+    # a topic is a place also when only its publishes or the queues it fed name it (SNS to SQS: no event is on its key)
+    keys = (set(keys) | {k for e in entries if (k := entry_place(e[1])) is not None}
+            | {c[4] for c in counts if c[1] == ARRIVED and c[4] and kind_of(c[4]) == TOPIC})
+    keys = sorted(keys)
     places = {k: place_of_key(k) for k in keys}
     top = {k: _top(k, places) or k for k in keys}
     own = sorted(set(top.values()))
@@ -514,10 +703,17 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
     out = {}
     for k in own:
         p = places[k]
-        out[k] = {"key": k, "queue": shown[k], "name": p.name, "url": k if "://" in k else None,
-                  "account": p.account, "region": p.region, "lastSeen": 0,
-                  "sent": 0, "received": 0, "deleted": 0, "visibilityChanges": 0,
-                  "producers": [], "consumers": [], "avgBytes": None, "dlq": None, "_bytes": [0, 0]}
+        f = out[k] = {"key": k, "queue": shown[k], "name": p.name, "url": k if "://" in k and p.kind == QUEUE else None,
+                      "account": p.account, "region": p.region, "lastSeen": 0,
+                      "sent": 0, "received": 0, "deleted": 0, "visibilityChanges": 0,
+                      "producers": [], "consumers": [], "avgBytes": None, "dlq": None, "_bytes": [0, 0],
+                      "kind": p.kind, "dlqOf": None, "arrived": 0, "via": []}
+        if p.kind == TOPIC:
+            f["topic"] = {"published": 0, "publishers": [], "subscriptions": [], "failedNow": False}
+        elif p.kind == STREAM:
+            f["stream"] = {"put": 0, "putFailed": 0, "putFailedNow": 0, "putOkNow": 0, "putErrors": [],
+                           "attempts": 0, "retries": 0, "processed": 0, "willBeRetried": 0, "blocking": 0,
+                           "notDeliveredOld": 0, "shardsSeen": 0}
     for k in keys:
         f = out[top[k]]
         f["lastSeen"] = max(f["lastSeen"], int(last_seen.get(k) or 0))
@@ -537,26 +733,117 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
                 return
         lst.append({"name": name, "n": n, "lambda": lam})
 
+    def sub(f, sid, kind, name, k):
+        for s in f["topic"]["subscriptions"]:
+            if s["id"] == sid:
+                return s
+        s = {"id": sid, "kind": kind, "name": name, "key": k, "delivered": 0, "attempts": 0, "processed": 0,
+             "failed": 0, "probablyDropped": 0, "unfinished": 0, "lastMs": None}
+        f["topic"]["subscriptions"].append(s)
+        return s
+
     moved: dict = {}
+    arrivals: list = []
+    shards: dict = {}
     for k, kind, svc, lam, peer, n, vn, vsum in counts:
         f = flow_of(k)
         if f is None or not n:
             continue
         n = int(n)
+        t, st = f.get("topic"), f.get("stream")
         if kind == SEND:
             f["sent"] += n
             add(f["producers"], svc or NO_SERVICE, n, bool(lam))
             f["_bytes"][0] += int(vn or 0)
             f["_bytes"][1] += int(vsum or 0)
+            if st is not None:
+                st["put"] += n
         elif kind == RECEIVE:
             f["received"] += n
             add(f["consumers"], svc or NO_SERVICE, n, bool(lam))
+            if t is not None:
+                sub(f, peer or svc or NO_SERVICE, "function", svc or NO_SERVICE, None)["attempts"] += n
+            if st is not None:
+                st["attempts"] += n
         elif kind in (DELETE, DELETE_FAILED):
             f["deleted"] += n
         elif kind == VISIBILITY:
             f["visibilityChanges"] += n
         elif kind == DLQ_RECEIVE:
             moved[(k, peer)] = moved.get((k, peer), 0) + n
+        elif kind == ARRIVED:
+            f["arrived"] += n
+            arrivals.append((f, peer, n))
+        elif t is not None and kind in (WAIT, NO_SEND):
+            sub(f, peer or svc or NO_SERVICE, "function", svc or NO_SERVICE, None)["delivered"] += n
+        elif t is not None and kind in (LAMBDA_OK, FAILED, DROPPED, UNFINISHED):
+            field = {LAMBDA_OK: "processed", FAILED: "failed", DROPPED: "probablyDropped",
+                     UNFINISHED: "unfinished"}[kind]
+            sub(f, peer or svc or NO_SERVICE, "function", svc or NO_SERVICE, None)[field] += n
+        elif st is not None and kind in (LAMBDA_OK, RETRY, BLOCKING, WILL_RETRY, UNREAD):
+            field = {LAMBDA_OK: "processed", RETRY: "retries", BLOCKING: "blocking", WILL_RETRY: "willBeRetried",
+                     UNREAD: "notDeliveredOld"}[kind]
+            st[field] += n
+        if st is not None and peer and kind in (SEND, RECEIVE):
+            shards.setdefault(id(st), set()).add(peer)
+    for f in out.values():
+        if "stream" in f:
+            f["stream"]["shardsSeen"] = len(shards.get(id(f["stream"]), ()))
+    for k, n in (fresh_unread or {}).items():
+        f = flow_of(k)
+        if f is not None and "stream" in f:
+            f["stream"]["notDeliveredOld"] = max(0, f["stream"]["notDeliveredOld"] - int(n))
+
+    # what belongs to no message: publishes on their topic, failed puts on their stream
+    errors: dict = {}
+    for kind, where, svc, code, n, n_now, at in entries:
+        k = entry_place(where)
+        f = flow_of(k) if k is not None else None
+        if f is None or not n:
+            continue
+        n = int(n)
+        f["lastSeen"] = max(f["lastSeen"], int(at))
+        if kind == "publish" and "topic" in f:
+            f["topic"]["published"] += n
+            add(f["topic"]["publishers"], svc or NO_SERVICE, n, False)
+        elif kind == "put_failed" and "stream" in f:
+            st = f["stream"]
+            st["putFailed"] += n
+            st["putFailedNow"] += int(n_now or 0)
+            e = errors.setdefault((id(st), code or "unknown"), {"code": code or "unknown", "n": 0, "lastMs": 0})
+            if e["n"] == 0:
+                st["putErrors"].append(e)
+            e["n"] += n
+            e["lastMs"] = max(e["lastMs"], int(at))
+    for k, kind, svc, lam, peer, n, vn, vsum in (now_counts or ()):
+        f = flow_of(k)
+        if f is None or not n:
+            continue
+        if kind == SEND and "stream" in f:
+            f["stream"]["putOkNow"] += int(n)
+        elif kind == FAILED and "topic" in f and int(n) > 0:
+            f["topic"]["failedNow"] = True
+
+    # queues fed by a topic: per topic, with the topic's publishers; the topic gets the queue as a subscription
+    for f, peer, n in arrivals:
+        t = flow_of(peer) if peer else None
+        name = t["queue"] if t is not None else None
+        via = next((v for v in f["via"] if v["key"] == (t["key"] if t else None)), None)
+        if via is None:
+            via = {"topic": name, "key": t["key"] if t else None, "n": 0, "publishers": []}
+            f["via"].append(via)
+        via["n"] += n
+        if t is not None and "topic" in t:
+            s = sub(t, f["key"], "queue", f["queue"], f["key"])
+            s["delivered"] += n
+            s["attempts"] += n
+    for f in out.values():
+        for v in f["via"]:
+            t = flow_of(v["key"]) if v["key"] else None
+            if t is not None and "topic" in t:
+                v["publishers"] = [{"name": p["name"], "n": p["n"]} for p in t["topic"]["publishers"]]
+        f["via"].sort(key=lambda v: (-v["n"], v["topic"] or ""))
+
     for dlq_key, src_key in sorted(set(links)):
         src, target = flow_of(src_key), flow_of(dlq_key)
         if src is None or target is None or src is target:
@@ -565,9 +852,320 @@ def flows(keys: Iterable[str], last_seen: dict, counts: Iterable, links: Iterabl
             src["dlq"] = {"name": target["queue"], "received": 0}
         if src["dlq"]["name"] == target["queue"]:
             src["dlq"]["received"] += moved.get((dlq_key, src_key), 0)
+            if target["dlqOf"] is None and not target["sent"] and not target["arrived"]:
+                target["dlqOf"] = src["key"]
     for f in out.values():
         n, total = f.pop("_bytes")
         f["avgBytes"] = total / n if n else None
         f["producers"].sort(key=lambda s: -s["n"])
         f["consumers"].sort(key=lambda s: -s["n"])
-    return sorted(out.values(), key=lambda f: (-(f["sent"] + f["received"]), f["queue"]))
+        if "topic" in f:
+            f["topic"]["publishers"] = [{"name": p["name"], "n": p["n"]} for p in
+                                        sorted(f["topic"]["publishers"], key=lambda p: (-p["n"], p["name"]))]
+            f["topic"]["subscriptions"].sort(key=lambda s: (s["kind"] != "queue", -s["delivered"], s["name"]))
+        if "stream" in f:
+            f["stream"]["putErrors"].sort(key=lambda e: (-e["n"], e["code"]))
+    return sorted(out.values(), key=lambda f: (-(entered(f) + f["received"]), f["queue"]))
+
+
+def entered(f: dict) -> int:
+    """What entered a flow (QV-922 design 10, "In"): its sends and arrivals for a queue, its publishes for a topic,
+    its successful puts for a stream."""
+    if "topic" in f:
+        return f["topic"]["published"]
+    if "stream" in f:
+        return f["stream"]["put"]
+    return f["sent"] + f["arrived"]
+
+
+def entries_of(flows_: Iterable[dict]) -> dict:
+    """``{"sent", "published", "put"}``: the messages that entered each kind of place in the range (QV-922 design 10:
+    sends to queues, publishes to topics, successful puts to streams; arrivals from a topic are not counted again)."""
+    out = {"sent": 0, "published": 0, "put": 0}
+    for f in flows_:
+        if "topic" in f:
+            out["published"] += f["topic"]["published"]
+        elif "stream" in f:
+            out["put"] += f["stream"]["put"]
+        else:
+            out["sent"] += f["sent"]
+    return out
+
+
+# ---- topic and stream pages (QV-922 design 12.2) -------------------------------------------------------------
+
+
+def _bucket(at: int, step_ms: int) -> int:
+    return (int(at) // step_ms) * step_ms
+
+
+def _vorder(versions: dict) -> list:
+    return sorted(versions.items(), key=lambda kv: (kv[0] is None, kv[0] or ""))
+
+
+def topic_series(rows: Iterable, arrivals: Iterable, entries: Iterable, step_s: int, by_version: bool = False,
+                 now_ms: Optional[int] = None, labels_of: Optional[dict] = None) -> dict:
+    """A topic page's figures. ``rows``: the topic's queue events (Store.queue_events: at_ms, kind, value, service,
+    version, peer, mid); ``arrivals``: the ``arrived`` events of the queues it fed, as (at_ms, queue key, service,
+    version); ``entries``: its publishes (Store.place_entries). ``labels_of``: {queue key: the name shown}.
+
+    ``series``: a bucket for every step with at least one event: ``published``, ``arrived_queues``,
+    ``first_attempts`` (deliveries to functions), ``attempts``, ``processed``, ``failed``, ``probably_dropped``,
+    ``no_publish_deliveries`` (first attempts that joined no recorded publish), ``p95_deliver_ms`` (publish to first
+    attempt, on the two hosts' clocks) and ``p95_handler_ms``; with ``by_version``, per consumer version: processed
+    and p95 in handler. ``publishers`` and ``subscriptions`` (as /api/flows's, with ``p95_handler_ms``, ``versions``
+    and ``last_ms``), and the deploy markers ``versions``."""
+    step_ms = step_s * 1000
+    by: dict = {}
+
+    def b(at):
+        t = _bucket(at, step_ms)
+        if t not in by:
+            by[t] = {"published": 0, "arrived_queues": 0, "first_attempts": 0, "attempts": 0, "processed": 0,
+                     "failed": 0, "probably_dropped": 0, "no_publish_deliveries": 0, "_deliver": [], "_handler": [],
+                     "_v": {}}
+        return by[t]
+
+    subs: dict = {}
+    pubs: dict = {}
+    marks: list = []
+
+    def sub(sid, kind, name, k):
+        s = subs.get(sid)
+        if s is None:
+            s = subs[sid] = {"id": sid, "kind": kind, "name": name, "key": k, "delivered": 0, "attempts": 0,
+                             "processed": 0, "failed": 0, "probably_dropped": 0, "unfinished": 0, "last_ms": None,
+                             "_handler": [], "versions": set()}
+        return s
+
+    for at, kind, value, svc, version, peer, _mid in rows:
+        x = b(at)
+        s = sub(peer or svc or NO_SERVICE, "function", svc or NO_SERVICE, None)
+        s["last_ms"] = max(s["last_ms"] or 0, int(at))
+        if version is not None:
+            s["versions"].add(version)
+        marks.append((at, kind, value, svc, version))
+        if kind == RECEIVE:
+            x["attempts"] += 1
+            s["attempts"] += 1
+        elif kind in (WAIT, NO_SEND):
+            x["first_attempts"] += 1
+            s["delivered"] += 1
+            if kind == WAIT and value is not None:
+                x["_deliver"].append(value)
+            else:
+                x["no_publish_deliveries"] += 1
+        elif kind in (LAMBDA_OK, FAILED):
+            x["processed" if kind == LAMBDA_OK else "failed"] += 1
+            s["processed" if kind == LAMBDA_OK else "failed"] += 1
+            if value is not None:
+                x["_handler"].append(value)
+                s["_handler"].append(value)
+            if by_version:
+                v = x["_v"].setdefault(version, {"processed": 0, "_handler": []})
+                v["processed"] += kind == LAMBDA_OK
+                if value is not None:
+                    v["_handler"].append(value)
+        elif kind == DROPPED:
+            x["probably_dropped"] += 1
+            s["probably_dropped"] += 1
+        elif kind == UNFINISHED:
+            s["unfinished"] += 1
+    for at, k, svc, version in arrivals:
+        b(at)["arrived_queues"] += 1
+        s = sub(k, "queue", (labels_of or {}).get(k, place_of_key(k).name), k)
+        s["delivered"] += 1
+        s["attempts"] += 1
+        s["last_ms"] = max(s["last_ms"] or 0, int(at))
+    for at, _kind, _where, svc, version, _code in entries:
+        b(at)["published"] += 1
+        p = pubs.setdefault(svc or NO_SERVICE, {"service": svc or NO_SERVICE, "published": 0, "versions": set(),
+                                                "last_ms": 0})
+        p["published"] += 1
+        p["last_ms"] = max(p["last_ms"], int(at))
+        if version is not None:
+            p["versions"].add(version)
+        marks.append((at, "publish", None, svc, version))
+    series_ = []
+    for t in sorted(by):
+        x = by[t]
+        deliver, handler, vs = x.pop("_deliver"), x.pop("_handler"), x.pop("_v")
+        row = {"t_ms": t, **x, "p95_deliver_ms": p95(deliver), "p95_handler_ms": p95(handler)}
+        if by_version:
+            row["by_version"] = [{"version": k, "processed": v["processed"], "p95_handler_ms": p95(v["_handler"]),
+                                  "handler_samples": len(v["_handler"])} for k, v in _vorder(vs)]
+        series_.append(row)
+    since = None if now_ms is None else now_ms - NOW_MS
+    out_subs = []
+    for s in subs.values():
+        h = s.pop("_handler")
+        out_subs.append({**s, "p95_handler_ms": p95(h), "versions": sorted(s["versions"])})
+    out_subs.sort(key=lambda s: (s["kind"] != "queue", -s["delivered"], s["name"]))
+    return {"series": series_,
+            "publishers": sorted(({**p, "versions": sorted(p["versions"])} for p in pubs.values()),
+                                 key=lambda p: (-p["published"], p["service"])),
+            "subscriptions": out_subs,
+            "failed_now": since is not None and any(k == FAILED and at >= since for at, k, *_ in rows),
+            "versions": versions(marks)}
+
+
+def stream_series(rows: Iterable, entries: Iterable, step_s: int, by_version: bool = False,
+                  now_ms: Optional[int] = None, not_read_ms: int = STREAM_NOT_READ_MS) -> dict:
+    """A stream page's figures. ``rows``: the stream's queue events (Store.queue_events: at_ms, kind, value,
+    service, version, peer, mid; ``peer`` the shard); ``entries``: its failed puts (Store.place_entries).
+
+    ``series``: a bucket for every step with at least one event: ``put``, ``put_failed``, ``attempts``, ``retries``
+    (outcomes after which Lambda delivers the record again), ``processed`` (Lambda checkpointed past the record),
+    ``newly_blocked`` (records found blocking their shard, at their latest attempt), ``p95_stream_ms`` (arrival on the
+    stream, Kinesis's clock, to the first attempt) and ``p95_handler_ms``; with ``by_version``, per consumer version:
+    processed and p95 in handler. ``putters``, ``consumers``, ``shards`` (with a ``state``: ``blocked``,
+    ``retrying``, ``not_read`` (a record put more than ``not_read_ms`` before ``now_ms`` with no attempt seen,
+    inferred) or ``ok``), ``blocked`` (the records blocking a shard, latest first; the server adds what only the
+    record's spans say), ``put_errors``, the deploy markers ``versions``, and ``not_delivered_old``."""
+    step_ms = step_s * 1000
+    by: dict = {}
+
+    def b(at):
+        t = _bucket(at, step_ms)
+        if t not in by:
+            by[t] = {"put": 0, "put_failed": 0, "attempts": 0, "retries": 0, "processed": 0, "newly_blocked": 0,
+                     "_stream": [], "_handler": [], "_v": {}}
+        return by[t]
+
+    putters: dict = {}
+    consumers: dict = {}
+    shards: dict = {}
+    errors: dict = {}
+    blocked: dict = {}
+    processed_mids: set = set()
+    put_at: dict = {}  # mid -> (shard, put time)
+    marks: list = []
+    old_before = None if now_ms is None else now_ms - not_read_ms
+    not_read = 0
+
+    def putter(svc):
+        return putters.setdefault(svc or NO_SERVICE, {"service": svc or NO_SERVICE, "put": 0, "failed": 0,
+                                                      "versions": set(), "last_ms": 0})
+
+    def consumer(svc):
+        return consumers.setdefault(svc or NO_SERVICE, {"function": svc or NO_SERVICE, "attempts": 0, "processed": 0,
+                                                        "retries": 0, "_handler": [], "versions": set(),
+                                                        "last_ms": 0})
+
+    def shard(sid, svc=None):
+        s = shards.setdefault(sid or "unknown", {"shard": sid or "unknown", "function": None, "put": 0,
+                                                 "processed": 0, "retries": 0, "_blocked": False, "_retrying": False,
+                                                 "_not_read": False, "last_ms": 0})
+        if svc and s["function"] is None:
+            s["function"] = svc
+        return s
+
+    for at, kind, value, svc, version, peer, mid in rows:
+        at = int(at)
+        x = b(at)
+        marks.append((at, kind, value, svc, version))
+        if kind == SEND:
+            x["put"] += 1
+            p = putter(svc)
+            p["put"] += 1
+            p["last_ms"] = max(p["last_ms"], at)
+            if version is not None:
+                p["versions"].add(version)
+            sh = shard(peer)
+            sh["put"] += 1
+            sh["last_ms"] = max(sh["last_ms"], at)
+            if mid is not None:
+                put_at[mid] = (peer, at)
+            continue
+        c = consumer(svc) if kind != UNREAD else None
+        if c is not None:
+            c["last_ms"] = max(c["last_ms"], at)
+            if version is not None:
+                c["versions"].add(version)
+        sh = shard(peer, svc if c is not None else None)
+        sh["last_ms"] = max(sh["last_ms"], at)
+        if kind == RECEIVE:
+            x["attempts"] += 1
+            c["attempts"] += 1
+        elif kind == WAIT and value is not None:
+            x["_stream"].append(value)
+        elif kind in (LAMBDA_OK, FAILED, RETRY):
+            if kind == LAMBDA_OK:
+                x["processed"] += 1
+                c["processed"] += 1
+                sh["processed"] += 1
+                if mid is not None:
+                    processed_mids.add(mid)
+            elif kind == RETRY:
+                x["retries"] += 1
+                c["retries"] += 1
+                sh["retries"] += 1
+            if value is not None:  # a retried success's time; a failure's is on its FAILED, not its RETRY
+                x["_handler"].append(value)
+                c["_handler"].append(value)
+            if by_version and kind == LAMBDA_OK:
+                v = x["_v"].setdefault(version, {"processed": 0, "_handler": []})
+                v["processed"] += 1
+                if value is not None:
+                    v["_handler"].append(value)
+        elif kind == BLOCKING:
+            x["newly_blocked"] += 1
+            sh["_blocked"] = True
+            if mid is not None and (mid not in blocked or blocked[mid]["_at"] < at):
+                blocked[mid] = {"shard": peer, "function": svc, "message_id": mid, "failed_in_a_row": value,
+                                "_at": at}
+        elif kind == WILL_RETRY:
+            sh["_retrying"] = True
+        elif kind == UNREAD:
+            if old_before is not None and at <= old_before:
+                not_read += 1
+                sh["_not_read"] = True
+    for at, _kind, _where, svc, version, code in entries:
+        at = int(at)
+        b(at)["put_failed"] += 1
+        p = putter(svc)
+        p["failed"] += 1
+        p["last_ms"] = max(p["last_ms"], at)
+        if version is not None:
+            p["versions"].add(version)
+        e = errors.setdefault(code or "unknown", {"code": code or "unknown", "n": 0, "services": set(), "last_ms": 0})
+        e["n"] += 1
+        e["services"].add(svc or NO_SERVICE)
+        e["last_ms"] = max(e["last_ms"], at)
+        marks.append((at, "put_failed", None, svc, version))
+    series_ = []
+    for t in sorted(by):
+        x = by[t]
+        st, handler, vs = x.pop("_stream"), x.pop("_handler"), x.pop("_v")
+        row = {"t_ms": t, **x, "p95_stream_ms": p95(st), "p95_handler_ms": p95(handler)}
+        if by_version:
+            row["by_version"] = [{"version": k, "processed": v["processed"], "p95_handler_ms": p95(v["_handler"]),
+                                  "handler_samples": len(v["_handler"])} for k, v in _vorder(vs)]
+        series_.append(row)
+    out_blocked = []
+    for mid, x in sorted(blocked.items(), key=lambda kv: -kv[1]["_at"]):
+        at = x.pop("_at")
+        mine = put_at.get(mid)
+        later = sum(1 for m, (sh, t) in put_at.items()
+                    if mine is not None and sh == mine[0] and t > mine[1] and m not in processed_mids)
+        seq = mid.rsplit(":", 1)[-1] if ":" in mid else None
+        out_blocked.append({**x, "sequence_number": seq, "since_ms": at, "error_type": None,
+                            "later_not_processed": later if mine is not None else None})
+    out_shards = []
+    for s in shards.values():
+        flags = (s.pop("_blocked"), s.pop("_retrying"), s.pop("_not_read"))
+        state = "blocked" if flags[0] else "retrying" if flags[1] else "not_read" if flags[2] else "ok"
+        out_shards.append({**s, "state": state})
+    order = {"blocked": 0, "retrying": 1, "not_read": 2, "ok": 3}
+    out_shards.sort(key=lambda s: (order[s["state"]], s["shard"]))
+    return {"series": series_,
+            "putters": sorted(({**p, "versions": sorted(p["versions"])} for p in putters.values()),
+                              key=lambda p: (-p["put"] - p["failed"], p["service"])),
+            "consumers": sorted(({**{k: v for k, v in c.items() if k != "_handler"},
+                                  "p95_handler_ms": p95(c["_handler"]), "versions": sorted(c["versions"])}
+                                 for c in consumers.values()), key=lambda c: (-c["attempts"], c["function"])),
+            "shards": out_shards, "blocked": out_blocked,
+            "put_errors": sorted(({**e, "services": sorted(e["services"])} for e in errors.values()),
+                                 key=lambda e: (-e["n"], e["code"])),
+            "not_delivered_old": not_read,
+            "versions": versions(marks)}

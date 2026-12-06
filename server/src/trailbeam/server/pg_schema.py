@@ -687,11 +687,11 @@ def _dedup_place_rows(conn, rclass, bucket, rollup, timeline, _apply_rollup, jso
 
 
 def _queue_place(conn, rclass: int, bucket: int) -> None:
-    """Version 11, one place: its queue_events and queue_rollup partitions (as _rollup_place makes its rollup's),
-    then every message placed here: its queue events from its spans (here and in its strays), as an export's
-    refresh works them out, in qevents_json, queue_events and the rollup (writer 0), and its keys in
+    """Versions 11 and 31, one place: its queue_events and queue_rollup partitions (as _rollup_place makes its
+    rollup's), then every message placed here: its queue events from its spans (here and in its strays), as an
+    export's refresh works them out, in qevents_json, queue_events and the rollup (writer 0), and its keys in
     place_queue_keys. Safe to run again: the place's rows are built from nothing each time."""
-    from . import timeline  # noqa: PLC0415  (not needed to open a current schema)
+    from . import postgres, sns, timeline  # noqa: PLC0415  (not needed to open a current schema)
     from .queues import events as queue_events, rollup_sums  # noqa: PLC0415
     from psycopg.rows import dict_row  # noqa: PLC0415
     import json  # noqa: PLC0415
@@ -729,7 +729,9 @@ def _queue_place(conn, rclass: int, bucket: int) -> None:
             put, events_of = [], []
             for m in batch:
                 rows = sorted(spans.get(m["mid"], []), key=lambda r: (r["time_ns"], r["row"]))
-                ev = queue_events(rows, timeline.deduplicated_sends(rows)) if rows else []
+                pubs = (postgres._publishes_in(conn, sns.message_keys(rows))
+                        if rows and sns.is_delivery(m["mid"]) else ())
+                ev = queue_events(rows, timeline.deduplicated_sends(rows), pubs) if rows else []
                 if not ev:
                     continue
                 events_of.append((json.dumps(ev), rclass, bucket, m["mid"]))
@@ -1002,8 +1004,13 @@ MIGRATIONS: tuple = (
     # Only those messages are touched, by their keys' range in each place; no span is read.
     Migration(30, "SNS to Lambda and Kinesis: stuck until processed (QV-919)", (),
               per_place=(_open_until_processed_place,)),
+    # Version 31 (QV-924): topics and streams are their own kind of place (queues.py). An SNS delivery straight to
+    # Lambda is keyed by its topic's ARN, and the queue events gain the topic and stream kinds, which queue_rollup now
+    # counts with lambda_ok and failed: each place's queue events and rollup are built again from its messages' spans,
+    # as version 11 built them. No span changes; every message's spans are read once.
+    Migration(31, "topics and streams as their own kind (QV-924)", (), per_place=(_queue_place,)),
 )
-LATEST = 30
+LATEST = 31
 MIGRATION_LOCK = 0x7472_6169_6c62_6d01  # pg_advisory_lock key: "trailbm" + 1, held while the schema is opened
 
 

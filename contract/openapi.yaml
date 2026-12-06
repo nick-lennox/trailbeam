@@ -1545,6 +1545,7 @@ paths:
                 to_ms: 1794855600000
                 total_sent: 7
                 untagged_sent: 1
+                entries: {sent: 7, published: 0, put: 0}
                 capped: false
                 rows:
                 - tenant: globex
@@ -1715,6 +1716,10 @@ paths:
 
         A queue no span has named yet answers with no buckets. SQLite and Postgres both keep these series. A
         store that doesn't (a third-party `Store`) answers 501.
+
+        A queue, an SNS topic and a Kinesis stream can share a name; a name here means the queue's. `found` says
+        whether any span named a queue of that name; `others` lists the topics and streams of that name, so a page
+        asked for a name only a topic has (an old `/queue?name=<topic>` link) can send the reader on to the topic's.
       parameters:
         - name: queue
           in: path
@@ -1744,6 +1749,9 @@ paths:
               example:
                 queue: {key: 123456789012/eu-west-1/orders, name: orders, account: '123456789012', region: eu-west-1,
                         fifo: false}
+                kind: queue
+                found: true
+                others: [{kind: topic, key: sns://topic/123456789012/eu-west-1/orders, name: orders}]
                 from_ms: 1794852000000
                 to_ms: 1794855599999
                 step_s: 60
@@ -1869,6 +1877,156 @@ paths:
         '403': {$ref: '#/components/responses/Forbidden'}
         '500': {$ref: '#/components/responses/InternalError'}
         '501': {$ref: '#/components/responses/NotImplemented'}
+  /api/topics/{topic}/series:
+    get:
+      operationId: get-topic-series
+      x-example-request: /api/topics/orders-topic/series?step_s=300
+      tags: [Queues]
+      summary: Get an SNS topic's series
+      description: |
+        Returns one SNS topic's figures per time bucket: what the topic page charts, and who published to it and
+        which subscriptions a span showed. Every figure counts spans your services reported; nothing reads SNS.
+
+        - `published`: publishes (they belong to no message, and are read from the window's spans).
+          `arrived_queues`: first receives on SQS queues of messages that came through the topic.
+        - Deliveries straight to Lambda: `first_attempts` (one per delivery), `attempts`, `processed`, `failed`,
+          and `probably_dropped` (the 3rd or later attempt, the latest, failed: inferred).
+          `no_publish_deliveries`: first attempts that joined no recorded publish.
+        - `p95_deliver_ms`: publish to first attempt, on the publisher's and the function's clocks.
+          `p95_handler_ms`: attempt to outcome.
+
+        Buckets, the window, `step_s` and `split=version` are as for a queue's series. `{topic}` is the topic's key
+        (`sns://topic/<account>/<region>/<name>`, URL-encoded) or its name when only one topic has it. Why
+        deliveries didn't finish is `/api/causes?queue=<name>`. A store without queue events answers 501.
+      parameters:
+        - name: topic
+          in: path
+          required: true
+          description: The topic's key or name.
+          schema: {type: string}
+        - $ref: '#/components/parameters/window_from_ms'
+        - $ref: '#/components/parameters/window_to_ms'
+        - $ref: '#/components/parameters/since_s'
+        - name: step_s
+          in: query
+          description: The bucket length in seconds, as for a queue's series.
+          schema: {type: integer, minimum: 60, maximum: 21600, enum: [60, 300, 900, 1800, 3600, 10800, 21600]}
+        - name: split
+          in: query
+          description: '`version`: add `by_version` to each bucket.'
+          schema: {type: string, enum: [version]}
+      responses:
+        '200':
+          description: The topic's buckets in the window.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TopicSeries'}
+              example:
+                topic: {key: sns://topic/111122223333/us-east-1/orders-topic, name: orders-topic,
+                        arn: 'arn:aws:sns:us-east-1:111122223333:orders-topic', account: '111122223333',
+                        region: us-east-1, fifo: false}
+                kind: topic
+                found: true
+                others: []
+                from_ms: 1794852000000
+                to_ms: 1794855599999
+                step_s: 300
+                series:
+                - {t_ms: 1794852000000, published: 5, arrived_queues: 5, first_attempts: 5, attempts: 5, processed: 4,
+                   failed: 1, probably_dropped: 0, no_publish_deliveries: 0, p95_deliver_ms: 1000, p95_handler_ms: 980}
+                publishers: [{service: checkout-java, published: 30, versions: [2.4.1], last_ms: 1794855590000}]
+                subscriptions:
+                - {id: 111122223333/us-east-1/orders-from-sns, kind: queue, name: orders-from-sns,
+                   key: 111122223333/us-east-1/orders-from-sns, delivered: 30, attempts: 30, processed: 0, failed: 0,
+                   probably_dropped: 0, unfinished: 0, last_ms: 1794855592000, versions: [], p95_handler_ms: null}
+                - {id: 21be56ed-a058-49f5-8c98-aedd2564c486, kind: function, name: notify-fn-go, key: null,
+                   delivered: 30, attempts: 30, processed: 26, failed: 4, probably_dropped: 0, unfinished: 4,
+                   last_ms: 1794855592000, versions: [1.2.0], p95_handler_ms: 980}
+                failed_now: false
+                versions: []
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '501': {$ref: '#/components/responses/NotImplemented'}
+  /api/streams/{stream}/series:
+    get:
+      operationId: get-stream-series
+      x-example-request: /api/streams/clicks-stream/series?step_s=300
+      tags: [Queues]
+      summary: Get a Kinesis stream's series
+      description: |
+        Returns one Kinesis stream's figures per time bucket: what the stream page charts, with its putters,
+        consuming functions, shards, blocked records and put errors. Every figure counts spans your services
+        reported; nothing reads Kinesis.
+
+        - `put`: successful puts. `put_failed`: puts that failed (throttled or refused): they belong to no record,
+          and are read from the window's spans.
+        - `attempts`: deliveries of records to functions. `retries`: outcomes after which Lambda delivers the record
+          again. `processed`: records Lambda checkpointed past. `newly_blocked`: records found blocking their
+          shard (failed 2 or more times in a row at the checkpoint), at their latest attempt.
+        - `p95_stream_ms`: the record's arrival on the stream (Kinesis's clock) to its first attempt.
+          `p95_handler_ms`: attempt to outcome.
+        - A shard's `state`: `blocked`, `retrying`, `not_read` (a record put more than TRAILBEAM_STREAM_NOT_READ_S
+          ago, default 5 minutes, with no attempt seen: inferred) or `ok`. `blocked` lists the records blocking a
+          shard; `later_not_processed` counts the later records of its shard whose puts were recorded and that were
+          not processed (null when its own put wasn't recorded). `entries_dropped` is always null: entries past
+          the 500th of a PutRecords call get no span.
+
+        Buckets, the window, `step_s` and `split=version` are as for a queue's series. `{stream}` is the stream's key
+        (`kinesis://stream/<name>`, URL-encoded) or its name. A store without queue events answers 501.
+      parameters:
+        - name: stream
+          in: path
+          required: true
+          description: The stream's key or name.
+          schema: {type: string}
+        - $ref: '#/components/parameters/window_from_ms'
+        - $ref: '#/components/parameters/window_to_ms'
+        - $ref: '#/components/parameters/since_s'
+        - name: step_s
+          in: query
+          description: The bucket length in seconds, as for a queue's series.
+          schema: {type: integer, minimum: 60, maximum: 21600, enum: [60, 300, 900, 1800, 3600, 10800, 21600]}
+        - name: split
+          in: query
+          description: '`version`: add `by_version` to each bucket.'
+          schema: {type: string, enum: [version]}
+      responses:
+        '200':
+          description: The stream's buckets in the window.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/StreamSeries'}
+              example:
+                stream: {key: 'kinesis://stream/clicks-stream', name: clicks-stream,
+                         arn: 'arn:aws:kinesis:us-east-1:111122223333:stream/clicks-stream', account: '111122223333',
+                         region: us-east-1}
+                kind: stream
+                found: true
+                others: []
+                from_ms: 1794852000000
+                to_ms: 1794855599999
+                step_s: 300
+                entries_dropped: null
+                series:
+                - {t_ms: 1794852000000, put: 5, put_failed: 1, attempts: 7, retries: 2, processed: 5, newly_blocked: 0,
+                   p95_stream_ms: 1020, p95_handler_ms: 980}
+                putters: [{service: clicks-go, put: 37, failed: 3, versions: [0.9.0], last_ms: 1794855590000}]
+                consumers: [{function: stream-fn-java, attempts: 45, processed: 37, retries: 8, versions: [3.1.0],
+                             last_ms: 1794855592000, p95_handler_ms: 980}]
+                shards: [{shard: shardId-000000000000, function: stream-fn-java, put: 37, processed: 37, retries: 8,
+                          last_ms: 1794855592000, state: ok}]
+                blocked: []
+                put_errors: [{code: ProvisionedThroughputExceededException, n: 3, services: [clicks-go],
+                              last_ms: 1794855500000}]
+                not_delivered_old: 0
+                versions: []
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '500': {$ref: '#/components/responses/InternalError'}
+        '501': {$ref: '#/components/responses/NotImplemented'}
   /api/flows:
     get:
       operationId: list-flows
@@ -1876,9 +2034,15 @@ paths:
       tags: [Queues]
       summary: List flows
       description: |
-        Returns one flow per queue: the services that send to it and receive from it, and what they did in the
-        window. This is what the overview draws. Each flow has the hosted app's `Flow` shape, field for field
-        (camelCase), so one overview component reads either product.
+        Returns one flow per queue, SNS topic and Kinesis stream: the services that send to it and receive from
+        it, and what they did in the window. This is what the overview draws. Each flow has the hosted app's
+        `Flow` shape, field for field (camelCase), so one overview component reads either product. `kind` says
+        which kind of place it is; a topic and a queue of one name are two flows.
+
+        - A topic's publishes and a stream's failed puts belong to no message; they are read from the spans of the
+          window (not a rollup), so a busy topic makes this answer slower in proportion.
+        - A queue fed by a topic counts what came through it as `arrived` (not `sent`), with the topic and its
+          publishers under `via`.
 
         - `sent`: sends, except sends SQS deduplicated on a FIFO queue, which were never enqueued.
           `received`: receives. `deleted`: deletes, accepted or not. `visibilityChanges`: ChangeMessageVisibility
@@ -1928,6 +2092,11 @@ paths:
                   consumers: [{name: orders-worker, n: 4388, lambda: false}]
                   avgBytes: 812.5
                   dlq: {name: orders-dlq, received: 3}
+                  kind: queue
+                  dlqOf: null
+                  arrived: 0
+                  via: []
+                entries: {sent: 4120, published: 0, put: 0}
         '400': {$ref: '#/components/responses/BadRequest'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
@@ -5818,6 +5987,19 @@ components:
         to_ms: {type: integer, description: 'The end of the time window, in Unix milliseconds.'}
         total_sent: {type: integer, description: 'Messages sent in the window, with or without a tenant.'}
         untagged_sent: {type: integer, description: Messages sent in the window with no tenant.}
+        entries:
+          type: [object, 'null']
+          additionalProperties: false
+          required: [sent, published, put]
+          description: |
+            The messages that entered queues, topics and streams in the window, for "‹n› messages were sent": `sent`,
+            the sends to queues (`total_sent` less the successful Kinesis puts in it); `published`, the SNS publishes,
+            which no tenant row counts; `put`, the successful Kinesis puts. A publish that reached a queue is counted
+            once, as published. Null on a store without flows (a third-party `Store`).
+          properties:
+            sent: {type: integer}
+            published: {type: integer}
+            put: {type: integer}
         capped: {type: boolean, description: Always false.}
         rows:
           type: array
@@ -5947,8 +6129,11 @@ components:
     QueueSeries:
       type: object
       additionalProperties: false
-      required: [queue, from_ms, to_ms, step_s, max_receive_count, series, versions, aws]
+      required: [queue, kind, found, others, from_ms, to_ms, step_s, max_receive_count, series, versions, aws]
       properties:
+        kind: {type: string, enum: [queue], description: The kind of place this page is.}
+        found: {$ref: '#/components/schemas/PlaceFound'}
+        others: {$ref: '#/components/schemas/OtherPlaces'}
         queue:
           type: object
           additionalProperties: false
@@ -6013,6 +6198,216 @@ components:
               service: {type: string, description: The service's `service.name`.}
               version: {type: string, description: The new `service.version`.}
               first_ms: {type: integer, description: 'Its first span on this queue in the window, in Unix milliseconds.'}
+    PlaceVersions:
+      type: array
+      description: 'Deploys in the window, oldest first: a service''s version that first showed after another version of it did.'
+      items:
+        type: object
+        additionalProperties: false
+        required: [service, version, first_ms]
+        properties:
+          service: {type: string}
+          version: {type: string}
+          first_ms: {type: integer}
+    PlaceByVersion:
+      type: array
+      description: 'With `split=version` only: per consumer `service.version`, null last.'
+      items:
+        type: object
+        additionalProperties: false
+        required: [version, processed, p95_handler_ms, handler_samples]
+        properties:
+          version: {type: [string, 'null']}
+          processed: {type: integer}
+          p95_handler_ms: {type: [integer, 'null']}
+          handler_samples: {type: integer}
+    TopicSeries:
+      type: object
+      additionalProperties: false
+      required: [topic, kind, found, others, from_ms, to_ms, step_s, series, publishers, subscriptions, failed_now,
+                 versions]
+      properties:
+        topic:
+          type: object
+          additionalProperties: false
+          required: [key, name, arn, account, region, fifo]
+          properties:
+            key: {type: string, description: 'sns://topic/<account>/<region>/<name>, from the topic ARN its spans carry.'}
+            name: {type: string}
+            arn: {type: [string, 'null'], description: 'The topic ARN a span carried; null when none in the window did.'}
+            account: {type: [string, 'null']}
+            region: {type: [string, 'null']}
+            fifo: {type: boolean}
+        kind: {type: string, enum: [topic]}
+        found: {$ref: '#/components/schemas/PlaceFound'}
+        others: {$ref: '#/components/schemas/OtherPlaces'}
+        from_ms: {type: integer}
+        to_ms: {type: integer}
+        step_s: {type: integer}
+        series:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [t_ms, published, arrived_queues, first_attempts, attempts, processed, failed, probably_dropped,
+                       no_publish_deliveries, p95_deliver_ms, p95_handler_ms]
+            properties:
+              t_ms: {type: integer}
+              published: {type: integer}
+              arrived_queues: {type: integer}
+              first_attempts: {type: integer}
+              attempts: {type: integer}
+              processed: {type: integer}
+              failed: {type: integer}
+              probably_dropped: {type: integer}
+              no_publish_deliveries: {type: integer}
+              p95_deliver_ms: {type: [integer, 'null']}
+              p95_handler_ms: {type: [integer, 'null']}
+              by_version: {$ref: '#/components/schemas/PlaceByVersion'}
+        publishers:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [service, published, versions, last_ms]
+            properties:
+              service: {type: string}
+              published: {type: integer}
+              versions: {type: array, items: {type: string}}
+              last_ms: {type: integer}
+        subscriptions:
+          type: array
+          description: As /api/flows's `topic.subscriptions` (snake_case here), with the consumer's versions and p95 in handler.
+          items:
+            type: object
+            additionalProperties: false
+            required: [id, kind, name, key, delivered, attempts, processed, failed, probably_dropped, unfinished,
+                       last_ms, versions, p95_handler_ms]
+            properties:
+              id: {type: string}
+              kind: {type: string, enum: [queue, function]}
+              name: {type: string}
+              key: {type: [string, 'null']}
+              delivered: {type: integer}
+              attempts: {type: integer}
+              processed: {type: integer}
+              failed: {type: integer}
+              probably_dropped: {type: integer}
+              unfinished: {type: integer}
+              last_ms: {type: [integer, 'null']}
+              versions: {type: array, items: {type: string}}
+              p95_handler_ms: {type: [integer, 'null']}
+        failed_now: {type: boolean, description: An attempt to deliver to a function failed in the last 5 minutes.}
+        versions: {$ref: '#/components/schemas/PlaceVersions'}
+    StreamSeries:
+      type: object
+      additionalProperties: false
+      required: [stream, kind, found, others, from_ms, to_ms, step_s, entries_dropped, series, putters, consumers,
+                 shards, blocked, put_errors, not_delivered_old, versions]
+      properties:
+        stream:
+          type: object
+          additionalProperties: false
+          required: [key, name, arn, account, region]
+          properties:
+            key: {type: string, description: 'kinesis://stream/<name>.'}
+            name: {type: string}
+            arn: {type: [string, 'null'], description: 'The stream ARN a span carried; null when none in the window did.'}
+            account: {type: [string, 'null']}
+            region: {type: [string, 'null']}
+        kind: {type: string, enum: [stream]}
+        found: {$ref: '#/components/schemas/PlaceFound'}
+        others: {$ref: '#/components/schemas/OtherPlaces'}
+        from_ms: {type: integer}
+        to_ms: {type: integer}
+        step_s: {type: integer}
+        entries_dropped: {type: 'null', description: Always null; entries past the 500th of a PutRecords call get no span.}
+        series:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [t_ms, put, put_failed, attempts, retries, processed, newly_blocked, p95_stream_ms, p95_handler_ms]
+            properties:
+              t_ms: {type: integer}
+              put: {type: integer}
+              put_failed: {type: integer}
+              attempts: {type: integer}
+              retries: {type: integer}
+              processed: {type: integer}
+              newly_blocked: {type: integer}
+              p95_stream_ms: {type: [integer, 'null']}
+              p95_handler_ms: {type: [integer, 'null']}
+              by_version: {$ref: '#/components/schemas/PlaceByVersion'}
+        putters:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [service, put, failed, versions, last_ms]
+            properties:
+              service: {type: string}
+              put: {type: integer}
+              failed: {type: integer}
+              versions: {type: array, items: {type: string}}
+              last_ms: {type: integer}
+        consumers:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [function, attempts, processed, retries, versions, last_ms, p95_handler_ms]
+            properties:
+              function: {type: string, description: The consuming function's service.name.}
+              attempts: {type: integer}
+              processed: {type: integer}
+              retries: {type: integer}
+              versions: {type: array, items: {type: string}}
+              last_ms: {type: integer}
+              p95_handler_ms: {type: [integer, 'null']}
+        shards:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [shard, function, put, processed, retries, last_ms, state]
+            properties:
+              shard: {type: string}
+              function: {type: [string, 'null']}
+              put: {type: integer}
+              processed: {type: integer}
+              retries: {type: integer}
+              last_ms: {type: integer}
+              state: {type: string, enum: [blocked, retrying, not_read, ok]}
+        blocked:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [shard, function, message_id, sequence_number, failed_in_a_row, since_ms, error_type,
+                       later_not_processed]
+            properties:
+              shard: {type: [string, 'null']}
+              function: {type: [string, 'null']}
+              message_id: {type: string}
+              sequence_number: {type: [string, 'null']}
+              failed_in_a_row: {type: [integer, 'null']}
+              since_ms: {type: integer, description: The first attempt of its failures in a row (its latest attempt when its spans can't be read).}
+              error_type: {type: [string, 'null'], description: The latest attempt's error type.}
+              later_not_processed: {type: [integer, 'null']}
+        put_errors:
+          type: array
+          items:
+            type: object
+            additionalProperties: false
+            required: [code, n, services, last_ms]
+            properties:
+              code: {type: string}
+              n: {type: integer}
+              services: {type: array, items: {type: string}}
+              last_ms: {type: integer}
+        not_delivered_old: {type: integer}
+        versions: {$ref: '#/components/schemas/PlaceVersions'}
     FlowService:
       type: object
       additionalProperties: false
@@ -6025,9 +6420,72 @@ components:
       type: object
       additionalProperties: false
       required: [key, queue, name, url, account, region, lastSeen, sent, received, deleted, visibilityChanges,
-                 producers, consumers, avgBytes, dlq]
+                 producers, consumers, avgBytes, dlq, kind, dlqOf, arrived, via]
       properties:
-        key: {type: string, description: 'The queue key: account/region/name, else its URL, else its name.'}
+        kind:
+          type: string
+          enum: [queue, topic, stream]
+          description: |
+            The kind of place: `topic` for a key starting `sns://topic/`, `stream` for `kinesis://stream/`, else `queue`
+            (SQS, RabbitMQ). A topic or stream has `topic` or `stream` with its own figures.
+        dlqOf: {type: [string, 'null'], description: 'The key of the queue this one is the dead-letter queue of, when it is only seen as that (no sends, no arrivals). Null otherwise.'}
+        arrived: {type: integer, description: 'Queue: messages that came through an SNS topic, at their first receive (no send recorded). Not counted in `sent`.'}
+        via:
+          type: array
+          description: Queue, per topic that fed it, most first. `topic` and `key` are null for arrivals whose topic isn't known (raw message delivery joined by publish ID only).
+          items:
+            type: object
+            additionalProperties: false
+            required: [topic, key, n, publishers]
+            properties:
+              topic: {type: [string, 'null'], description: The topic's name to show.}
+              key: {type: [string, 'null'], description: The topic's key.}
+              n: {type: integer, description: Arrivals through it in the window.}
+              publishers:
+                type: array
+                description: The services that published to the topic in the window, most first.
+                items: {type: object, additionalProperties: false, required: [name, n], properties: {name: {type: string}, n: {type: integer}}}
+        topic:
+          type: object
+          additionalProperties: false
+          required: [published, publishers, subscriptions, failedNow]
+          description: 'Topic only (`kind: topic`).'
+          properties:
+            published: {type: integer, description: SNS publishes to the topic in the window. Each is one message however many subscriptions it reached.}
+            publishers:
+              type: array
+              items: {type: object, additionalProperties: false, required: [name, n], properties: {name: {type: string}, n: {type: integer}}}
+            subscriptions:
+              type: array
+              description: |
+                The subscriptions some span showed: each queue that received a message through the topic, and each
+                Lambda function SNS delivered to, queues first. A function's `id` is its subscription's ID (else
+                `fn:<faas.name>`) and `name` its service. For a queue, `delivered` and `attempts` are its arrivals,
+                its handling is on its own page, and `processed`, `failed`, `probablyDropped` and `unfinished` are 0.
+              items: {$ref: '#/components/schemas/TopicSubscription'}
+            failedNow: {type: boolean, description: An attempt to deliver to a function failed in the last 5 minutes.}
+        stream:
+          type: object
+          additionalProperties: false
+          required: [put, putFailed, putFailedNow, putOkNow, putErrors, attempts, retries, processed, willBeRetried,
+                     blocking, notDeliveredOld, shardsSeen]
+          description: 'Stream only (`kind: stream`).'
+          properties:
+            put: {type: integer, description: Successful puts.}
+            putFailed: {type: integer, description: Puts that failed (throttled or refused); they belong to no record.}
+            putFailedNow: {type: integer, description: Of them, in the last 5 minutes.}
+            putOkNow: {type: integer, description: Successful puts in the last 5 minutes.}
+            putErrors:
+              type: array
+              items: {type: object, additionalProperties: false, required: [code, n, lastMs], properties: {code: {type: string}, n: {type: integer}, lastMs: {type: integer}}}
+            attempts: {type: integer, description: Deliveries of records to functions.}
+            retries: {type: integer, description: Outcomes after which Lambda delivers the record again.}
+            processed: {type: integer, description: Records Lambda checkpointed past.}
+            willBeRetried: {type: integer, description: Records whose latest attempt left them to be delivered again, not blocking.}
+            blocking: {type: integer, description: Records blocking their shard (failed 2 or more times in a row at the checkpoint).}
+            notDeliveredOld: {type: integer, description: 'Records put more than TRAILBEAM_STREAM_NOT_READ_S (default 5 minutes) ago with no attempt seen. Inferred.'}
+            shardsSeen: {type: integer}
+        key: {type: string, description: 'The key: account/region/name, else its URL, else its name; sns://topic/<account>/<region>/<name> for a topic, kinesis://stream/<name> for a stream.'}
         queue: {type: string, description: 'The name to show, unique in the list: the name, with the account or region when two queues share it.'}
         name: {type: string}
         url: {type: [string, 'null'], description: The queue URL when it is the key (no account in it). Null otherwise.}
@@ -6051,11 +6509,50 @@ components:
     FlowPage:
       type: object
       additionalProperties: false
-      required: [from_ms, to_ms, flows]
+      required: [from_ms, to_ms, flows, entries]
       properties:
         from_ms: {type: integer}
         to_ms: {type: integer}
         flows: {type: array, items: {$ref: '#/components/schemas/Flow'}}
+        entries:
+          type: object
+          additionalProperties: false
+          required: [sent, published, put]
+          description: 'The messages that entered each kind of place in the window: sends to queues, publishes to topics, successful puts to streams. Arrivals from a topic are not counted again.'
+          properties:
+            sent: {type: integer}
+            published: {type: integer}
+            put: {type: integer}
+    TopicSubscription:
+      type: object
+      additionalProperties: false
+      required: [id, kind, name, key, delivered, attempts, processed, failed, probablyDropped, unfinished, lastMs]
+      properties:
+        id: {type: string}
+        kind: {type: string, enum: [queue, function]}
+        name: {type: string}
+        key: {type: [string, 'null'], description: The queue's key; null for a function.}
+        delivered: {type: integer, description: Messages delivered (a function's first attempts; a queue's arrivals).}
+        attempts: {type: integer}
+        processed: {type: integer}
+        failed: {type: integer, description: Failed attempts.}
+        probablyDropped: {type: integer, description: 'Deliveries whose 3rd or later attempt, the latest, failed: Lambda probably discarded them. Inferred.'}
+        unfinished: {type: integer, description: 'Deliveries whose latest attempt in the range failed, the probably dropped ones included: one per delivery however many attempts failed. 0 for a queue (its own page counts its handling).'}
+        lastMs: {type: [integer, 'null'], description: Null in /api/flows (the hourly rollup keeps no time); set on the topic's series.}
+    PlaceFound:
+      type: boolean
+      description: Whether any span named a place of this kind with the asked key or name. False on a name only another kind has.
+    OtherPlaces:
+      type: array
+      description: The places of the other kinds with the asked name (queues, SNS topics, Kinesis streams), queues first, then topics, then streams.
+      items:
+        type: object
+        additionalProperties: false
+        required: [kind, key, name]
+        properties:
+          kind: {type: string, enum: [queue, topic, stream]}
+          key: {type: string}
+          name: {type: string}
     TraceMessages:
       type: object
       additionalProperties: false

@@ -614,7 +614,7 @@ def test_version_2_fills_the_lookup_tables_place_by_place(pg_store):
         _as_version(c, 1)
     again = PostgresStore(s.url, bucket_ns=SEC, store_bodies={"orders"})
     try:
-        assert again.migrated == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        assert again.migrated == [2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
         with again.ingest.connection() as c:
             assert {t: c.execute(f"SELECT * FROM {t} ORDER BY 1, 2, 3").fetchall() for t in lookups} == lookups
             assert [r["version"] for r in c.execute("SELECT version FROM schema_version ORDER BY 1")] == list(range(1, pg_schema_latest() + 1))
@@ -770,7 +770,8 @@ def _as_version(c, version: int) -> None:
     spans_identity in place of the (trace_id, span_id) key, and step_rollup (QV-468); 17 the EventBridge PutEvents
     entries (QV-489); 18 the S3 uploads (QV-511); 19 the eTag and versionId of s3_receives (QV-562); 20 the alert tables (QV-650); 21 the dashboard tables (QV-652); 22
     the passkey tables (QV-665); 23 spans.seq (QV-593); 26 messages.current_key (QV-725); 29 SNS-to-Lambda first seen
-    (QV-894, no table change); 30 SNS-to-Lambda and Kinesis stuck until processed (QV-919, no table change)."""
+    (QV-894, no table change); 30 SNS-to-Lambda and Kinesis stuck until processed (QV-919, no table change); 31 topics
+    and streams as their own kind (QV-924, no table change)."""
     if version < 26:
         c.execute("ALTER TABLE messages DROP COLUMN current_key")
     if version < 23:
@@ -932,7 +933,7 @@ def test_version_3_indexes_the_list_tables_place_by_place(pg_store):
     for attempt in range(2):
         again = PostgresStore(s.url, bucket_ns=SEC)
         try:
-            assert again.migrated == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+            assert again.migrated == [3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
             with again.ingest.connection() as c:
                 parts = _list_partitions(c)
                 assert len(parts["message_queues"]) == 11 + attempt  # 12 places less the dropped one, + "after-0"
@@ -1173,7 +1174,7 @@ def test_version_4_builds_the_rollup_place_by_place(pg_store):
         _as_version(c, 3)
     again = PostgresStore(s.url, bucket_ns=HOUR_MS * 10 ** 6)
     try:
-        assert again.migrated == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        assert again.migrated == [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
         assert [_rollup_page(again, a, b) for a, b in ranges] == want
         with again.ingest.connection() as c:
             assert c.execute("SELECT * FROM tenant_events ORDER BY rclass, bucket, at_ms, mid, seq").fetchall() == events
@@ -1208,7 +1209,7 @@ def test_version_7_takes_deduplicated_fifo_sends_out_of_the_tenant_events(pg_sto
         _as_version(c, 6)
     again = PostgresStore(s.url, bucket_ns=SEC)
     try:
-        assert again.migrated == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        assert again.migrated == [7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
         assert queries.tenants(again, T0, 900, ms - 3_600_000, ms + 3_600_000) == want
         with again.ingest.connection() as c:
             assert [r["kind"] for r in c.execute("SELECT kind FROM tenant_events ORDER BY at_ms, kind")] == \
@@ -1455,7 +1456,7 @@ def test_version_5_partitions_the_lookup_tables_place_by_place(pg_store, tmp_pat
                          "AND relnamespace = current_schema()::regnamespace").fetchone()["relkind"] == "r"
     again = PostgresStore(s.url, bucket_ns=SEC, store_bodies={"orders"})
     try:
-        assert again.migrated == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        assert again.migrated == [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
         with again.ingest.connection() as c:
             assert {t: c.execute(f"SELECT * FROM {t} ORDER BY 1, 2, 3").fetchall() for t in lookups} == lookups
             assert c.execute("SELECT to_regclass('mid_places_v4') AS t").fetchone()["t"] is None
@@ -1706,7 +1707,7 @@ def test_version_11_builds_the_queue_events_place_by_place(pg_store):
         _as_version(c, 10)
     again = PostgresStore(s.url, bucket_ns=HOUR_MS * 10 ** 6)
     try:
-        assert again.migrated == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        assert again.migrated == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
         assert _queue_page(again, ranges, now_ms) == want
         with again.ingest.connection() as c:
             assert c.execute(q).fetchall() == events
@@ -1775,7 +1776,7 @@ def test_version_29_gives_an_sns_to_lambda_delivery_its_publish_as_first_seen(pg
         _as_version(conn, 28)
     again = PostgresStore(s.url, bucket_ns=SEC)
     try:
-        assert again.migrated == [29, 30]
+        assert again.migrated == [29, 30, 31]
         assert first(again) == want
     finally:
         again.close()
@@ -1806,7 +1807,7 @@ def test_version_30_puts_unprocessed_sns_to_lambda_deliveries_and_kinesis_record
         _as_version(conn, 29)
     again = PostgresStore(s.url, bucket_ns=SEC)
     try:
-        assert again.migrated == [30]
+        assert again.migrated == [30, 31]
         assert [m["stuck_open"] for m in again.summaries(keys)] == want
         assert len(again.stuck_messages(T0 + 3600 * SEC, 10)) == 3
     finally:
@@ -1834,7 +1835,7 @@ def test_version_26_keys_each_message_by_its_queue_so_a_purge_elsewhere_purges_n
         _as_version(conn, 25)
     again = PostgresStore(s.url, bucket_ns=SEC)
     try:
-        assert again.migrated == [26, 27, 28, 29, 30]
+        assert again.migrated == [26, 27, 28, 29, 30, 31]
         assert again.summaries(["x1", "y1"]) == want
         assert [m["current_key"] for m in want] == ["000000000000/us-east-1/orders", "000000000000//orders"]
         p = c.purge(T0 + 10 * SEC, start=T0 + 10 * SEC)
@@ -1862,7 +1863,7 @@ def test_version_15_indexes_the_spans_of_no_message_and_takes_rabbitmq_spans(pg_
         _as_version(conn, 14)
     again = PostgresStore(s.url)
     try:
-        assert again.migrated == [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        assert again.migrated == [15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
         with again.ingest.connection() as conn:
             names = {r["indexname"] for r in conn.execute("SELECT indexname FROM pg_indexes WHERE schemaname = current_schema() "
                                                 "AND tablename = 'spans'").fetchall()}
@@ -2011,7 +2012,7 @@ def test_version_16_keys_the_spans_by_time_and_builds_the_step_rollup(pg_store):
         assert conn.execute("SELECT to_regclass('step_rollup') AS t").fetchone()["t"] is None
     again = PostgresStore(s.url, bucket_ns=hour)
     try:
-        assert again.migrated == [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
+        assert again.migrated == [16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31]
         with again.ingest.connection() as conn:
             parts = conn.execute("SELECT COUNT(*) AS n FROM places").fetchone()["n"]
             assert parts > 5
@@ -2032,3 +2033,76 @@ def test_version_16_keys_the_spans_by_time_and_builds_the_step_rollup(pg_store):
         assert rolled == counted
     finally:
         again.close()
+
+
+@needs_pg
+def test_topics_and_streams_are_sqlites_and_version_31_keys_old_deliveries_by_topic(pg_store, tmp_path):
+    """QV-924: /api/flows and the topic and stream series answer on Postgres as on SQLite, failed puts and publishes
+    (which belong to no message) included. A version-30 database had an SNS delivery straight to Lambda's queue events
+    under the bare topic name, and no lambda_ok or failed in queue_rollup: 31 builds them again from the spans."""
+    from test_places import MS, TOPIC, sns_spans, stream_spans
+    from trailbeam.server.db import Database
+    from trailbeam.server.postgres import PostgresStore
+    from trailbeam.server.server import App
+
+    spans = records(sns_spans(failed_in_a_row=3) + stream_spans())
+    lite = Database(str(tmp_path / "s.sqlite"))
+    lite.insert(spans)
+    s = pg_store(bucket_ns=DAY)
+    s.insert(spans)
+    window = {"from_ms": str(MS - 60_000), "to_ms": str(MS + 600_000), "step_s": "3600"}
+
+    def answers(db):
+        app = App(db, now=lambda: (MS + 10 * 60_000) * 1_000_000)
+        return [app.api(p, dict(window)) for p in ("flows", "topics/orders-topic/series", "streams/orders-stream/series")]
+
+    try:
+        want = answers(lite)
+        assert want[0]["entries"] == {"sent": 0, "published": 2, "put": 4}
+        assert answers(s) == want
+        with s.ingest.connection() as conn:
+            conn.execute("UPDATE queue_events SET queue_key = 'orders-topic' WHERE queue_key = %s", (TOPIC,))
+            conn.execute("DELETE FROM queue_rollup WHERE kind IN ('lambda_ok', 'failed')")
+            _as_version(conn, 30)
+        again = PostgresStore(s.url, bucket_ns=DAY)
+        try:
+            assert again.migrated == [31]
+            assert answers(again) == want
+            rolled, ev = _queue_rollup_vs_events(again)
+            assert rolled == ev
+        finally:
+            again.close()
+    finally:
+        lite.close()
+
+
+@needs_pg
+def test_a_topic_that_feeds_only_queues_is_found_on_postgres_as_on_sqlite(pg_store, tmp_path):
+    """QV-924 review: an SNS-to-SQS topic has no queue events of its own; its name finds it from the queues' arrivals
+    (topic_peers) and its publishes, and the sums of what belongs to no message (place_entry_counts, publish_count)
+    are the same on both stores."""
+    from test_places import MS, sqs_only_spans, stream_spans
+    from trailbeam.server.db import Database
+    from trailbeam.server.server import App
+
+    spans = records(sqs_only_spans(topic="orders-topic.fifo") + stream_spans())
+    lite = Database(str(tmp_path / "s.sqlite"))
+    lite.insert(spans)
+    s = pg_store(bucket_ns=DAY)
+    s.insert(spans)
+    window = {"from_ms": str(MS - 60_000), "to_ms": str(MS + 600_000), "step_s": "3600"}
+    a, b = MS - 60_000, MS + 600_000
+
+    def answers(db):
+        app = App(db, now=lambda: (MS + 3 * 60_000) * 1_000_000)
+        return ([app.api(p, dict(window)) for p in ("flows", "tenants", "topics/orders-topic.fifo/series",
+                                                    "queues/orders-topic.fifo/series")],
+                sorted(db.place_entry_counts(a, b, MS), key=repr), db.publish_count(a, b), db.topic_peers(a, b))
+
+    try:
+        want = answers(lite)
+        assert want[0][2]["found"] is True and want[0][3]["others"][0]["kind"] == "topic"
+        assert want[2] == 2 and want[3] == ["sns://topic/111122223333/us-east-1/orders-topic.fifo"]
+        assert answers(s) == want
+    finally:
+        lite.close()

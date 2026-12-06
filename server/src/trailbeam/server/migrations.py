@@ -194,9 +194,15 @@ SELECT time_ns / 3600000000000, queue, COALESCE(service_name, ''), kind, COUNT(*
 PROBES_CREATE = """
 CREATE TABLE IF NOT EXISTS probes (id TEXT PRIMARY KEY, received_ns INTEGER NOT NULL);
 """
+# Schema 37 (QV-924): Kinesis puts that failed, which belong to no message (a failed entry was never written to the
+# stream: no shard, no sequence number), by time, so /api/flows and a stream's series count them without reading every
+# send of the range. Partial: no other span has an entry in it.
+PUT_FAILED_INDEX = """
+CREATE INDEX IF NOT EXISTS spans_put_failed ON spans (time_ns) WHERE kind = 'send' AND mid IS NULL;
+"""
 
 # The schema a new file gets: the result of every migration below.
-CREATE = SPANS_TABLE.format(name="spans", added=SPANS_ADDED) + SPANS_INDEXES + SNS_INDEXES + UNJOINED_INDEX_22 + EB_INDEXES + S3_UPLOAD_INDEX + S3_RECEIVES + """
+CREATE = SPANS_TABLE.format(name="spans", added=SPANS_ADDED) + SPANS_INDEXES + SNS_INDEXES + UNJOINED_INDEX_22 + EB_INDEXES + S3_UPLOAD_INDEX + S3_RECEIVES + PUT_FAILED_INDEX + """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 """ + """
 CREATE TABLE IF NOT EXISTS schema_version (
@@ -301,6 +307,14 @@ CREATE TABLE IF NOT EXISTS schema_version (
 # Schema 35 (QV-894) rewrites the summaries of SNS deliveries straight to Lambda (contract section 29), so one whose
 # publish was recorded lists the publish as its first seen, as its timeline does. Only those messages are read, by
 # the primary key's range of their keys; no span data changes.
+# Schema 36 (QV-919) sets stuck_open of SNS deliveries straight to Lambda and Kinesis records; no span is read.
+# Schema 37 (QV-924) makes topics and streams their own kind of place (queues.py): an SNS delivery straight to Lambda
+# is keyed by its topic's ARN (``sns://topic/<account>/<region>/<name>``, no longer the bare topic name, which merged it
+# with an SQS queue of that name), and the queue events gain the topic and stream kinds (arrived, dropped, retry,
+# blocking, unread), which queue_rollup now counts with lambda_ok and failed. So queue_events, queue_rollup and
+# qevents_json are built again from every message's spans, as schema 17 built them; and the failed Kinesis puts get
+# their index (PUT_FAILED_INDEX). No span data changes. It reads every message's spans once: on a large file the
+# upgrade takes about as long as schema 17's did.
 _REBUILD_SPANS = (statements(SPANS_TABLE.format(name="spans_new", added=""))
                   + [f"INSERT INTO spans_new ({SPANS_COLUMNS}) SELECT {SPANS_COLUMNS} FROM spans ORDER BY row",
                      "DROP TABLE spans",
@@ -409,6 +423,10 @@ def _to_35(conn: sqlite3.Connection) -> None:
         summary_table.refresh(conn, again)
 
 
+def _to_37(conn: sqlite3.Connection) -> None:
+    summary_table.rebuild_queue_events(conn)
+
+
 def _to_36(conn: sqlite3.Connection) -> None:
     """SNS deliveries straight to Lambda and Kinesis records (keys ``~aws.sns~...`` and ``~aws.kinesis~...``, by the
     messages primary key) are open on the Stuck list until processed, as summary.summarize now works it out (QV-919):
@@ -473,6 +491,8 @@ MIGRATIONS = (
     Migration(34, "triage of causes and their threads", tuple(statements(triage_store.SQLITE_CREATE))),
     Migration(35, "SNS to Lambda: first seen is the publish (QV-894)", (), run=_to_35),
     Migration(36, "SNS to Lambda and Kinesis: stuck until processed (QV-919)", (), run=_to_36),
+    Migration(37, "topics and streams as their own kind (QV-924)", tuple(statements(PUT_FAILED_INDEX)),
+              run=_to_37),
 )
 LATEST = MIGRATIONS[-1].version
 VERSION_TABLE_FROM = 6  # the first version with the schema_version table

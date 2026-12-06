@@ -34,11 +34,16 @@ def test_queue_key_is_the_apps(url, expected):
 
 
 def test_a_key_gives_back_its_place():
-    assert queues.place_of_key("123456789012/eu-west-1/orders") == ("orders", "123456789012", "eu-west-1")
-    assert queues.place_of_key("000000000000//orders") == ("orders", "000000000000", None)
-    assert queues.place_of_key("orders") == ("orders", None, None)
-    assert queues.place_of_key("http://localhost:9324/queue/orders") == ("orders", None, None)
-    assert queues.parse_arn("arn:aws:sqs:us-east-1:000000000000:orders") == ("orders", "000000000000", "us-east-1")
+    assert queues.place_of_key("123456789012/eu-west-1/orders") == ("orders", "123456789012", "eu-west-1", "queue")
+    assert queues.place_of_key("000000000000//orders") == ("orders", "000000000000", None, "queue")
+    assert queues.place_of_key("orders") == ("orders", None, None, "queue")
+    assert queues.place_of_key("http://localhost:9324/queue/orders") == ("orders", None, None, "queue")
+    assert queues.parse_arn("arn:aws:sqs:us-east-1:000000000000:orders") == ("orders", "000000000000", "us-east-1",
+                                                                              "queue")
+    # topics and streams (QV-924)
+    assert queues.place_of_key("sns://topic/123456789012/eu-west-1/orders") == ("orders", "123456789012", "eu-west-1",
+                                                                               "topic")
+    assert queues.place_of_key("kinesis://stream/orders") == ("orders", None, None, "stream")
 
 
 def test_resolve_takes_the_keys_that_say_less_when_they_fit_one_queue():
@@ -52,7 +57,7 @@ def test_resolve_takes_the_keys_that_say_less_when_they_fit_one_queue():
         queues.resolve("orders", ["111111111111/us-east-1/orders", ORDERS])
     assert queues.resolve(ORDERS, two)[0] == [ORDERS]
     assert queues.resolve("orders", two)[0] == ["orders"]  # its own key, asked by it
-    assert queues.resolve("nope", keys) == (["nope"], ("nope", None, None))  # no spans yet: no events
+    assert queues.resolve("nope", keys) == (["nope"], ("nope", None, None, "queue"))  # no spans yet: no events
 
 
 # ---- steps -----------------------------------------------------------------------------------------------------
@@ -210,8 +215,10 @@ def test_flows_are_the_apps_shape_and_counts(db, ingest):
         "visibilityChanges": 1,
         "producers": [{"name": "checkout", "n": 5, "lambda": False}],
         "consumers": [{"name": "orders-worker", "n": 11, "lambda": True}],  # one service: w-1, and fn's Lambda
-        "avgBytes": 200.0, "dlq": {"name": "orders-dlq", "received": 1}}
+        "avgBytes": 200.0, "dlq": {"name": "orders-dlq", "received": 1},
+        "kind": "queue", "dlqOf": None, "arrived": 0, "via": []}
     assert dlq["key"] == DLQ and dlq["received"] == 1 and dlq["sent"] == 0 and dlq["dlq"] is None
+    assert dlq["dlqOf"] == ORDERS  # seen only as orders' dead-letter queue (QV-922 design decision 7)
     # out of the range: zero counts, the link to the dead-letter queue kept (SQS reported it, ever)
     later = api(db, "flows", from_ms=MS + 3_600_000, to_ms=MS + 7_200_000)["flows"]
     assert [(f["key"], f["sent"] + f["received"]) for f in later] == [(ORDERS, 0), (DLQ, 0)]
