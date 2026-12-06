@@ -24,6 +24,29 @@ namespace Trailbeam.Sqs.Tests
 
         internal static JsonElement Get(string name) => Root.Value.GetProperty(name);
 
+        /// <summary>contract/span-contract-kinesis-vectors.json (span-contract-kinesis.md K10).</summary>
+        private static readonly Lazy<JsonElement> KinesisRoot = new Lazy<JsonElement>(() =>
+            JsonDocument.Parse(File.ReadAllText(RepoFile("contract", "span-contract-kinesis-vectors.json"))).RootElement);
+
+        internal static JsonElement Kinesis(string name) => KinesisRoot.Value.GetProperty(name);
+
+        /// <summary>A file of the repository, by its path from the root.</summary>
+        internal static string RepoFile(params string[] parts)
+        {
+            string? dir = AppContext.BaseDirectory;
+            while (dir != null && !File.Exists(Path.Combine(dir, "contract", "span-contract-vectors.json")))
+            {
+                dir = Path.GetDirectoryName(dir);
+            }
+            if (dir == null)
+            {
+                throw new FileNotFoundException("the repository root above " + AppContext.BaseDirectory);
+            }
+            var all = new List<string> { dir };
+            all.AddRange(parts);
+            return Path.Combine(all.ToArray());
+        }
+
         internal static string? Str(this JsonElement e, string name) =>
             e.ValueKind == JsonValueKind.Object && e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? Text(v) : null;
 

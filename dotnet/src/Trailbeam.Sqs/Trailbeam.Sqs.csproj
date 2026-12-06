@@ -4,8 +4,8 @@
     <TargetFrameworks>netstandard2.0;net8.0</TargetFrameworks>
     <RootNamespace>Trailbeam.Sqs</RootNamespace>
     <PackageId>Trailbeam.Sqs</PackageId>
-    <Description>Trailbeam spans for Amazon SQS from the AWS SDK for .NET v4: one line at startup (TrailbeamSqs.Register()) adds a pipeline handler to every SQS and SNS client; TrailbeamSnsHandler and TrailbeamSnsLambdaWrapper trace SNS-triggered Lambda functions. Pre-release, not published.</Description>
-    <PackageTags>trailbeam;sqs;sns;lambda;aws;opentelemetry</PackageTags>
+    <Description>Trailbeam spans for Amazon SQS from the AWS SDK for .NET v4: one line at startup (TrailbeamSqs.Register()) adds a pipeline handler to every SQS, SNS and Kinesis client; TrailbeamSnsHandler and TrailbeamSnsLambdaWrapper trace SNS-triggered Lambda functions, TrailbeamKinesisHandler and TrailbeamKinesisLambdaWrapper Kinesis-triggered ones. Pre-release, not published.</Description>
+    <PackageTags>trailbeam;sqs;sns;kinesis;lambda;aws;opentelemetry</PackageTags>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <NoWarn>$(NoWarn);CS1591;CS1573</NoWarn>
   </PropertyGroup>
@@ -15,10 +15,15 @@
     <PackageReference Include="AWSSDK.SQS" Version="4.0.2.5" />
     <!-- SNS Publish and PublishBatch spans (contract section 21), through the same pipeline customizer. -->
     <PackageReference Include="AWSSDK.SimpleNotificationService" Version="4.0.2.5" />
+    <!-- Kinesis PutRecord and PutRecords spans (span-contract-kinesis.md K3), through the same pipeline customizer. -->
+    <PackageReference Include="AWSSDK.Kinesis" Version="4.0.2.5" />
     <!-- The SNS-to-Lambda wrapper (contract section 29). The lowest versions that still build for .NET Standard 2.0;
          an application on a later major version gets that one (the test project runs on 3.x). -->
     <PackageReference Include="Amazon.Lambda.Core" Version="2.5.0" />
     <PackageReference Include="Amazon.Lambda.SNSEvents" Version="2.1.0" />
+    <!-- The Kinesis-to-Lambda wrapper (K4, K5). 3.0.0 is the first on AWS SDK v4 (its KinesisEvent.Record extends
+         AWSSDK.Kinesis 4's Record); 2.x extends the v3 Record, which can't load beside this package's v4 SDK. -->
+    <PackageReference Include="Amazon.Lambda.KinesisEvents" Version="3.0.0" />
     <PackageReference Include="OpenTelemetry.Exporter.OpenTelemetryProtocol" Version="1.15.3" />
   </ItemGroup>
 

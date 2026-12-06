@@ -72,13 +72,13 @@ answers a narrower question: where did this one message go?
   timeline says it was "probably dropped unless an on-failure destination is set" (Trailbeam does not read the
   function's destinations or retry settings). Not covered: HTTP/S subscribers, FIFO topics (Lambda can't
   subscribe to them), and the Go package, which has no Lambda wrapper.
-- **Kinesis Data Streams read by Lambda.** A record put on a stream with the Python, Node.js or Java package, and
+- **Kinesis Data Streams read by Lambda.** A record put on a stream with the Python, Node.js, Java or .NET package, and
   delivered to a function wrapped by its Lambda wrapper, is one timeline: "Put on stream …", each time Lambda delivered
   it ("Delivered to the function, attempt 1"), and the handler's outcome, with what Lambda does next. Lambda resumes a
   shard at the lowest failed record of a batch and retries every record from there, so a record that keeps failing
   holds back the rest of its shard: the timeline says "Blocking its shard" (Trailbeam does not read the mapping's
   retry settings). The record's data is captured only for streams with body capture on. Not covered: consumers using
-  the Kinesis Client Library, KPL aggregation, DynamoDB Streams, and the .NET and Go packages
+  the Kinesis Client Library, KPL aggregation, DynamoDB Streams, and the Go package
   ([`span-contract-kinesis.md`](contract/span-contract-kinesis.md)).
 - **EventBridge rules and S3 notifications.** A message that EventBridge or S3 sent has no send in your
   code. When its body is an EventBridge event or an S3 event notification, the timeline starts with an
