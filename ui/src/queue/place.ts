@@ -116,7 +116,9 @@ export type TopicSeriesResponse = ApiPlaceHead & {
   topic: TopicPageData["topic"];
   series: { t_ms: number; published: number; arrived_queues: number; first_attempts: number; attempts: number; processed: number; failed: number; probably_dropped: number; no_publish_deliveries: number; p95_deliver_ms: number | null; p95_handler_ms: number | null; by_version?: ApiByVersion }[];
   publishers: { service: string; published: number; versions: string[]; last_ms: number }[];
-  subscriptions: { id: string; kind: "queue" | "function"; name: string; key: string | null; delivered: number; attempts: number; processed: number; failed: number; probably_dropped: number; last_ms: number | null; versions: string[]; p95_handler_ms: number | null }[];
+  subscriptions: { id: string; kind: "queue" | "function"; name: string; key: string | null; delivered: number; attempts: number; processed: number; failed: number; probably_dropped: number; last_ms: number | null; versions: string[]; p95_handler_ms: number | null;
+    /** deliveries that didn't finish, per delivery (QV-924 `687c099`); older servers leave it out */
+    unfinished?: number }[];
   failed_now: boolean;
 };
 export type StreamSeriesResponse = ApiPlaceHead & {
@@ -192,7 +194,7 @@ export function fromTopicSeries(o: {
     ...byVersionOf(b.by_version),
   }));
   const subscriptions: TopicSubscriptionRow[] = s
-    ? s.subscriptions.map((x) => ({ id: x.id, kind: x.kind, name: x.name, key: x.key, delivered: x.delivered, attempts: x.attempts, processed: x.processed, failed: x.failed, probablyDropped: x.probably_dropped, lastMs: x.last_ms, versions: x.versions, p95HandlerMs: x.p95_handler_ms }))
+    ? s.subscriptions.map((x) => ({ id: x.id, kind: x.kind, name: x.name, key: x.key, delivered: x.delivered, attempts: x.attempts, processed: x.processed, failed: x.failed, probablyDropped: x.probably_dropped, lastMs: x.last_ms, versions: x.versions, p95HandlerMs: x.p95_handler_ms, ...(x.unfinished == null ? {} : { unfinished: x.unfinished }) }))
     : (f?.topic?.subscriptions ?? []).map((x) => ({ ...x, versions: [], p95HandlerMs: null }));
   for (const x of subscriptions) if (x.kind === "queue" && o.verdicts && x.name in o.verdicts) x.verdict = o.verdicts[x.name];
   const published = s ? sum(s.series, (b) => b.published) : f?.topic?.published ?? 0;

@@ -243,3 +243,16 @@ test("a message's breadcrumb names the topic or stream it came through, and link
   assert.match(text(crumbC), new RegExp(`Messages ${sns.current_queue} topic`));
   assert.doesNotMatch(crumbC, /href="\/topic/);
 });
+
+test("the topic page counts unfinished deliveries by the series' own figure when the server sends one", () => {
+  // QV-934's probe: a delivery whose first attempt fell before the range fails in it; the estimate would say 0
+  const sub = { ...TOPIC_SERIES.subscriptions.find((x) => x.kind === "function")!, delivered: 0, attempts: 1, processed: 0, failed: 1, probably_dropped: 0 };
+  const withFigure = { ...TOPIC_SERIES, subscriptions: [{ ...sub, unfinished: 1 }] };
+  const fig = topicData({ series: withFigure, causes: [] });
+  assert.equal(fig.subscriptions[0].unfinished, 1);
+  assert.match(text(page({ kind: "topic", name: "orders-topic", data: fig })), /1 delivery on this topic that didn’t finish isn’t grouped into a cause yet\./);
+  // an older series without the field: the field stays out, and the estimate applies
+  const est = topicData({ series: { ...TOPIC_SERIES, subscriptions: [sub] }, causes: [] });
+  assert.ok(!("unfinished" in est.subscriptions[0]));
+  assert.match(text(page({ kind: "topic", name: "orders-topic", data: est })), /Every delivery Trailbeam saw finished\./);
+});
