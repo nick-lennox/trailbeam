@@ -57,7 +57,7 @@ test("the record that keeps failing at the checkpoint says it blocks its shard, 
   assert.equal(t.kinesis?.shard_blocked, true);
   const html = render(t);
   const words = text(html);
-  assert.match(words, /whose handler failed it 2 times in a row\. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back the later records of the shard \(with a ParallelizationFactor above 1, only those with its partition key\)\./);
+  assert.match(words, /whose handler failed it 2 times in a row\. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back the later records of the shard \(with a ParallelizationFactor above 1, at least those with its partition key\)\./);
   assert.match(words, /State Blocking its shard/);
   assert.match(words, / Handler reported this record failed /);
   assert.match(words, /Delivered to orders-fn, attempt 2/);

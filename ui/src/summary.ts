@@ -143,7 +143,7 @@ function decidingSentence(state: Timeline["state"], put: string, fn: string, n: 
     case "processing":
       return `${put} to ${fn}, probably being handled now (inferred): attempt ${n} has no outcome yet.`;
     case "blocking_shard":
-      return `${put} to ${fn}, whose handler failed it ${plural(failedInARow ?? n, "time")} in a row. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back ${shared ? `${fn}'s processing of ` : ""}the later records of the shard (with a ParallelizationFactor above 1, only those with its partition key).`;
+      return `${put} to ${fn}, whose handler failed it ${plural(failedInARow ?? n, "time")} in a row. Lambda resumes the shard from this record each time, so, until it succeeds or the retries run out, it holds back ${shared ? `${fn}'s processing of ` : ""}the later records of the shard (with a ParallelizationFactor above 1, at least those with its partition key).`;
     case "will_be_retried":
       if (last?.type === "lambda_outcome" && last.outcome === "success")
         return `${put} to ${fn}, whose handler succeeded, but a record before it in the batch failed, so Lambda delivers it again unless the retries have run out.`;

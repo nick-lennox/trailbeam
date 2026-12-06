@@ -6,8 +6,9 @@ and its outcomes the ``kinesis.outcome`` spans. Each outcome says whether Lambda
 (``trailbeam.kinesis.retry``): Lambda checkpoints a batch at its lowest failed record and retries every record from
 there, and it keeps retrying the shard from that record until the handler succeeds, the retries configured run out or
 the record expires (by default, until it expires). A record that keeps failing at the checkpoint holds back the
-records after it in its shard (with a ParallelizationFactor above 1, Lambda keeps the order only per partition key, so
-only the later records with its partition key): Trailbeam flags it ``blocking_shard``.
+records after it in its shard (with a ParallelizationFactor above 1, Lambda promises the order only per partition key,
+so at least the later records with its partition key; AWS does not say whether the rest of the shard waits too):
+Trailbeam flags it ``blocking_shard``.
 
 Such a record is on no queue: no delete is inferred and no purge applies. Until it is ``processed`` it is on the Stuck
 list and in Issues (QV-919), with a cause of its own (causes.py).
@@ -249,8 +250,8 @@ def notice(state: str, failed_in_a_row: int, shard: Optional[Mapping], function:
                 f"{where} from it. Lambda processes a shard in order, so no later record of the shard is processed until "
                 f"this one succeeds, the event source mapping's retries run out (MaximumRetryAttempts) or the record "
                 f"expires (MaximumRecordAgeInSeconds, or the stream's retention period). With a ParallelizationFactor "
-                f"above 1, Lambda keeps the order only per partition key, so only the later records with this record's "
-                f"partition key are held back. By default Lambda retries until the record expires, then discards it "
+                f"above 1, Lambda promises the order only per partition key, so at least the later records with this "
+                f"record's partition key are held back; AWS does not say whether the rest of the shard is. By default Lambda retries until the record expires, then discards it "
                 f"unless the mapping has an on-failure destination. Trailbeam does not read those settings, so once the "
                 f"retries have run out this record still shows this state, though Lambda has moved on.{own}"}
     if state == WILL_BE_RETRIED:

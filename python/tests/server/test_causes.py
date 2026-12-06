@@ -63,7 +63,7 @@ def test_a_never_delivered_kinesis_record_behind_a_blocked_one_is_in_its_issue()
     assert blocked["label"] == "Kinesis shard blocked by stream-fn, which raised KeyError"
     assert blocked["why"].endswith("2 of these records were put to the shard after the blocking record and have not "
                                    "been delivered: they are waiting behind it (inferred; with a ParallelizationFactor "
-                                   "above 1, only the records with its partition key wait).")
+                                   "above 1, Lambda only promises that the records with its partition key wait).")
 
 
 def test_fingerprint():
