@@ -17,7 +17,7 @@ namespace Trailbeam.Sqs.Tests
 {
     /// <summary>
     /// Contract section 29 (revision 3.8): the SNS-to-Lambda wrapper, on events read by the Lambda runtime's own
-    /// serializer, against AWS's sample event and the <c>sns.subscription_arns</c> and <c>sns.receive</c> vectors.
+    /// serializer, against AWS's sample event and the <c>sns.subscription_arns</c>, <c>sns.receive</c> and <c>sns.timestamps</c> vectors.
     /// </summary>
     public class SnsLambdaTests
     {
@@ -387,6 +387,70 @@ namespace Trailbeam.Sqs.Tests
             Assert.Equal(0L, Sns.TimestampMs(new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)));
             // sub-millisecond digits are cut, not rounded
             Assert.Equal(1795466774999L, Sns.TimestampMs(new DateTime(2026, 11, 23, 20, 46, 14, DateTimeKind.Utc).AddTicks(9999999)));
+            // only a time written with "Z" is read (21.3): an offset or no zone is not, whatever the time (QV-949)
+            Assert.Null(Sns.TimestampMs(new DateTime(2026, 11, 23, 20, 46, 14, DateTimeKind.Unspecified)));
+            Assert.Null(Sns.TimestampMs(new DateTime(2026, 11, 23, 20, 46, 14, DateTimeKind.Local)));
+        }
+
+        /// <summary>
+        /// The <c>sns.timestamps</c> vectors (21.3), each as the <c>Sns.Timestamp</c> of AWS's sample event, read by the
+        /// runtime's serializer and recorded by the wrapper (QV-949). A value the serializer refuses fails the
+        /// invocation before any handler runs. The serializer reads <c>...14.Z</c> as the valid <c>...14Z</c>, the
+        /// one difference section 29.1 lists.
+        /// </summary>
+        [Fact]
+        public async Task TimestampVectorsAsLambdaRecords()
+        {
+            var unreadable = new HashSet<string> { "2026-11-23T20:46:14.Z" };
+            int played = 0, refused = 0;
+            foreach (JsonElement c in Vectors.Get("sns").GetProperty("timestamps").EnumerateArray())
+            {
+                string text = c[0].GetString()!;
+                long? want = c[1].ValueKind == JsonValueKind.Null ? (long?)null : c[1].GetInt64();
+                JsonObject ev = Sample();
+                ev["Records"]![0]!["Sns"]!["Timestamp"] = text;
+                SNSEvent e;
+                try
+                {
+                    e = Read(ev.ToJsonString());
+                }
+                catch (JsonSerializerException)
+                {
+                    Assert.True(want == null, text); // only a value 21.3 rejects is refused by the serializer
+                    refused++;
+                    continue;
+                }
+                Install(new Dictionary<string, string>());
+                await Recorder().InvokeSnsAsync<object?>(e, new Context(), (x, y) => Task.FromResult<object?>(null));
+                Assert.True(_spans.Count == 2, text); // the delivery is recorded either way
+                object? got = Tag(_spans[0], "trailbeam.sns.timestamp_ms");
+                if (unreadable.Contains(text))
+                {
+                    Assert.Null(want);
+                    Assert.Equal(1795466774000L, got); // read as 2026-11-23T20:46:14Z
+                }
+                else
+                {
+                    Assert.True(Equals(want, got), text + " = " + got);
+                }
+                played++;
+            }
+            Assert.True(played >= 10 && refused >= 8, played + " played, " + refused + " refused");
+        }
+
+        /// <summary>A time with an offset is read by the serializer as local time; it is not recorded in any zone.</summary>
+        [Fact]
+        public async Task AnOffsetIsNotReadInAnyTimeZone()
+        {
+            foreach (string text in new[] { "2026-11-23T20:46:14.978+00:00", "2026-11-23T20:46:14.978-05:00", "2026-11-23T20:46:14" })
+            {
+                JsonObject ev = Sample();
+                ev["Records"]![0]!["Sns"]!["Timestamp"] = text;
+                Install(new Dictionary<string, string>());
+                await Recorder().InvokeSnsAsync<object?>(Read(ev.ToJsonString()), new Context(), (x, y) => Task.FromResult<object?>(null));
+                Assert.True(_spans.Count == 2, text);
+                Assert.True(Tag(_spans[0], "trailbeam.sns.timestamp_ms") == null, text);
+            }
         }
 
         // -- the public entry points -------------------------------------------------------------------------

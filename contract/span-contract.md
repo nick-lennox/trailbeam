@@ -1688,6 +1688,14 @@ sends a UUID, but anyone allowed to invoke the function can send any record. The
 `sns.subscription_arns` in `contract/span-contract-vectors.json`; the server applies the same rule when it reads the
 span (29.3), so a span from a wrapper without the check is stored and shown without the attribute.
 
+**The timestamp in .NET** (QV-949). The .NET wrapper gets the record after the Lambda runtime's serializer has
+parsed `Sns.Timestamp` into a `DateTime`, so it cannot apply 21.3's check to the text. It records the time only when
+the serializer marked it UTC, which it does for a time written with `Z` and not for one with an offset (even
+`+00:00`) or with no zone. One `sns.timestamps` vector still differs: the serializer reads `2026-11-23T20:46:14.Z`
+exactly as the valid `2026-11-23T20:46:14Z`, and the wrapper records that second. A value the serializer refuses
+(eight of the vectors, such as `2023-02-29T00:00:00.000Z`) fails the invocation before any handler runs, with or
+without Trailbeam. Checked with `Amazon.Lambda.Serialization.SystemTextJson` 3.0.1, in the tests.
+
 The span carries **no** `aws.sqs.queue.url`, `trailbeam.receive_count`, receipt-handle hash, `trailbeam.queue.arn`,
 `trailbeam.batch.*`, body or tenant attributes: SNS gives no receipt handle and no receive count, and 3.8 captures no
 body (`Sns.Message`, `Subject` and the signature are never read or exported).
@@ -1792,8 +1800,8 @@ Verified (2026-11-28):
   on-failure destination or a dead-letter queue is set: [error handling for asynchronous invocation](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html).
 - The Python, Node.js and Java wrappers on the Lambda base images' Runtime Interface Emulator, with events of that
   shape: the conformance kit's step 6 ([`SCENARIO-LAMBDA.md`](../conformance/SCENARIO-LAMBDA.md)).
-- The .NET wrapper (QV-935, 2026-12-05) in unit tests only: the sample event and the `sns.subscription_arns` and
-  `sns.receive` vectors, read by the runtime's own serializer (`Amazon.Lambda.Serialization.SystemTextJson`), and
+- The .NET wrapper (QV-935, 2026-12-05) in unit tests only: the sample event and the `sns.subscription_arns`,
+  `sns.receive` and (QV-949) `sns.timestamps` vectors, read by the runtime's own serializer (`Amazon.Lambda.Serialization.SystemTextJson`), and
   locally, its spans and a .NET publish exported to the open-source server, which joined them as 29.3 says. The
   kit's Lambda scenario starts with SQS steps, which the .NET add-on has no wrapper for. That the .NET Lambda runtime
   finds a handler method inherited from `TrailbeamSnsHandler`, reads the serializer from the function's assembly and

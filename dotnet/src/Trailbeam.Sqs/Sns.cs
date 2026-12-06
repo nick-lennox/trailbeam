@@ -186,16 +186,18 @@ namespace Trailbeam.Sqs
         /// <summary>
         /// <c>Sns.Timestamp</c> as epoch milliseconds, or null. The Lambda serializer has parsed the record's ISO 8601
         /// text already; a missing one is <see cref="DateTime.MinValue"/>, and 21.3 reads only times from 1970 on.
-        /// Sub-millisecond digits are cut, not rounded.
+        /// 21.3 takes only a UTC time written with <c>Z</c>: the serializer marks those <see cref="DateTimeKind.Utc"/>,
+        /// one with an offset (even <c>+00:00</c>) <see cref="DateTimeKind.Local"/>, and one with no zone
+        /// <see cref="DateTimeKind.Unspecified"/>, so only the first is read (QV-949). Sub-millisecond digits are cut,
+        /// not rounded.
         /// </summary>
         internal static long? TimestampMs(DateTime timestamp)
         {
-            if (timestamp == default)
+            if (timestamp.Kind != DateTimeKind.Utc)
             {
                 return null;
             }
-            DateTime utc = timestamp.Kind == DateTimeKind.Local ? timestamp.ToUniversalTime() : timestamp;
-            long ticks = utc.Ticks - UnixEpochTicks;
+            long ticks = timestamp.Ticks - UnixEpochTicks;
             return ticks < 0 ? (long?)null : ticks / TimeSpan.TicksPerMillisecond;
         }
 
