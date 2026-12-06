@@ -1020,8 +1020,10 @@ class App:
                 continue
             out = f["attempt_out"].get(f["latest"]["row"])
             b["error_type"] = out["error_type"] if out is not None else None
-            streak = [r for r in spans if r["kind"] == "receive" and kinesis_mod._lane(r) == kinesis_mod._lane(
-                f["latest"])][-f["failed_in_a_row"]:] if f["failed_in_a_row"] else []
+            receives = [r for r in spans if r["kind"] == "receive"]
+            lane_of = kinesis_mod._lanes_of(receives)  # the lanes facts() counted the streak in (QV-885)
+            streak = [r for r in receives if lane_of[r["row"]] == lane_of[f["latest"]["row"]]][
+                -f["failed_in_a_row"]:] if f["failed_in_a_row"] else []
             if streak:
                 b["since_ms"] = streak[0]["time_ns"] // 1_000_000
         arn = self._arn_of(sorted({e[6] for e in rows if e[6]}), kinesis_mod.STREAM_ARN)
