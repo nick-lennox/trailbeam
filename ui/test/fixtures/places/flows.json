@@ -1,0 +1,229 @@
+{
+ "from_ms": 1796431239972,
+ "to_ms": 1796434839972,
+ "flows": [
+  {
+   "key": "kinesis://stream/clicks-stream",
+   "queue": "clicks-stream",
+   "name": "clicks-stream",
+   "url": null,
+   "account": null,
+   "region": null,
+   "lastSeen": 1796434478020,
+   "sent": 37,
+   "received": 45,
+   "deleted": 0,
+   "visibilityChanges": 0,
+   "producers": [
+    {
+     "name": "clicks-go",
+     "n": 37,
+     "lambda": false
+    }
+   ],
+   "consumers": [
+    {
+     "name": "stream-fn-java",
+     "n": 45,
+     "lambda": true
+    }
+   ],
+   "avgBytes": null,
+   "dlq": null,
+   "kind": "stream",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": [],
+   "stream": {
+    "put": 37,
+    "putFailed": 3,
+    "putFailedNow": 0,
+    "putOkNow": 0,
+    "putErrors": [
+     {
+      "code": "ProvisionedThroughputExceededException",
+      "n": 3,
+      "lastMs": 1796434416020
+     }
+    ],
+    "attempts": 45,
+    "retries": 8,
+    "processed": 37,
+    "willBeRetried": 0,
+    "blocking": 0,
+    "notDeliveredOld": 0,
+    "shardsSeen": 1
+   }
+  },
+  {
+   "key": "111122223333/us-east-1/orders-from-sns",
+   "queue": "orders-from-sns",
+   "name": "orders-from-sns",
+   "url": null,
+   "account": "111122223333",
+   "region": "us-east-1",
+   "lastSeen": 1796434271020,
+   "sent": 0,
+   "received": 40,
+   "deleted": 23,
+   "visibilityChanges": 0,
+   "producers": [],
+   "consumers": [
+    {
+     "name": "fulfilment-dotnet",
+     "n": 40,
+     "lambda": false
+    }
+   ],
+   "avgBytes": null,
+   "dlq": {
+    "name": "orders-from-sns-dlq",
+    "received": 5
+   },
+   "kind": "queue",
+   "dlqOf": null,
+   "arrived": 30,
+   "via": [
+    {
+     "topic": "orders-topic",
+     "key": "sns://topic/111122223333/us-east-1/orders-topic",
+     "n": 30,
+     "publishers": [
+      {
+       "name": "checkout-java",
+       "n": 30
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "key": "sns://topic/111122223333/us-east-1/orders-topic",
+   "queue": "orders-topic",
+   "name": "orders-topic",
+   "url": null,
+   "account": "111122223333",
+   "region": "us-east-1",
+   "lastSeen": 1796434178020,
+   "sent": 0,
+   "received": 30,
+   "deleted": 0,
+   "visibilityChanges": 0,
+   "producers": [],
+   "consumers": [
+    {
+     "name": "notify-fn-go",
+     "n": 30,
+     "lambda": true
+    }
+   ],
+   "avgBytes": null,
+   "dlq": null,
+   "kind": "topic",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": [],
+   "topic": {
+    "published": 30,
+    "publishers": [
+     {
+      "name": "checkout-java",
+      "n": 30
+     }
+    ],
+    "subscriptions": [
+     {
+      "id": "111122223333/us-east-1/orders-from-sns",
+      "kind": "queue",
+      "name": "orders-from-sns",
+      "key": "111122223333/us-east-1/orders-from-sns",
+      "delivered": 30,
+      "attempts": 30,
+      "processed": 0,
+      "failed": 0,
+      "probablyDropped": 0,
+      "lastMs": null
+     },
+     {
+      "id": "21be56ed-a058-49f5-8c98-aedd2564c486",
+      "kind": "function",
+      "name": "notify-fn-go",
+      "key": null,
+      "delivered": 30,
+      "attempts": 30,
+      "processed": 26,
+      "failed": 4,
+      "probablyDropped": 0,
+      "lastMs": null
+     }
+    ],
+    "failedNow": false
+   }
+  },
+  {
+   "key": "111122223333/us-east-1/refunds",
+   "queue": "refunds",
+   "name": "refunds",
+   "url": null,
+   "account": "111122223333",
+   "region": "us-east-1",
+   "lastSeen": 1796433878020,
+   "sent": 15,
+   "received": 21,
+   "deleted": 0,
+   "visibilityChanges": 0,
+   "producers": [
+    {
+     "name": "checkout-java",
+     "n": 15,
+     "lambda": false
+    }
+   ],
+   "consumers": [
+    {
+     "name": "refunds-fn",
+     "n": 21,
+     "lambda": true
+    }
+   ],
+   "avgBytes": null,
+   "dlq": null,
+   "kind": "queue",
+   "dlqOf": null,
+   "arrived": 0,
+   "via": []
+  },
+  {
+   "key": "111122223333/us-east-1/orders-from-sns-dlq",
+   "queue": "orders-from-sns-dlq",
+   "name": "orders-from-sns-dlq",
+   "url": null,
+   "account": "111122223333",
+   "region": "us-east-1",
+   "lastSeen": 1796434271020,
+   "sent": 0,
+   "received": 5,
+   "deleted": 0,
+   "visibilityChanges": 0,
+   "producers": [],
+   "consumers": [
+    {
+     "name": "fulfilment-dotnet",
+     "n": 5,
+     "lambda": false
+    }
+   ],
+   "avgBytes": null,
+   "dlq": null,
+   "kind": "queue",
+   "dlqOf": "111122223333/us-east-1/orders-from-sns",
+   "arrived": 0,
+   "via": []
+  }
+ ],
+ "entries": {
+  "sent": 15,
+  "published": 30,
+  "put": 37
+ }
+}

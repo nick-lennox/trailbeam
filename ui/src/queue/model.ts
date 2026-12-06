@@ -118,21 +118,132 @@ export type SpanFigures = {
   retrying: boolean;
   /** any send or receive on the queue in the range */
   active: boolean;
+  /** for the figure behind the verdict (QV-922 §5): the dead-letter queue's name, when known */
+  dlq?: string | null;
+  /** the failing cause in words, "3 KeyError in refunds-fn", when failingNow */
+  failing?: string;
+  /** unfinished messages received twice or more, when retrying */
+  retried?: number;
 };
 
 /**
   The queue's health from its spans alone, for a queue AWS wasn't read for. Null when no span reported on the
   queue: without AWS an idle queue and one whose consumers stopped reporting look the same. Spans can't see
-  depth, the oldest message's age, retention or messages from services without Trailbeam.
+  depth, the oldest message's age, retention or messages from services without Trailbeam. `figure` is the count
+  behind the verdict, for the Overview's reason line (QV-922 §3.3).
 */
-export function spanHealth(f: SpanFigures): { tone: Tone; why: string; basis: "spans" } | null {
-  const v = (tone: Tone, why: string) => ({ tone, why, basis: "spans" as const });
-  if (f.seenOnDlq > 0) return v("critical", "DLQ moves");
-  if (f.failingNow) return v("critical", "Failing now");
-  if (f.moved > 0) return v("warning", "Near the DLQ");
-  if (f.stuck > 0) return v("warning", "Stuck messages");
-  if (f.retrying) return v("warning", "Received again");
-  if (f.active) return v("good", "Healthy");
+export function spanHealth(f: SpanFigures): { tone: Tone; why: string; figure: string; basis: "spans" } | null {
+  const v = (tone: Tone, why: string, figure: string) => ({ tone, why, figure, basis: "spans" as const });
+  const dlq = f.dlq || "its DLQ";
+  if (f.seenOnDlq > 0) return v("critical", "DLQ moves", `${fmtNum(f.seenOnDlq)} moved to ${dlq} in the past hour, received there`);
+  if (f.failingNow) return v("critical", "Failing now", f.failing ?? `${FAILING_NOW.messages}+ messages failed in the past ${FAILING_NOW.withinMs / MIN} min`);
+  if (f.moved > 0) return v("warning", "Near the DLQ", `${fmtNum(f.moved)} reached maxReceiveCount, so SQS moves ${f.moved === 1 ? "it" : "them"} to ${dlq}`);
+  if (f.stuck > 0) return v("warning", "Stuck messages", `${fmtNum(f.stuck)} not finished`);
+  if (f.retrying) return v("warning", "Received again", f.retried ? `${fmtNum(f.retried)} received again after failing` : "a message was received again after failing");
+  if (f.active) return v("good", "Healthy", "");
+  return null;
+}
+
+/* ── topics and streams (QV-922 §5) ─────────────────────────────────── */
+
+/** A place's kind (QV-922 §2): a queue holds messages, a topic copies each to every subscription, a stream keeps records in shards. */
+export type PlaceKind = "queue" | "topic" | "stream";
+/** The kind of a flow key (QV-922 §12.3), the twin of the server's: sns://topic/… a topic, kinesis://stream/… a stream, anything else a queue. */
+export function kindOfKey(key: string): PlaceKind {
+  if (key.startsWith("sns://topic/")) return "topic";
+  if (key.startsWith("kinesis://stream/")) return "stream";
+  return "queue";
+}
+
+/** "Now" for a topic or stream verdict: the last 5 minutes, as spanHealth's. */
+export const NOW_MS = 5 * MIN;
+/** A record put longer ago than this with no attempt seen is "not read yet" (QV-922 §14.3). */
+export const STREAM_NOT_READ_MS = 5 * MIN;
+
+/** A verdict with the figure behind it (QV-922 §3.3): what a flagged row's reason line says. */
+export type Verdict = { tone: Tone; why: string; figure: string; basis: "spans" | "aws"; inferred?: boolean };
+
+/** One subscription of a topic, as /api/flows lists it (QV-922 §12.1). */
+export type TopicSubscription = {
+  id: string; kind: "queue" | "function"; name: string; key: string | null;
+  delivered: number; attempts: number; processed: number; failed: number; probablyDropped: number; lastMs: number | null;
+  /** deliveries that didn't finish: the probably dropped ones and those whose latest attempt failed. Asked of QV-924;
+      a server without it leaves it out, and unfinishedDeliveries works it out. */
+  unfinished?: number;
+};
+
+/**
+ * A function subscription's deliveries that didn't finish in the range, per delivery and not per attempt (`failed`
+ * counts failed attempts: one delivery dropped after 3 attempts is 3 failed and 1 probably dropped). The server's
+ * count when it sends one; else the deliveries with no successful run, and never fewer than the probably dropped.
+ */
+export const unfinishedDeliveries = (s: Pick<TopicSubscription, "delivered" | "processed" | "probablyDropped" | "unfinished">): number =>
+  s.unfinished ?? Math.max(s.probablyDropped, s.delivered - s.processed, 0);
+/** What topicHealth reads: a topic's figures from /api/flows. */
+export type TopicFigures = { published: number; subscriptions: TopicSubscription[]; failedNow: boolean };
+/** What streamHealth reads: a stream's figures from /api/flows. */
+export type StreamFigures = {
+  put: number; putFailed: number; putFailedNow: number; putOkNow: number;
+  putErrors: { code: string; n: number; lastMs: number }[];
+  attempts: number; retries: number; processed: number;
+  willBeRetried: number; blocking: number; notDeliveredOld: number; shardsSeen: number;
+};
+
+const plural = (n: number, one: string, many = `${one}s`) => `${fmtNum(n)} ${n === 1 ? one : many}`;
+/** "4 to notify-fn-go", "4 to notify-fn-go and 1 to audit-fn": a count per subscription, largest first. */
+function perSub(subs: TopicSubscription[], n: (s: TopicSubscription) => number): string {
+  const xs = subs.filter((s) => n(s) > 0).sort((a, b) => n(b) - n(a) || a.name.localeCompare(b.name));
+  const parts = xs.slice(0, 2).map((s) => `${fmtNum(n(s))} to ${s.name}`);
+  if (xs.length > 2) parts.push(`${plural(xs.length - 2, "more subscription")}`);
+  return parts.join(xs.length > 2 ? ", " : " and ");
+}
+
+/**
+ * A topic's health from its own deliveries (QV-922 §5), from the spans alone: a delivery to a function that failed or
+ * was probably dropped. A topic's queue subscriptions are judged on their own queue rows, so only functions count here.
+ * Null when nothing was published or delivered in the range.
+ */
+export function topicHealth(f: TopicFigures): Verdict | null {
+  const fns = f.subscriptions.filter((s) => s.kind === "function");
+  const v = (tone: Tone, why: string, figure: string, inferred = false): Verdict => ({ tone, why, figure, basis: "spans", ...(inferred ? { inferred } : {}) });
+  const dropped = fns.reduce((n, s) => n + s.probablyDropped, 0);
+  // deliveries whose latest attempt failed and that aren't dropped (yet): Lambda may still retry them
+  const failing = (s: TopicSubscription) => Math.max(0, unfinishedDeliveries(s) - s.probablyDropped);
+  const failed = fns.reduce((n, s) => n + failing(s), 0);
+  const failedAttempts = fns.reduce((n, s) => n + s.failed, 0);
+  if (dropped > 0) return v("critical", "Deliveries dropped (probably)", `${perSub(fns, (s) => s.probablyDropped)} after 3 attempts`, true);
+  if (failed > 0 && f.failedNow) return v("critical", "Failing now", perSub(fns, failing));
+  if (failed > 0) return v("warning", "Failed deliveries", `${perSub(fns, failing)}, may be retried`);
+  // attempts failed, and a later attempt ran each of those deliveries
+  if (failedAttempts > 0) return v("warning", "Retried", `${perSub(fns, (s) => s.failed)} failed, then ran on a later attempt`);
+  const delivered = f.subscriptions.reduce((n, s) => n + s.delivered + s.attempts, 0);
+  if (f.published > 0 && delivered === 0) return v("warning", "No delivery seen", `${fmtNum(f.published)} published, none reached a subscriber Trailbeam sees`, true);
+  if (f.published > 0 || delivered > 0) return v("good", "Healthy", "");
+  return null;
+}
+
+/** A failed put's error code in words: "throttled (ProvisionedThroughputExceeded)" for Kinesis's throughput code, else "failed (Code)". */
+function putErrorWords(code: string): string {
+  const c = code.replace(/Exception$/, "");
+  return c === "ProvisionedThroughputExceeded" ? `throttled (${c})` : `failed (${c})`;
+}
+
+/**
+ * A stream's health from its own records and puts (QV-922 §5), from the spans alone. Null when nothing was put or
+ * attempted in the range.
+ */
+export function streamHealth(f: StreamFigures): Verdict | null {
+  const v = (tone: Tone, why: string, figure: string, inferred = false): Verdict => ({ tone, why, figure, basis: "spans", ...(inferred ? { inferred } : {}) });
+  const putFigure = () => {
+    const top = [...f.putErrors].sort((a, b) => b.n - a.n)[0];
+    return top && top.n === f.putFailed ? `${fmtNum(top.n)} ${putErrorWords(top.code)}` : `${plural(f.putFailed, "put")} failed${top ? `, most ${putErrorWords(top.code)}` : ""}`;
+  };
+  if (f.blocking > 0) return v("critical", "Shard blocked", `${plural(f.blocking, "record")} ${f.blocking === 1 ? "blocks its" : "block their"} shard`);
+  if (f.putFailedNow > 0 && f.putFailedNow > f.putOkNow) return v("critical", "Puts failing", putFigure());
+  if (f.putFailed > 0) return v("warning", "Puts failing", putFigure());
+  if (f.willBeRetried > 0) return v("warning", "Retrying", `${plural(f.willBeRetried, "record")} will be retried`);
+  if (f.notDeliveredOld > 0) return v("warning", "Not read yet", `${plural(f.notDeliveredOld, "record")} put over 5 min ago, no attempt seen`, true);
+  if (f.put > 0 || f.attempts > 0) return v("good", "Healthy", "");
   return null;
 }
 

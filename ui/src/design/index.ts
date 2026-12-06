@@ -8,7 +8,8 @@ export {
   HistoryNav, NavProvider, UiLink, isPlainClick, plainNav, useLink, useNav, usePath, useSearch,
   type LinkComponent, type LinkProps, type Nav, type NavOptions,
 } from "./nav.tsx";
-export { Sidebar, type SidebarItem, type SidebarQueue } from "./Sidebar.tsx";
+export { Sidebar, sidebarGroups, SIDEBAR_GROUP_MAX, type SidebarItem, type SidebarPlace, type SidebarQueue } from "./Sidebar.tsx";
+export { KindIcon, KindTag, KIND_ICON, KIND_NOUN, attentionOf, attentionText, orderPlaces, placesHeading, type Attention } from "../now/places.tsx";
 export { AppThemeProvider, useAppTheme, type AppTheme } from "./theme.tsx";
 export { Tooltip } from "./Tooltip.tsx";
 export { Badge, type BadgeTone } from "./Badge.tsx";

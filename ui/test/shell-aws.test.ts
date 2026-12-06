@@ -169,7 +169,7 @@ test("a queue read: its settings, CloudWatch, triggers on their rows and a verdi
   assert.ok(d.aws?.series?.visible);
   assert.equal(d.health?.basis, "aws");
   // the fixture's DLQ grew over the hour
-  assert.deepEqual(d.health, { tone: "critical", why: "DLQ growing", basis: "aws" });
+  assert.deepEqual(d.health, { tone: "critical", why: "DLQ growing", figure: "3 more in orders-dlq in the past hour", basis: "aws" });
   assert.equal(d.queue.account, "123456789012");
   assert.equal(d.queue.region, "eu-west-1");
   const worker = d.consumers.find((c) => c.name === "orders-worker")!;

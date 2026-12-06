@@ -47,7 +47,7 @@ test("a preset ends now; a fixed range ends where it says", () => {
 
 test("health from spans: the hosted rules, and no verdict for a queue with no activity", () => {
   const f = { seenOnDlq: 0, moved: 0, stuck: 0, failingNow: false, retrying: false, active: true };
-  assert.deepEqual(spanHealth(f), { tone: "good", why: "Healthy", basis: "spans" });
+  assert.deepEqual(spanHealth(f), { tone: "good", why: "Healthy", figure: "", basis: "spans" });
   assert.equal(spanHealth({ ...f, seenOnDlq: 1 })?.why, "DLQ moves");
   assert.equal(spanHealth({ ...f, moved: 2 })?.why, "Near the DLQ");
   assert.equal(spanHealth({ ...f, stuck: 2 })?.tone, "warning");
@@ -115,7 +115,7 @@ const selfHosted = () => fromSelfHosted({ series, flow, stuck: { count: 4, more:
 test("self-hosted: spans only, a verdict labelled as such, and what Trailbeam can't see", () => {
   const d = selfHosted();
   assert.equal(d.aws, null);
-  assert.deepEqual(d.health, { tone: "critical", why: "DLQ moves", basis: "spans" });
+  assert.deepEqual(d.health, { tone: "critical", why: "DLQ moves", figure: "1 moved to its DLQ in the past hour, received there", basis: "spans" });
   assert.deepEqual(d.dlqSeen, { name: "orders-dlq" });
   const html = render({ data: d });
   assert.match(html, /from your services&#x27; spans only/);
