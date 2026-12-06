@@ -7,15 +7,16 @@ using System.Threading.Tasks;
 using Amazon.Runtime;
 using Amazon.Runtime.Internal;
 using Amazon.SQS.Model;
+using KinesisModel = Amazon.Kinesis.Model;
 using SnsModel = Amazon.SimpleNotificationService.Model;
 
 namespace Trailbeam.Sqs
 {
     /// <summary>
     /// Trailbeam's AWS SDK for .NET pipeline handler: one span per SQS message, receipt handle or purge (contract
-    /// sections 4.1 to 4.3 and 18), and one per message an SNS topic accepted (section 21).
-    /// <see cref="TrailbeamSqs.Register"/> adds it, before the SDK's <c>Marshaller</c>, to every SQS and SNS client
-    /// created afterwards.
+    /// sections 4.1 to 4.3 and 18), one per message an SNS topic accepted (section 21), and one per entry of a Kinesis
+    /// <c>PutRecord</c> or <c>PutRecords</c> call (span-contract-kinesis.md K3). <see cref="TrailbeamSqs.Register"/> adds
+    /// it, before the SDK's <c>Marshaller</c>, to every SQS, SNS and Kinesis client created afterwards.
     ///
     /// Where it sits: the SDK's own <c>MetricsHandler</c>, the outermost handler, starts the stock span that
     /// OpenTelemetry.Instrumentation.AWS records, so that span is <see cref="Activity.Current"/> here, whichever of
@@ -159,6 +160,9 @@ namespace Trailbeam.Sqs
                 // not changed.
                 case SnsModel.PublishRequest p: return string.IsNullOrEmpty(p.TopicArn) ? null : "Publish";
                 case SnsModel.PublishBatchRequest p: return string.IsNullOrEmpty(p.TopicArn) ? null : "PublishBatch";
+                // Kinesis K3: a request with no valid stream gets no span, decided after the call.
+                case KinesisModel.PutRecordRequest _: return "PutRecord";
+                case KinesisModel.PutRecordsRequest _: return "PutRecords";
                 default: return null;
             }
         }
@@ -347,6 +351,8 @@ namespace Trailbeam.Sqs
                     case PurgeQueueRequest r: OnPurge(emit, r, response, error); break;
                     case SnsModel.PublishRequest r: OnPublish(emit, r, response as SnsModel.PublishResponse); break;
                     case SnsModel.PublishBatchRequest r: OnPublishBatch(emit, r, response as SnsModel.PublishBatchResponse); break;
+                    case KinesisModel.PutRecordRequest _:
+                    case KinesisModel.PutRecordsRequest _: OnPutRecords(emit, request, response, error); break;
                     default: OnSettle(emit, request, response, error); break;
                 }
             }
@@ -379,6 +385,11 @@ namespace Trailbeam.Sqs
             /// <summary>A span to an SNS topic: its name is the destination, and there is no queue URL.</summary>
             internal void TopicSpan(string name, string topicArn, List<KeyValuePair<string, object?>> attrs) =>
                 Tb.Emit(name, CallState.Operation, "client", Tb.ClientId, Sns.TopicName(topicArn), null, attrs, CallState.Parent,
+                    CallState.Start, End, CallState.ThreadName, CallState.Issued, Returned);
+
+            /// <summary>A span to a Kinesis stream: its name is the destination, and there is no queue URL.</summary>
+            internal void StreamSpan(string name, string stream, List<KeyValuePair<string, object?>> attrs) =>
+                Tb.Emit(name, CallState.Operation, "client", Tb.ClientId, stream, null, attrs, CallState.Parent,
                     CallState.Start, End, CallState.ThreadName, CallState.Issued, Returned);
 
             internal KeyValuePair<string, object?>? Injected(int index) =>
@@ -526,6 +537,73 @@ namespace Trailbeam.Sqs
             Fifo(b, groupId, sequenceNumber);
             return b;
         }
+
+        /// <summary>
+        /// Kinesis K3: one <c>trailbeam put_record</c> per entry of a <c>PutRecord</c> or <c>PutRecords</c> call, accepted
+        /// or failed; every entry of a call that failed as a whole fails with the call's error code. Only the entries
+        /// that get spans are looked at (the first 500, or the first one of a longer request Kinesis rejected), and an
+        /// entry's data is copied out only when capture is on for the stream. The partition key is never read.
+        /// </summary>
+        private static void OnPutRecords(Emitter e, AmazonWebServiceRequest request, AmazonWebServiceResponse? response, Exception? error)
+        {
+            string? callError = PlainCode(CallError(response, error));
+            var entries = new List<Kinesis.Entry?>();
+            List<Kinesis.Result?>? results = null;
+            int requestEntries;
+            (string Name, string? Arn)? stream;
+            if (request is KinesisModel.PutRecordRequest one)
+            {
+                stream = Kinesis.StreamOf(one.StreamName, one.StreamARN);
+                entries.Add(PutEntry(one.Data));
+                requestEntries = 1;
+                if (callError == null)
+                {
+                    var r = response as KinesisModel.PutRecordResponse;
+                    results = new List<Kinesis.Result?> { new Kinesis.Result(r?.ShardId, r?.SequenceNumber, null) };
+                }
+            }
+            else if (request is KinesisModel.PutRecordsRequest batch)
+            {
+                stream = Kinesis.StreamOf(batch.StreamName, batch.StreamARN);
+                List<KinesisModel.PutRecordsRequestEntry> records = batch.Records ?? new List<KinesisModel.PutRecordsRequestEntry>();
+                requestEntries = records.Count;
+                int limit = Math.Min(records.Count, Kinesis.PutSpanLimit(requestEntries, callError != null));
+                for (int i = 0; i < limit; i++)
+                {
+                    entries.Add(records[i] == null ? null : PutEntry(records[i].Data));
+                }
+                if (callError == null)
+                {
+                    List<KinesisModel.PutRecordsResultEntry> got = (response as KinesisModel.PutRecordsResponse)?.Records
+                        ?? new List<KinesisModel.PutRecordsResultEntry>();
+                    results = new List<Kinesis.Result?>();
+                    for (int i = 0; i < Math.Min(got.Count, Kinesis.MaxPutEntries); i++)
+                    {
+                        var r = got[i];
+                        results.Add(r == null ? null : new Kinesis.Result(r.ShardId, r.SequenceNumber, r.ErrorCode));
+                    }
+                }
+            }
+            else
+            {
+                return;
+            }
+            if (stream == null)
+            {
+                return;
+            }
+            foreach (var a in Kinesis.PutRecordAttrs(e.Tb.Capture, e.CallState.Operation, stream, entries, requestEntries, results, callError))
+            {
+                e.StreamSpan(Kinesis.SpanPutRecord, stream.Value.Name, a);
+            }
+        }
+
+        /// <summary>
+        /// One entry's data: its length now, and a copy only if capture asks for it. The SDK marshals the whole stream
+        /// (<see cref="System.IO.MemoryStream.ToArray"/>), whatever its position, so both read it whole too.
+        /// </summary>
+        private static Kinesis.Entry PutEntry(System.IO.MemoryStream? data) =>
+            data == null ? new Kinesis.Entry(0, null) : new Kinesis.Entry(data.Length, data.ToArray);
 
         /// <summary>3.3 (section 18): one span per PurgeQueue call, ok or failed. SQS does not say which messages went.</summary>
         private static void OnPurge(Emitter e, PurgeQueueRequest req, AmazonWebServiceResponse? response, Exception? error)
