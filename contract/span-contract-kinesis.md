@@ -21,7 +21,8 @@ Scope of 4.2:
   `KinesisClient`, the AWS SDK for Java v2 interceptor `TrailbeamKinesisExecutionInterceptor`, the AWS SDK for .NET
   v4 pipeline handler) and the Lambda wrapper for events whose records have `eventSource` `aws:kinesis` (K4, K5; in
   Java, `TrailbeamKinesisLambdaWrapper` or `TrailbeamKinesisHandler`, since a Java handler takes one event type; in
-  .NET the same two names, QV-936). Go has none.
+  .NET the same two names, QV-936), and the Go module (`trailbeamsqs`: the aws-sdk-go-v2 middleware and
+  `WrapKinesisHandler`, with capture always off, QV-938).
 - Not covered: consumers that read the stream themselves (the Kinesis Client Library, `GetRecords`), records the
   Kinesis Producer Library aggregated (a Lambda record that holds a KPL aggregate is one record here; its user
   records are not split out), DynamoDB Streams, Kinesis Data Firehose, and tumbling windows.
@@ -288,10 +289,12 @@ Not verified (they need a run on AWS):
 [`span-contract-kinesis-vectors.json`](span-contract-kinesis-vectors.json): the spans of `PutRecord(s)` calls
 (`put_record`), K5's rule (`outcomes`) and K4's record checks (`lambda_records`). Each package that implements this
 file checks them (Python: `python/tests/test_kinesis.py`; Node.js: `node/test/kinesis.test.js`; Java:
-`java/src/test/java/app/trailbeam/sqs/KinesisTest.java`; .NET: `dotnet/test/Trailbeam.Sqs.Tests/KinesisTests.cs`).
-The store's behaviour is in `python/tests/conformance/test_kinesis_conformance.py`. The conformance kit plays K4 and K5
-against the Python, Node.js and Java Lambda wrappers in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step
-7); .NET has no driver for that scenario yet, so its wrapper is checked by its unit tests, on events read by the .NET
+`java/src/test/java/app/trailbeam/sqs/KinesisTest.java`; .NET: `dotnet/test/Trailbeam.Sqs.Tests/KinesisTests.cs`;
+Go: `go/trailbeamsqs/kinesis_test.go`, which plays the capture cases with capture off and skips the arrival time too
+large for a float, an event aws-lambda-go fails to decode before any handler runs). The store's behaviour is in
+`python/tests/conformance/test_kinesis_conformance.py`. The conformance kit plays K4 and K5 against the Python, Node.js
+and Java Lambda wrappers in the Lambda base image (`conformance/SCENARIO-LAMBDA.md`, step 7); .NET and Go have no
+driver for that scenario yet, so their wrappers are checked by their unit tests, on events read by each runtime's
 Lambda serializer.
 
 ## K11. Changes in revision 4.2
